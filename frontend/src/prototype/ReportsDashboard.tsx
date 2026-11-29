@@ -276,15 +276,17 @@ export default function ReportsDashboard({ onNavigate }: ReportsDashboardProps) 
           <h2 className="text-xl font-bold text-slate-900">Rapports &amp; BI</h2>
           <p className="text-sm text-slate-500">Analytique et rapports d'exploitation</p>
         </div>
-        <div className="flex items-center gap-2" data-tutorial="reports-filter-date">
+        <div className="flex flex-wrap items-center gap-2" data-tutorial="reports-filter-date" role="group" aria-label="Période d’analyse">
           {PERIODS.map((p) => (
             <button
               key={p.key}
+              type="button"
+              aria-pressed={period === p.key}
               onClick={() => setPeriod(p.key)}
               className={`rounded-lg px-3 py-2 text-sm font-medium transition ${
                 period === p.key
                   ? "bg-indigo-600 text-white"
-                  : "bg-white text-slate-600 border border-slate-200 hover:bg-slate-50"
+                  : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-50"
               }`}
             >
               {p.label}
@@ -293,7 +295,7 @@ export default function ReportsDashboard({ onNavigate }: ReportsDashboardProps) 
           <button
             type="button"
             data-tutorial="reports-export-btn"
-            className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+            className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
             onClick={() => data && downloadReportCsv(data)}
             disabled={!data || loading}
           >
@@ -304,21 +306,30 @@ export default function ReportsDashboard({ onNavigate }: ReportsDashboardProps) 
       </div>
 
       {/* Category tabs */}
-      <div className="flex flex-wrap gap-2">
-        {availableCategories.map((cat) => (
-          <button
-            key={cat.key}
-            onClick={() => setSelection({ sessionKey, category: cat.key })}
-            className={`flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium transition ${
-              effectiveCategory === cat.key
-                ? "bg-indigo-600 text-white shadow-sm"
-                : "bg-white text-slate-600 border border-slate-200 hover:bg-slate-50"
-            }`}
-          >
-            <i className={`fas ${cat.icon}`}></i>
-            <span className="hidden sm:inline">{cat.label}</span>
-          </button>
-        ))}
+      <div className="flex flex-wrap gap-2" role="group" aria-label="Catégories de rapports">
+        {availableCategories.map((cat) => {
+          const isSelected = effectiveCategory === cat.key;
+          const mobileShortLabel = cat.key === "sales_billing" ? "Ventes" : cat.label;
+          return (
+            <button
+              key={cat.key}
+              type="button"
+              aria-pressed={isSelected}
+              aria-label={cat.label}
+              title={cat.label}
+              onClick={() => setSelection({ sessionKey, category: cat.key })}
+              className={`flex items-center gap-2 rounded-xl px-3 py-2 sm:px-4 sm:py-2.5 text-xs sm:text-sm font-medium transition ${
+                isSelected
+                  ? "bg-indigo-600 text-white shadow-sm"
+                  : "bg-white text-slate-700 border border-slate-200 hover:bg-slate-50"
+              }`}
+            >
+              <i className={`fas ${cat.icon}`} aria-hidden="true"></i>
+              <span className="sm:hidden">{mobileShortLabel}</span>
+              <span className="hidden sm:inline">{cat.label}</span>
+            </button>
+          );
+        })}
       </div>
 
       {/* No authorized category */}
@@ -330,7 +341,7 @@ export default function ReportsDashboard({ onNavigate }: ReportsDashboardProps) 
 
       {/* Loading */}
       {loading && (
-        <div className="rounded-2xl border border-slate-100 bg-white p-12 text-center text-slate-400">
+        <div className="rounded-2xl border border-slate-100 bg-white p-12 text-center text-slate-600">
           <LoadingSpinner />
           <p className="mt-3 text-sm">Chargement des indicateurs…</p>
         </div>

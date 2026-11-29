@@ -878,14 +878,24 @@ export default function PlanningPage({ onNavigate }: PlanningPageProps) {
         </div>
 
         <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-100 dark:border-slate-800 shadow-xs flex items-center gap-3.5 hover:shadow-md transition">
-          <div className="w-10 h-10 rounded-xl bg-rose-50 dark:bg-rose-900/30 text-rose-600 dark:text-rose-400 flex items-center justify-center text-base">
-            <i className="fa-solid fa-coins"></i>
+          <div className="w-10 h-10 rounded-xl bg-rose-50 dark:bg-rose-900/30 text-rose-600 dark:text-rose-400 flex items-center justify-center text-base shrink-0">
+            <i className="fa-solid fa-coins" aria-hidden="true"></i>
           </div>
-          <div>
+          <div className="min-w-0">
             <div className="text-lg font-black text-slate-900 dark:text-white truncate">
               {formatAriary(kpis.totalPaymentsDue)}
             </div>
-            <div className="text-xs text-slate-500 font-medium">Échéances financières</div>
+            <div className="text-xs text-slate-600 dark:text-slate-300 font-medium">Échéances financières</div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+              Acomptes &amp; échéances planifiées sur dossiers chargés · toutes périodes
+            </div>
+            <button
+              type="button"
+              onClick={() => setCategoryFilter("payment_due")}
+              className="mt-1 text-[11px] font-semibold text-rose-700 dark:text-rose-300 hover:underline cursor-pointer"
+            >
+              Filtrer les échéances →
+            </button>
           </div>
         </div>
       </div>

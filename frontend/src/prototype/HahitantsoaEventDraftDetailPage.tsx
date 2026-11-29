@@ -43,7 +43,7 @@ import DocumentLiveEditorModal from "../DocumentLiveEditorModal";
 import { DocumentPreview } from "./DocumentPreview";
 import { printDocumentHtml } from "./DocumentCanvasViewer";
 import PaymentWhatsAppReminderButton from "../PaymentWhatsAppReminderButton";
-import LifecycleTimeline from "./LifecycleTimeline";
+import LifecycleTimeline, { type LifecycleGuideActionKey } from "./LifecycleTimeline";
 import PaymentRegistrationModal from "./PaymentRegistrationModal";
 import { useOptionalAuth } from "../AuthContext";
 import { capabilitiesForUser } from "../capabilities";
@@ -80,6 +80,7 @@ type Props = {
   onNavigate: (scope: any, param?: string) => void;
   param?: string;
   onBack?: () => void;
+  onResolveRouteHeader?: (header: { title: string; breadcrumbLabel?: string } | null) => void;
 };
 
 const DEFAULT_BARE_RENTAL_COMPOSITION: BareRentalCompositionItem[] = [
@@ -289,7 +290,7 @@ const AMENDMENT_APPLICANTS = [
   { value: "logistique", label: "Équipe logistique & installation" },
 ];
 
-export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onBack }: Props) {
+export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onBack, onResolveRouteHeader }: Props) {
   const auth = useOptionalAuth();
   const user = auth?.state.status === "authenticated" ? auth.state.user : null;
   const caps = user ? capabilitiesForUser(user) : null;
@@ -1676,11 +1677,40 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
   };
 
   const contractExists = Boolean(contractDoc && (contractDoc.status === "generated" || contractDoc.status === "issued"));
-  const contractSigned = preflight?.prerequisite_status.contract.truth_present ?? false;
-  const depositConfirmed = preflight?.prerequisite_status.deposit.truth_present ?? false;
+  const contractSigned = Boolean(preflight?.prerequisite_status.contract.truth_present || draft?.status === "confirmed");
+  const depositConfirmed = Boolean(preflight?.prerequisite_status.deposit.truth_present || draft?.status === "confirmed");
   const availabilityValidated = preflight?.unavailable_line_count === 0;
   const canRecordDeposit = !depositConfirmed && (confirmedDepositAmount === 0 || confirmedDepositAmount < requiredDepositAmount);
   const canMarkExistingDeposit = !depositConfirmed && confirmedDepositAmount > 0 && confirmedDepositAmount >= requiredDepositAmount;
+
+  useEffect(() => {
+    if (draft?.public_reference) {
+      onResolveRouteHeader?.({
+        title: draft.public_reference,
+        breadcrumbLabel: draft.public_reference,
+      });
+    } else if (!loading && error) {
+      onResolveRouteHeader?.({
+        title: "Dossier Hahitantsoa",
+        breadcrumbLabel: "Indisponible",
+      });
+    }
+  }, [draft?.public_reference, loading, error, onResolveRouteHeader]);
+
+  const handleLifecycleGuideAction = useCallback((action: LifecycleGuideActionKey) => {
+    const targetIdMap: Record<LifecycleGuideActionKey, string> = {
+      generate_contract: "hahi-action-generate-contract",
+      renew_contract: "hahi-action-renew-contract",
+      sign_contract: "hahi-action-sign-contract",
+      record_deposit: "hahi-action-record-deposit",
+      confirm_draft: "hahi-action-confirm",
+    };
+    const el = document.getElementById(targetIdMap[action]);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      el.focus({ preventScroll: true });
+    }
+  }, []);
 
   const proformaHistory = useMemo(() => {
     return buildProformaVersionHistory({
@@ -2122,38 +2152,42 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
             </div>
 
             <div className="flex items-center gap-2">
-              {!contractExists && (
+              {!contractExists && canSensitiveWrite && (
                 <button
+                  id="hahi-action-generate-contract"
                   type="button"
                   disabled={busy !== null}
                   onClick={() => void generateDocument("hahitantsoa.contract.v1", "Contrat officiel")}
                   className="px-3 py-1.5 rounded-xl bg-indigo-600 text-white font-bold hover:bg-indigo-700 disabled:opacity-50 transition shadow-2xs cursor-pointer"
                 >
-                  <i className="fa-solid fa-file-contract mr-1.5"></i> Générer le contrat
+                  <i className="fa-solid fa-file-contract mr-1.5" aria-hidden="true"></i> Générer le contrat
                 </button>
               )}
-              {contractExists && !contractSigned && isContractExpired && (
+              {contractExists && !contractSigned && isContractExpired && canSensitiveWrite && (
                 <button
+                  id="hahi-action-renew-contract"
                   type="button"
                   disabled={busy !== null}
                   onClick={() => void generateDocument("hahitantsoa.contract.v1", "Contrat officiel")}
                   className="px-3 py-1.5 rounded-xl bg-rose-600 text-white font-bold hover:bg-rose-700 disabled:opacity-50 transition shadow-2xs cursor-pointer"
                 >
-                  <i className="fa-solid fa-rotate mr-1.5"></i> Renouveler le contrat
+                  <i className="fa-solid fa-rotate mr-1.5" aria-hidden="true"></i> Renouveler le contrat
                 </button>
               )}
               {contractExists && !contractSigned && !isContractExpired && canSensitiveWrite && (
                 <button
+                  id="hahi-action-sign-contract"
                   type="button"
                   disabled={busy !== null}
                   onClick={() => void markContractSigned()}
                   className="px-3 py-1.5 rounded-xl bg-teal-600 text-white font-bold hover:bg-teal-700 disabled:opacity-50 transition shadow-2xs cursor-pointer"
                 >
-                  <i className="fa-solid fa-signature mr-1.5"></i> Marquer contrat signé
+                  <i className="fa-solid fa-signature mr-1.5" aria-hidden="true"></i> Marquer contrat signé
                 </button>
               )}
               {contractSigned && confirmedDepositAmount < requiredDepositAmount && !isContractExpired && canWriteFinancials && (
                 <button
+                  id="hahi-action-record-deposit"
                   type="button"
                   onClick={() => {
                     setPaymentKindSelection("deposit");
@@ -2161,17 +2195,18 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                   }}
                   className="px-3 py-1.5 rounded-xl bg-amber-600 text-white font-bold hover:bg-amber-700 disabled:opacity-50 transition shadow-2xs cursor-pointer"
                 >
-                  <i className="fa-solid fa-money-bill-transfer mr-1.5"></i> Encaisser le versement
+                  <i className="fa-solid fa-money-bill-transfer mr-1.5" aria-hidden="true"></i> Encaisser le versement
                 </button>
               )}
               {preflight?.can_confirm && canSensitiveWrite && (
                 <button
+                  id="hahi-action-confirm"
                   type="button"
                   disabled={busy !== null}
                   onClick={() => void confirmDraft()}
                   className="px-3.5 py-1.5 rounded-xl bg-emerald-600 text-white font-bold hover:bg-emerald-700 disabled:opacity-50 transition shadow-xs cursor-pointer"
                 >
-                  <i className="fa-solid fa-check-double mr-1.5"></i> Confirmer la réservation
+                  <i className="fa-solid fa-check-double mr-1.5" aria-hidden="true"></i> Confirmer la réservation
                 </button>
               )}
             </div>
@@ -2315,8 +2350,80 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
       )}
 
       {/* ── Lifecycle Timeline ────────────────────────────────────────────── */}
-      {lifecycleSummary && <LifecycleTimeline summary={lifecycleSummary} />}
-      {lifecycleError && !lifecycleSummary && (
+      {(lifecycleSummary || (!canSensitiveWrite && draft)) && (
+        <LifecycleTimeline
+          summary={lifecycleSummary}
+          guidance={(() => {
+            const draftPrereq = (draft as unknown as {
+              prerequisite_status?: {
+                contract?: { truth_present?: boolean; marker_present?: boolean };
+                deposit?: { truth_present?: boolean; marker_present?: boolean };
+              };
+            }).prerequisite_status;
+            const contractSignedForGuidance = Boolean(
+              (preflight
+                ? contractSigned && !preflight.blockers.includes("missing_signed_contract")
+                : contractSigned || draftPrereq?.contract?.truth_present) ||
+                lifecycleSummary?.steps.some((step) => step.key === "contract" && step.status === "done"),
+            );
+            const depositReceivedForGuidance = Boolean(
+              (preflight
+                ? depositConfirmed && !preflight.blockers.includes("missing_required_deposit")
+                : draftPrereq?.deposit?.truth_present && draftPrereq?.deposit?.marker_present !== false
+                  ? true
+                  : requiredDepositAmount > 0 && confirmedDepositAmount >= requiredDepositAmount) ||
+                lifecycleSummary?.steps.some((step) => step.key === "deposit" && step.status === "done"),
+            );
+            const preflightBusinessBlockers = (preflight?.blockers ?? []).filter(
+              (b) =>
+                b !== "missing_signed_contract" &&
+                b !== "missing_required_deposit" &&
+                b !== "permission_denied",
+            );
+            const combinedBlockers = Array.from(
+              new Set([
+                ...(conflictedWithEvent ? ["venue_availability_conflict"] : []),
+                ...preflightBusinessBlockers,
+                ...(preflight && !preflight.can_confirm && preflight.unavailable_line_count > 0
+                  ? ["active_availability_conflict"]
+                  : []),
+              ]),
+            );
+
+            let confirmationState: "ready" | "blocked" | "unknown" = "unknown";
+            let confirmationBlockerDetail: string | null = null;
+            if (conflictedWithEvent) {
+              confirmationState = "blocked";
+              confirmationBlockerDetail = `La salle « ${draft.venue_name || "Salle principale"} » est déjà occupée sur ce créneau par le dossier confirmé ${conflictedWithEvent.public_reference}.`;
+            } else if (preflight) {
+              if (preflight.can_confirm) {
+                confirmationState = "ready";
+              } else if (combinedBlockers.length > 0) {
+                confirmationState = "blocked";
+                if (preflight.unavailable_line_count > 0) {
+                  confirmationBlockerDetail = `${preflight.unavailable_line_count} article(s) ou prestation(s) indisponible(s) sur ce créneau.`;
+                }
+              }
+            }
+
+            return {
+              hasGeneratedContract: contractExists,
+              isContractExpired,
+              contractSigned: contractSignedForGuidance,
+              depositReceived: depositReceivedForGuidance,
+              confirmationState,
+              confirmationBlockers: combinedBlockers,
+              confirmationBlockerDetail,
+              draftStatus: draft.status,
+              canSensitiveWrite,
+              canWriteFinancials,
+              domainLabel: "Hahitantsoa",
+              onActionClick: handleLifecycleGuideAction,
+            };
+          })()}
+        />
+      )}
+      {lifecycleError && !lifecycleSummary && canSensitiveWrite && (
         <div role="status" className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
           Parcours opérationnel indisponible. Actualisez le dossier après avoir vérifié votre accès.
         </div>

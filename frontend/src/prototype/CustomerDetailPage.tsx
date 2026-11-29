@@ -51,6 +51,7 @@ interface CustomerDetailPageProps {
   returnContext?: { from: string; param?: string } | null;
   canSensitiveWrite?: boolean;
   canSuperAdminDelete?: boolean;
+  onResolveRouteHeader?: (header: { title: string; breadcrumbLabel?: string } | null) => void;
 }
 
 function metadataRecord(event: CommercialTimelineEvent): Record<string, unknown> {
@@ -125,7 +126,7 @@ const PROSPECT_STATUS_LABELS: Record<string, string> = {
 };
 
 export default function CustomerDetailPage({
- onNavigate, param, onBack, returnContext, canSensitiveWrite = false, canSuperAdminDelete = false }: CustomerDetailPageProps) {
+ onNavigate, param, onBack, returnContext, canSensitiveWrite = false, canSuperAdminDelete = false, onResolveRouteHeader }: CustomerDetailPageProps) {
   const clientId = param || "CUST-001";
   const emptyClient: Client = { id: clientId, initials: "…", name: "", email: "", phone: "", type: "Particulier", status: "Client", colorClass: "bg-slate-100 text-slate-600" };
   const [client, setClient] = useState<Client>(emptyClient);
@@ -193,9 +194,15 @@ export default function CustomerDetailPage({
     setLoadError(null);
     void getCustomer(clientId, controller.signal).then((customer) => {
       if (controller.signal.aborted) return;
-      setClient(mapApiCustomer(customer));
+      const mapped = mapApiCustomer(customer);
+      setClient(mapped);
+      onResolveRouteHeader?.({
+        title: "Fiche client",
+        breadcrumbLabel: mapped.reference ? `${mapped.name} (${mapped.reference})` : mapped.name,
+      });
     }).catch((error: unknown) => {
       if (controller.signal.aborted || (error as { name?: string }).name === "AbortError") return;
+      onResolveRouteHeader?.({ title: "Fiche client", breadcrumbLabel: "Indisponible" });
       if (error instanceof ApiError && error.status === 404) setLoadError("Cette fiche client est introuvable.");
       else if (error instanceof ApiError && error.status === 403) setLoadError("Vous n’avez pas accès à cette fiche client.");
       else if (error instanceof ApiError && error.status === 401) setLoadError("Votre session a expiré. Reconnectez-vous puis réessayez.");

@@ -180,13 +180,27 @@ describe('ReservationDetailPage', () => {
     vi.restoreAllMocks();
   });
 
-  it('shows the persisted lifecycle next action without replacing the existing dossier flow', async () => {
-    render(<ReservationDetailPage onNavigate={vi.fn()} param="LOC-2026-0089" />);
+  it('shows contract generation prerequisite when contract is absent and sign guidance once generated (UX-02)', async () => {
+    const { unmount } = render(<ReservationDetailPage onNavigate={vi.fn()} param="LOC-2026-0089" />);
     await waitForDraftLoad();
 
     expect(screen.getByRole('heading', { name: /parcours opérationnel/i })).toBeInTheDocument();
-    expect(screen.getByText(/faire signer le contrat/i)).toBeInTheDocument();
+    expect(screen.getByText(/générer le contrat officiel \(préalable à la signature\)/i)).toBeInTheDocument();
     expect(mockGetLifecycle).toHaveBeenCalledWith(MOCK_DRAFT.id);
+    unmount();
+
+    mockGetReservationDraft.mockResolvedValueOnce(MOCK_DRAFT);
+    mockGetReservationDraftDocumentInstances.mockResolvedValue([
+      {
+        id: 'doc-contract-1',
+        template_key: 'titan.material_contract.v1',
+        status: 'generated',
+        template_label: 'Contrat Titan',
+      },
+    ]);
+    render(<ReservationDetailPage onNavigate={vi.fn()} param="LOC-2026-0089" />);
+    await waitForDraftLoad();
+    expect(screen.getByText(/faire signer le contrat/i)).toBeInTheDocument();
   });
 
   it('1. Préparation Titan: redirects quantity entry to the persisted preparation workflow', async () => {

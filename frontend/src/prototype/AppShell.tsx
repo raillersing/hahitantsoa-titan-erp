@@ -12,6 +12,7 @@ import { type FrontendCapabilities, reportCategoriesForUser } from "../capabilit
 interface AppShellProps {
   activeScope: AppScope;
   activeParam?: string;
+  routeHeaderOverride?: { title: string; breadcrumbLabel?: string } | null;
   onNavigate: (scope: any, param?: string) => void;
   returnContext?: { from: string; param?: string } | null;
   user?: SessionUser;
@@ -93,9 +94,12 @@ export function resolveBrandScope(activeScope: AppScope, activeParam?: string): 
   return brandScopeByAppScope[activeScope];
 }
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export default function AppShell({
   activeScope,
   activeParam,
+  routeHeaderOverride = null,
   onNavigate,
   returnContext,
   user,
@@ -270,7 +274,9 @@ export default function AppShell({
       breadcrumbs.push({ label: "Locaux & Dépôts", scope: "venues", param: undefined });
     }
   } else if (activeScope === "customer") {
-    const clientName = activeParam || "Client";
+    const fallbackClientLabel =
+      activeParam && !UUID_PATTERN.test(activeParam) ? activeParam : "Chargement du client…";
+    const clientName = routeHeaderOverride?.breadcrumbLabel || routeHeaderOverride?.title || fallbackClientLabel;
     pageTitle = "Fiche client";
     breadcrumbs = [
       { label: "Clients & Prospects", scope: "customers", param: undefined },
@@ -311,12 +317,15 @@ export default function AppShell({
         : activeParam.startsWith("hahitantsoa:")
           ? activeParam.slice("hahitantsoa:".length)
           : activeParam
-      : "Détail réservation";
-    pageTitle = cleanRef;
+      : "";
+    const fallbackTitle = cleanRef && !UUID_PATTERN.test(cleanRef)
+      ? cleanRef
+      : `Dossier ${parentLabel} en cours de chargement…`;
+    pageTitle = routeHeaderOverride?.title || fallbackTitle;
     breadcrumbs = [
       { label: "Réservations", scope: parentScope, param: undefined },
       { label: parentLabel, scope: parentScope, param: undefined },
-      { label: pageTitle, scope: "reservation-detail", param: activeParam }
+      { label: routeHeaderOverride?.breadcrumbLabel || pageTitle, scope: "reservation-detail", param: activeParam }
     ];
   } else if (activeScope === "help") {
     pageTitle = "Aide & Onboarding";
@@ -354,13 +363,13 @@ export default function AppShell({
 
         <nav className="flex-1 py-3 space-y-0.5">
           {/* ACCUEIL */}
-          <div className="px-6 pt-3 pb-1 text-[10px] font-extrabold text-slate-500 uppercase tracking-widest">Accueil</div>
+          <div className="px-6 pt-3 pb-1 text-[10px] font-extrabold text-slate-400 uppercase tracking-widest">Accueil</div>
           <a href="#dashboard" onClick={(e) => { e.preventDefault(); onNavigate("dashboard"); setIsMobileMenuOpen(false); }} className={`sidebar-link flex items-center gap-3 px-6 py-2.5 text-sm font-medium ${activeScope === "dashboard" ? "active" : ""}`}>
             <i className="fas fa-chart-pie w-5 text-center"></i><span>Tableau de bord</span>
           </a>
 
           {/* COMMERCIAL */}
-          <div className="px-6 pt-3 pb-1 text-[10px] font-extrabold text-slate-500 uppercase tracking-widest">Commercial</div>
+          <div className="px-6 pt-3 pb-1 text-[10px] font-extrabold text-slate-400 uppercase tracking-widest">Commercial</div>
           <a href="#planning" onClick={(e) => { e.preventDefault(); onNavigate("planning"); setIsMobileMenuOpen(false); }} className={`sidebar-link flex items-center gap-3 px-6 py-2.5 text-sm font-medium ${activeScope === "planning" ? "active" : ""}`}>
             <i className="fas fa-calendar-days w-5 text-center"></i><span>Planning</span>
           </a>
@@ -369,7 +378,7 @@ export default function AppShell({
           </a>
 
           {/* RÉSERVATIONS */}
-          <div className="px-6 pt-3 pb-1 text-[10px] font-extrabold text-slate-500 uppercase tracking-widest">Réservations</div>
+          <div className="px-6 pt-3 pb-1 text-[10px] font-extrabold text-slate-400 uppercase tracking-widest">Réservations</div>
           <a data-tutorial="sidebar-nav-reservations" href="#reservations" onClick={(e) => { e.preventDefault(); onNavigate("reservations"); setIsMobileMenuOpen(false); }} className={`sidebar-link flex items-center gap-3 px-6 py-2.5 text-sm font-medium ${activeScope === "reservations" ? "active" : ""}`}>
             <i className="fas fa-list w-5 text-center"></i><span>Toutes les réservations</span>
           </a>
@@ -383,7 +392,7 @@ export default function AppShell({
           </a>
 
           {/* OFFRES */}
-          <div className="px-6 pt-3 pb-1 text-[10px] font-extrabold text-slate-500 uppercase tracking-widest">Offres</div>
+          <div className="px-6 pt-3 pb-1 text-[10px] font-extrabold text-slate-400 uppercase tracking-widest">Offres</div>
           <a href="#inventory" onClick={(e) => { e.preventDefault(); onNavigate("inventory"); setIsMobileMenuOpen(false); }} className={`sidebar-link flex items-center gap-3 px-6 py-2.5 text-sm font-medium ${activeScope === "inventory" ? "active" : ""}`}>
             <i className="fas fa-box-open w-5 text-center"></i><span>Catalogue</span>
           </a>
@@ -398,7 +407,7 @@ export default function AppShell({
           </a>
 
           {/* INVENTAIRE & LOGISTIQUE */}
-          <div className="px-6 pt-3 pb-1 text-[10px] font-extrabold text-slate-500 uppercase tracking-widest">Inventaire & Logistique</div>
+          <div className="px-6 pt-3 pb-1 text-[10px] font-extrabold text-slate-400 uppercase tracking-widest">Inventaire & Logistique</div>
           <a href="#inventory-management" onClick={(e) => { e.preventDefault(); onNavigate("inventory-management"); setIsMobileMenuOpen(false); }} className={`sidebar-link flex items-center gap-3 px-6 py-2.5 text-sm font-medium ${activeScope === "inventory-management" ? "active" : ""}`}>
             <i className="fas fa-boxes w-5 text-center"></i><span>Inventaire</span>
           </a>
@@ -425,7 +434,7 @@ export default function AppShell({
           </a>
 
           {/* FINANCE & OPÉRATIONS */}
-          <div className="px-6 pt-3 pb-1 text-[10px] font-extrabold text-slate-500 uppercase tracking-widest">Finance & Opérations</div>
+          <div className="px-6 pt-3 pb-1 text-[10px] font-extrabold text-slate-400 uppercase tracking-widest">Finance & Opérations</div>
           <a href="#commercial-ops" onClick={(e) => { e.preventDefault(); onNavigate("commercial-ops"); setIsMobileMenuOpen(false); }} className={`sidebar-link flex items-center gap-3 px-6 py-2.5 text-sm font-medium ${activeScope === "commercial-ops" ? "active" : ""}`}>
             <i className="fas fa-file-invoice-dollar w-5 text-center"></i><span>Facturation & Paiements</span>
           </a>
@@ -452,7 +461,7 @@ export default function AppShell({
           </a>
 
           {/* PILOTAGE */}
-          <div className="px-6 pt-3 pb-1 text-[10px] font-extrabold text-slate-500 uppercase tracking-widest">Pilotage</div>
+          <div className="px-6 pt-3 pb-1 text-[10px] font-extrabold text-slate-400 uppercase tracking-widest">Pilotage</div>
           <a href="#notifications" onClick={(e) => { e.preventDefault(); onNavigate("notifications"); setIsMobileMenuOpen(false); }} className={`sidebar-link flex items-center gap-3 px-6 py-2.5 text-sm font-medium ${activeScope === "notifications" ? "active" : ""}`}>
             <i className="fas fa-bell w-5 text-center"></i><span>Notifications</span>
           </a>
@@ -499,7 +508,7 @@ export default function AppShell({
             </span>
             <div className="flex-1 min-w-0">
               <p className="text-sm font-medium text-white truncate">{displayName}</p>
-              <p className="text-xs text-slate-500 truncate">{roleLabel} · {isOnline ? "En ligne" : "Hors ligne"}</p>
+              <p className="text-xs text-slate-400 truncate">{roleLabel} · {isOnline ? "En ligne" : "Hors ligne"}</p>
             </div>
           </button>
 
@@ -593,37 +602,51 @@ export default function AppShell({
             </button>
             <button
               data-tutorial="topbar-theme-btn"
+              type="button"
               onClick={() => setDarkMode(!darkMode)}
-              className="relative p-2 text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 transition focus-ring"
+              className="relative p-2 text-slate-600 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 transition focus-ring"
               title="Changer le thème"
+              aria-label={darkMode ? "Activer le thème clair" : "Activer le thème sombre"}
             >
-              {darkMode ? <i className="fas fa-sun text-lg"></i> : <i className="fas fa-moon text-lg"></i>}
+              {darkMode ? <i className="fas fa-sun text-lg" aria-hidden="true"></i> : <i className="fas fa-moon text-lg" aria-hidden="true"></i>}
             </button>
             <button
               data-tutorial="topbar-notifications-btn"
+              type="button"
               onClick={() => onNavigate("notifications")}
-              className="relative p-2 text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 transition focus-ring"
+              className="relative p-2 text-slate-600 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 transition focus-ring"
               title="Notifications"
+              aria-label={unreadNotificationsCount > 0 ? `Notifications (${unreadNotificationsCount} non lue(s))` : "Notifications"}
             >
-              <i className="fas fa-bell text-lg"></i>
+              <i className="fas fa-bell text-lg" aria-hidden="true"></i>
               {unreadNotificationsCount > 0 && (
-                <span className="absolute top-1 right-1 w-2.5 h-2.5 bg-red-500 rounded-full border-2 border-white dark:border-slate-900"></span>
+                <span className="absolute top-1 right-1 w-2.5 h-2.5 bg-red-500 rounded-full border-2 border-white dark:border-slate-900" aria-hidden="true"></span>
               )}
             </button>
             <div className="h-8 w-px bg-slate-200 dark:bg-slate-700 hidden sm:block"></div>
             {activeScope === 'dashboard'
               ? canSensitiveWrite && (
-                <button className="px-3 py-1.5 rounded-full bg-hah-50 dark:bg-hah-900/30 text-hah-600 dark:text-hah-400 font-medium text-sm hover:bg-hah-100 dark:hover:bg-hah-900/50 transition focus-ring" onClick={() => onNavigate("reservation-new")}>
-                  <i className="fas fa-plus-circle mr-1"></i> Nouvelle réservation
+                <button
+                  type="button"
+                  className="px-3 py-1.5 rounded-full bg-hah-50 dark:bg-hah-900/30 text-hah-600 dark:text-hah-400 font-medium text-sm hover:bg-hah-100 dark:hover:bg-hah-900/50 transition focus-ring"
+                  onClick={() => onNavigate("reservation-new")}
+                >
+                  <i className="fas fa-plus-circle mr-1" aria-hidden="true"></i> Nouvelle réservation
                 </button>
               )
               : canSensitiveWrite && (
-                <button className="px-3 py-1.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 font-medium text-sm cursor-not-allowed hidden lg:inline-flex" title="Disponible depuis le tableau de bord">
-                  <i className="fas fa-plus-circle mr-1"></i> Nouvelle réservation
+                <button
+                  type="button"
+                  disabled
+                  aria-disabled="true"
+                  className="px-3 py-1.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 font-medium text-sm cursor-not-allowed hidden lg:inline-flex"
+                  title="Raccourci d’en-tête disponible uniquement depuis le Tableau de bord (utilisez le bouton Nouvelle réservation de l’écran actif si présent)"
+                >
+                  <i className="fas fa-plus-circle mr-1" aria-hidden="true"></i> Nouvelle réservation
                 </button>
               )}
-            <button className="px-3 py-1.5 rounded-full bg-tit-50 dark:bg-tit-900/30 text-tit-600 dark:text-tit-400 font-medium text-sm hover:bg-tit-100 dark:hover:bg-tit-900/50 transition focus-ring hidden lg:inline-flex" onClick={() => onNavigate("planning")}>
-              <i className="fas fa-calendar-alt mr-1"></i> Planning
+            <button type="button" className="px-3 py-1.5 rounded-full bg-tit-50 dark:bg-tit-900/30 text-tit-600 dark:text-tit-400 font-medium text-sm hover:bg-tit-100 dark:hover:bg-tit-900/50 transition focus-ring hidden lg:inline-flex" onClick={() => onNavigate("planning")}>
+              <i className="fas fa-calendar-alt mr-1" aria-hidden="true"></i> Planning
             </button>
           </div>
         </header>

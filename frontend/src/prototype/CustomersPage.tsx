@@ -124,7 +124,20 @@ export default function CustomersPage({
 
   const [wizardStep, setWizardStep] = useState(1);
   const [maxWizardStep, setMaxWizardStep] = useState(1);
+  const wizardStepHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const newClientButtonRef = useRef<HTMLButtonElement | null>(null);
+  const wasAddingClientRef = useRef(false);
   const createdCustomerRef = useRef<ApiCustomer | null>(null);
+
+  useEffect(() => {
+    if (isAddingClient) {
+      wasAddingClientRef.current = true;
+      wizardStepHeadingRef.current?.focus({ preventScroll: false });
+    } else if (wasAddingClientRef.current) {
+      wasAddingClientRef.current = false;
+      newClientButtonRef.current?.focus({ preventScroll: false });
+    }
+  }, [isAddingClient, wizardStep]);
   const [attachments, setAttachments] = useState<CustomerWizardAttachment[]>([]);
   const [legalAttachments, setLegalAttachments] = useState<Partial<Record<LegalAttachmentCategory, CustomerWizardAttachment[]>>>({});
   const [attachmentLabel, setAttachmentLabel] = useState("");
@@ -704,12 +717,14 @@ export default function CustomersPage({
             {/* Coordonnées */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className={prospectType === "Particulier" ? "sm:col-span-2" : ""}>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label htmlFor="prospect-name" className="block text-xs font-semibold text-slate-700 mb-1">
                   {prospectType === "Particulier" ? "Nom complet *" : "Raison sociale *"}
                 </label>
                 <input
+                  id="prospect-name"
                   type="text"
                   required
+                  aria-required="true"
                   value={prospectName}
                   onChange={(e) => setProspectName(e.target.value)}
                   placeholder={prospectType === "Particulier" ? "Ex: Rakoto Jean" : "Nom de la société / ONG"}
@@ -719,10 +734,11 @@ export default function CustomersPage({
 
               {prospectType === "Entreprise" && (
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label htmlFor="prospect-rep-name" className="block text-xs font-semibold text-slate-700 mb-1">
                     Contact / Référent
                   </label>
                   <input
+                    id="prospect-rep-name"
                     type="text"
                     value={prospectRepName}
                     onChange={(e) => setProspectRepName(e.target.value)}
@@ -733,12 +749,14 @@ export default function CustomersPage({
               )}
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label htmlFor="prospect-phone" className="block text-xs font-semibold text-slate-700 mb-1">
                   Téléphone principal *
                 </label>
                 <input
+                  id="prospect-phone"
                   type="tel"
                   required
+                  aria-required="true"
                   value={prospectPhone}
                   onChange={(e) => setProspectPhone(e.target.value)}
                   placeholder="034 00 000 00"
@@ -747,10 +765,11 @@ export default function CustomersPage({
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label htmlFor="prospect-email" className="block text-xs font-semibold text-slate-700 mb-1">
                   Adresse e-mail
                 </label>
                 <input
+                  id="prospect-email"
                   type="email"
                   value={prospectEmail}
                   onChange={(e) => setProspectEmail(e.target.value)}
@@ -811,10 +830,11 @@ export default function CustomersPage({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label htmlFor="prospect-budget" className="block text-xs font-semibold text-slate-700 mb-1">
                     Budget prévisionnel estimé
                   </label>
                   <input
+                    id="prospect-budget"
                     type="text"
                     value={prospectBudget}
                     onChange={(e) => setProspectBudget(e.target.value)}
@@ -825,10 +845,11 @@ export default function CustomersPage({
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label htmlFor="prospect-note" className="block text-xs font-semibold text-slate-700 mb-1">
                   Note sur le besoin / Synthèse de l'échange
                 </label>
                 <textarea
+                  id="prospect-note"
                   rows={2}
                   value={prospectNote}
                   onChange={(e) => setProspectNote(e.target.value)}
@@ -841,10 +862,11 @@ export default function CustomersPage({
             {/* Suivi & Relance */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label htmlFor="prospect-initial-status" className="block text-xs font-semibold text-slate-700 mb-1">
                   Statut initial
                 </label>
                 <select
+                  id="prospect-initial-status"
                   value={prospectInitialStatus}
                   onChange={(e) => setProspectInitialStatus(e.target.value)}
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
@@ -936,75 +958,93 @@ export default function CustomersPage({
       <div className="page active max-w-4xl mx-auto space-y-6 animate-fade-in">
         <div className="flex items-center gap-4 mb-6">
           <button
+            type="button"
             onClick={() => {
               setIsAddingClient(false);
             }}
-            className="w-10 h-10 flex items-center justify-center rounded-xl bg-slate-100 text-slate-500 hover:bg-slate-200"
-            aria-label="Retour"
+            className="w-10 h-10 flex items-center justify-center rounded-xl bg-slate-100 text-slate-600 hover:bg-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            aria-label="Retour à la liste des clients"
           >
-            <i className="fa-solid fa-arrow-left"></i>
+            <i className="fa-solid fa-arrow-left" aria-hidden="true"></i>
           </button>
           <div>
             <h2 className="text-2xl font-bold text-slate-800">Nouveau Client Officiel</h2>
-            <p className="text-sm text-slate-500">
-              Assistant KYC et informations contractuelles obligatoires
+            <p className="text-sm text-slate-600">
+              Assistant d&apos;identification client (
+              <abbr title="Know Your Customer : vérification de l'identité et des pièces justificatives du client">KYC</abbr>
+              {" "}— vérification d&apos;identité et pièces contractuelles obligatoires)
             </p>
           </div>
         </div>
 
-        <div className="flex items-center justify-between mb-8 overflow-x-auto pb-4 text-sm scrollbar-hide">
-          {steps.map((s, i) => (
-            <React.Fragment key={s}>
-              <div
-                className={`flex items-center space-x-2 shrink-0 ${
-                  maxWizardStep >= s ? "cursor-pointer hover:opacity-80" : "opacity-50 cursor-not-allowed"
-                }`}
-                onClick={() => {
-                  if (s <= maxWizardStep) setWizardStep(s);
-                }}
-              >
-                <div
-                  className={`flex items-center justify-center w-8 h-8 rounded-full ${
-                    wizardStep === s
-                      ? "bg-indigo-600 text-white shadow-md"
-                      : maxWizardStep >= s
-                      ? "bg-green-500 text-white hover:bg-green-600"
-                      : "border-2 border-slate-300 text-slate-500"
-                  } font-bold transition-all`}
-                >
-                  {wizardStep === s ? s : maxWizardStep >= s ? <i className="fa-solid fa-check"></i> : s}
-                </div>
-                <span
-                  className={`font-semibold ${
-                    wizardStep === s
-                      ? "text-slate-900"
-                      : maxWizardStep >= s
-                      ? "text-green-600 hover:text-green-700"
-                      : "text-slate-500"
-                  } hidden md:inline-block`}
-                >
-                  {getStepTitle(s)}
-                </span>
-              </div>
-              {i < steps.length - 1 && (
-                <div
-                  className={`h-0.5 flex-1 mx-2 min-w-[10px] md:mx-4 md:min-w-[20px] ${
-                    s < maxWizardStep ? "bg-green-500" : "bg-slate-200"
-                  } transition-colors`}
-                ></div>
-              )}
-            </React.Fragment>
-          ))}
-        </div>
+        <nav aria-label="Étapes de création client" className="mb-8">
+          <ol className="flex flex-wrap items-center gap-x-2 gap-y-3 pb-2 text-xs sm:text-sm">
+            {steps.map((s, i) => {
+              const isCurrent = wizardStep === s;
+              const isUnlocked = maxWizardStep >= s;
+              return (
+                <li key={s} className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={!isUnlocked}
+                    aria-current={isCurrent ? "step" : undefined}
+                    className={`flex items-center gap-2 rounded-lg px-1.5 py-1 text-left transition-all focus:outline-none focus:ring-2 focus:ring-indigo-500 ${
+                      isUnlocked ? "cursor-pointer hover:opacity-90" : "opacity-60 cursor-not-allowed"
+                    }`}
+                    onClick={() => {
+                      if (isUnlocked) setWizardStep(s);
+                    }}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`flex items-center justify-center w-7 h-7 rounded-full shrink-0 ${
+                        isCurrent
+                          ? "bg-indigo-600 text-white shadow-md"
+                          : isUnlocked
+                          ? "bg-green-600 text-white"
+                          : "border-2 border-slate-300 text-slate-600"
+                      } font-bold text-xs transition-all`}
+                    >
+                      {isCurrent ? s : isUnlocked ? <i className="fa-solid fa-check"></i> : s}
+                    </span>
+                    <span
+                      className={`font-semibold whitespace-nowrap ${
+                        isCurrent
+                          ? "text-slate-900"
+                          : isUnlocked
+                          ? "text-green-700"
+                          : "text-slate-600"
+                      }`}
+                    >
+                      {getStepTitle(s)}
+                    </span>
+                  </button>
+                  {i < steps.length - 1 && (
+                    <span
+                      aria-hidden="true"
+                      className={`hidden sm:inline-block h-0.5 w-4 lg:w-6 ${
+                        s < maxWizardStep ? "bg-green-500" : "bg-slate-200"
+                      } transition-colors`}
+                    ></span>
+                  )}
+                </li>
+              );
+            })}
+          </ol>
+        </nav>
 
         <div className="bg-white rounded-2xl border border-slate-100 p-8 shadow-sm">
           {/* ÉTAPE 1: TYPE */}
           {wizardStep === 1 && (
             <div className="space-y-6">
-              <h3 className="text-lg font-bold text-slate-800">Sélectionnez le type de client</h3>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div
-                  className={`border-2 rounded-xl p-6 cursor-pointer transition-colors ${
+              <h3 ref={wizardStepHeadingRef} tabIndex={-1} className="text-lg font-bold text-slate-800 outline-none">
+                Étape 1 : Sélectionnez le type de client
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4" role="group" aria-label="Type de client">
+                <button
+                  type="button"
+                  aria-pressed={newType === "Particulier"}
+                  className={`text-left border-2 rounded-xl p-6 cursor-pointer transition-colors focus:outline-none focus:ring-2 focus:ring-indigo-500 ${
                     newType === "Particulier"
                       ? "border-indigo-600 bg-indigo-50"
                       : "border-slate-200 hover:border-indigo-300"
@@ -1012,13 +1052,15 @@ export default function CustomersPage({
                   onClick={() => setNewType("Particulier")}
                 >
                   <div className="flex items-center gap-3 mb-2">
-                    <i className="fa-solid fa-user text-indigo-600 text-xl"></i>
-                    <h4 className="font-bold text-slate-800">Particulier</h4>
+                    <i className="fa-solid fa-user text-indigo-600 text-xl" aria-hidden="true"></i>
+                    <span className="font-bold text-slate-800">Particulier</span>
                   </div>
                   <p className="text-sm text-slate-600">Personne physique avec CIN ou passeport.</p>
-                </div>
-                <div
-                  className={`border-2 rounded-xl p-6 cursor-pointer transition-colors ${
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={newType === "Entreprise"}
+                  className={`text-left border-2 rounded-xl p-6 cursor-pointer transition-colors focus:outline-none focus:ring-2 focus:ring-indigo-500 ${
                     newType === "Entreprise"
                       ? "border-indigo-600 bg-indigo-50"
                       : "border-slate-200 hover:border-indigo-300"
@@ -1026,11 +1068,11 @@ export default function CustomersPage({
                   onClick={() => setNewType("Entreprise")}
                 >
                   <div className="flex items-center gap-3 mb-2">
-                    <i className="fa-solid fa-building text-indigo-600 text-xl"></i>
-                    <h4 className="font-bold text-slate-800">Entreprise</h4>
+                    <i className="fa-solid fa-building text-indigo-600 text-xl" aria-hidden="true"></i>
+                    <span className="font-bold text-slate-800">Entreprise</span>
                   </div>
                   <p className="text-sm text-slate-600">Société, association, avec NIF/STAT.</p>
-                </div>
+                </button>
               </div>
             </div>
           )}
@@ -1038,13 +1080,21 @@ export default function CustomersPage({
           {/* ÉTAPE 2: COORDONNÉES */}
           {wizardStep === 2 && (
             <div className="space-y-6">
-              <h3 className="text-lg font-bold text-slate-800">Identité / Coordonnées</h3>
+              <div>
+                <h3 ref={wizardStepHeadingRef} tabIndex={-1} className="text-lg font-bold text-slate-800 outline-none">
+                  Étape 2 : Identité / Coordonnées
+                </h3>
+                <p className="text-xs text-slate-600 mt-1">
+                  Les champs marqués d&apos;un astérisque (<span className="text-rose-600 font-bold">*</span>) sont obligatoires pour continuer.
+                </p>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
                 {newType === "Particulier" ? (
                   <>
                     <div>
-                      <label className="block text-sm font-medium text-slate-700 mb-1">Civilité</label>
+                      <label htmlFor="client-civilite" className="block text-sm font-medium text-slate-700 mb-1">Civilité</label>
                       <select
+                        id="client-civilite"
                         value={newCivilite}
                         onChange={(e) => setNewCivilite(e.target.value as "Monsieur" | "Madame" | "")}
                         className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
@@ -1055,9 +1105,14 @@ export default function CustomersPage({
                       </select>
                     </div>
                     <div>
-                      <label className="block text-sm font-medium text-slate-700 mb-1">Nom complet</label>
+                      <label htmlFor="client-name" className="block text-sm font-medium text-slate-700 mb-1">
+                        Nom complet <span className="text-rose-600 font-bold" aria-hidden="true">*</span>
+                      </label>
                       <input
+                        id="client-name"
                         required
+                        aria-required="true"
+                        aria-describedby={!newName.trim() ? "wizard-step2-required-hint" : undefined}
                         type="text"
                         value={newName}
                         onChange={(e) => setNewName(e.target.value)}
@@ -1068,9 +1123,14 @@ export default function CustomersPage({
                   </>
                 ) : (
                   <div className="sm:col-span-2">
-                    <label className="block text-sm font-medium text-slate-700 mb-1">Raison sociale</label>
+                    <label htmlFor="client-name" className="block text-sm font-medium text-slate-700 mb-1">
+                      Raison sociale <span className="text-rose-600 font-bold" aria-hidden="true">*</span>
+                    </label>
                     <input
+                      id="client-name"
                       required
+                      aria-required="true"
+                      aria-describedby={!newName.trim() ? "wizard-step2-required-hint" : undefined}
                       type="text"
                       value={newName}
                       onChange={(e) => setNewName(e.target.value)}
@@ -1081,10 +1141,11 @@ export default function CustomersPage({
                 )}
 
                 <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1">
+                  <label htmlFor="client-phone" className="block text-sm font-medium text-slate-700 mb-1">
                     {newType === "Entreprise" ? "Téléphone Pro" : "Téléphone"}
                   </label>
                   <input
+                    id="client-phone"
                     type="text"
                     value={newPhone}
                     onChange={(e) => setNewPhone(e.target.value)}
@@ -1093,10 +1154,11 @@ export default function CustomersPage({
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-slate-700 mb-1">
+                  <label htmlFor="client-email" className="block text-sm font-medium text-slate-700 mb-1">
                     {newType === "Entreprise" ? "Email Pro" : "Email"}
                   </label>
                   <input
+                    id="client-email"
                     type="email"
                     value={newEmail}
                     onChange={(e) => setNewEmail(e.target.value)}
@@ -1203,8 +1265,9 @@ export default function CustomersPage({
                 </div>
 
                 <div className="sm:col-span-2">
-                  <label className="block text-sm font-medium text-slate-700 mb-1">Adresse</label>
+                  <label htmlFor="client-address" className="block text-sm font-medium text-slate-700 mb-1">Adresse</label>
                   <input
+                    id="client-address"
                     type="text"
                     value={newAddress}
                     onChange={(e) => setNewAddress(e.target.value)}
@@ -1215,8 +1278,9 @@ export default function CustomersPage({
 
                 {newType === "Particulier" && (
                   <div>
-                    <label className="block text-sm font-medium text-slate-700 mb-1">Date de naissance</label>
+                    <label htmlFor="client-birth-date" className="block text-sm font-medium text-slate-700 mb-1">Date de naissance</label>
                     <input
+                      id="client-birth-date"
                       type="date"
                       value={newBirthDate}
                       onChange={(e) => setNewBirthDate(e.target.value)}
@@ -1228,8 +1292,9 @@ export default function CustomersPage({
                 {newType === "Entreprise" && (
                   <>
                     <div>
-                      <label className="block text-sm font-medium text-slate-700 mb-1">Nom du représentant</label>
+                      <label htmlFor="client-rep-name" className="block text-sm font-medium text-slate-700 mb-1">Nom du représentant</label>
                       <input
+                        id="client-rep-name"
                         type="text"
                         value={newRepName}
                         onChange={(e) => setNewRepName(e.target.value)}
@@ -1238,8 +1303,9 @@ export default function CustomersPage({
                       />
                     </div>
                     <div>
-                      <label className="block text-sm font-medium text-slate-700 mb-1">Qualité du représentant</label>
+                      <label htmlFor="client-rep-role" className="block text-sm font-medium text-slate-700 mb-1">Qualité du représentant</label>
                       <input
+                        id="client-rep-role"
                         type="text"
                         value={newRepRole}
                         onChange={(e) => setNewRepRole(e.target.value)}
@@ -1256,14 +1322,17 @@ export default function CustomersPage({
           {/* ÉTAPE 3: INFORMATIONS LÉGALES */}
           {wizardStep === 3 && (
             <div className="space-y-6">
-              <h3 className="text-lg font-bold text-slate-800">Informations légales</h3>
+              <h3 ref={wizardStepHeadingRef} tabIndex={-1} className="text-lg font-bold text-slate-800 outline-none">
+                Étape 3 : Informations légales
+              </h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
                 {newType === "Particulier" && (
                   <>
                     <div className="sm:col-span-2 flex gap-4">
                       <div className="w-1/3">
-                        <label className="block text-sm font-medium text-slate-700 mb-1">Type de pièce</label>
+                        <label htmlFor="client-id-type" className="block text-sm font-medium text-slate-700 mb-1">Type de pièce</label>
                         <select
+                          id="client-id-type"
                           value={newIdType}
                           onChange={(e) => setNewIdType(e.target.value as "CIN" | "Passeport")}
                           className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
@@ -1273,9 +1342,10 @@ export default function CustomersPage({
                         </select>
                       </div>
                       <div className="flex-1">
-                        <label className="block text-sm font-medium text-slate-700 mb-1">Numéro et pièce jointe</label>
+                        <label htmlFor="client-id-number" className="block text-sm font-medium text-slate-700 mb-1">Numéro et pièce jointe</label>
                         <div className="flex flex-wrap items-center gap-2">
                           <input
+                            id="client-id-number"
                             type="text"
                             value={newIdNumber}
                             onChange={(e) => setNewIdNumber(e.target.value)}
@@ -1309,8 +1379,9 @@ export default function CustomersPage({
                       </div>
                     </div>
                     <div>
-                      <label className="block text-sm font-medium text-slate-700 mb-1">Délivré le</label>
+                      <label htmlFor="client-id-issue-date" className="block text-sm font-medium text-slate-700 mb-1">Délivré le</label>
                       <input
+                        id="client-id-issue-date"
                         type="date"
                         value={newIdIssueDate}
                         onChange={(e) => setNewIdIssueDate(e.target.value)}
@@ -1318,8 +1389,9 @@ export default function CustomersPage({
                       />
                     </div>
                     <div>
-                      <label className="block text-sm font-medium text-slate-700 mb-1">Délivré à</label>
+                      <label htmlFor="client-id-issue-place" className="block text-sm font-medium text-slate-700 mb-1">Délivré à</label>
                       <input
+                        id="client-id-issue-place"
                         type="text"
                         value={newIdIssuePlace}
                         onChange={(e) => setNewIdIssuePlace(e.target.value)}
@@ -1332,8 +1404,9 @@ export default function CustomersPage({
                       <h4 className="text-sm font-bold text-slate-700 mb-4">Duplicata (optionnel)</h4>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
                         <div>
-                          <label className="block text-sm font-medium text-slate-700 mb-1">Duplicata du (Date)</label>
+                          <label htmlFor="client-id-duplicata-date" className="block text-sm font-medium text-slate-700 mb-1">Duplicata du (Date)</label>
                           <input
+                            id="client-id-duplicata-date"
                             type="date"
                             value={newIdDuplicataDate}
                             onChange={(e) => setNewIdDuplicataDate(e.target.value)}
@@ -1341,8 +1414,9 @@ export default function CustomersPage({
                           />
                         </div>
                         <div>
-                          <label className="block text-sm font-medium text-slate-700 mb-1">Duplicata à (Lieu)</label>
+                          <label htmlFor="client-id-duplicata-place" className="block text-sm font-medium text-slate-700 mb-1">Duplicata à (Lieu)</label>
                           <input
+                            id="client-id-duplicata-place"
                             type="text"
                             value={newIdDuplicataPlace}
                             onChange={(e) => setNewIdDuplicataPlace(e.target.value)}
@@ -1363,9 +1437,10 @@ export default function CustomersPage({
                       const pages = legalAttachments[category] || [];
                       return (
                         <div key={category}>
-                          <label className="block text-sm font-medium text-slate-700 mb-1">{category}</label>
+                          <label htmlFor={`client-legal-${category}`} className="block text-sm font-medium text-slate-700 mb-1">{category}</label>
                           <div className="flex flex-wrap items-center gap-2">
                             <input
+                              id={`client-legal-${category}`}
                               type="text"
                               value={value}
                               onChange={(e) => setValue(e.target.value)}
@@ -1403,17 +1478,24 @@ export default function CustomersPage({
           {/* ÉTAPE 4: PIÈCES JOINTES */}
           {wizardStep === 4 && (
             <div className="space-y-6">
-              <h3 className="text-lg font-bold text-slate-800">Pièces jointes complémentaires</h3>
+              <h3 ref={wizardStepHeadingRef} tabIndex={-1} className="text-lg font-bold text-slate-800 outline-none">
+                Étape 4 : Pièces jointes complémentaires
+              </h3>
               <div className="space-y-4">
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto]">
                   <input
                     id="attachmentLabel"
+                    aria-label="Intitulé de la pièce jointe"
                     value={attachmentLabel}
                     onChange={(e) => setAttachmentLabel(e.target.value)}
                     placeholder="Intitulé de la pièce"
                     className="border border-slate-300 rounded-lg p-2 text-sm"
                   />
-                  <select id="attCategory" className="border border-slate-300 rounded-lg p-2 text-sm bg-white">
+                  <select
+                    id="attCategory"
+                    aria-label="Catégorie de la pièce jointe"
+                    className="border border-slate-300 rounded-lg p-2 text-sm bg-white"
+                  >
                     <option value="Justificatif domicile">Justificatif domicile</option>
                     <option value="Logo">Logo</option>
                     <option value="Contrat">Contrat</option>
@@ -1424,6 +1506,7 @@ export default function CustomersPage({
                     <span>Téléverser</span>
                     <input
                       type="file" multiple
+                      aria-label="Téléverser une pièce jointe complémentaire"
                       className="sr-only"
                       onChange={(e) => {
                         const files = Array.from(e.target.files || []);
@@ -1452,7 +1535,7 @@ export default function CustomersPage({
                           <AttachmentMiniPreview attachment={att} />
                           <div>
                             <div className="font-medium text-slate-800">{att.name}</div>
-                            <div className="text-xs text-slate-400">
+                            <div className="text-xs text-slate-600">
                               {att.category} {att.label ? `— ${att.label}` : ""}
                             </div>
                           </div>
@@ -1461,9 +1544,9 @@ export default function CustomersPage({
                           type="button"
                           onClick={() => setAttachments((cur) => cur.filter((a) => a.id !== att.id))}
                           className="text-rose-600 hover:text-rose-800 p-1"
-                          aria-label="Supprimer la pièce jointe"
+                          aria-label={`Supprimer la pièce jointe ${att.name}`}
                         >
-                          <i className="fa-solid fa-trash"></i>
+                          <i className="fa-solid fa-trash" aria-hidden="true"></i>
                         </button>
                       </div>
                     ))}
@@ -1476,7 +1559,9 @@ export default function CustomersPage({
           {/* ÉTAPE 5: RÉSUMÉ */}
           {wizardStep === 5 && (
             <div className="space-y-6">
-              <h3 className="text-lg font-bold text-slate-800">Résumé du client officiel</h3>
+              <h3 ref={wizardStepHeadingRef} tabIndex={-1} className="text-lg font-bold text-slate-800 outline-none">
+                Étape 5 : Résumé du client officiel
+              </h3>
               <div className="bg-slate-50 p-6 rounded-xl border border-slate-100 space-y-4 text-sm text-slate-700">
                 <div className="flex justify-between border-b border-slate-200 pb-2">
                   <span className="font-semibold">Type</span>
@@ -1502,9 +1587,20 @@ export default function CustomersPage({
             </div>
           )}
 
+          {wizardStep === 2 && !newName.trim() && (
+            <p
+              id="wizard-step2-required-hint"
+              role="status"
+              className="mt-6 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900"
+            >
+              Renseignez le champ obligatoire « {newType === "Particulier" ? "Nom complet" : "Raison sociale"} » pour activer le bouton Continuer.
+            </p>
+          )}
+
           <div className="flex justify-between mt-8 pt-4 border-t border-slate-100">
             <button
-              className="px-4 py-2 text-slate-500 hover:text-slate-700 font-medium text-sm disabled:opacity-30"
+              type="button"
+              className="px-4 py-2 text-slate-600 hover:text-slate-800 font-medium text-sm disabled:opacity-30"
               onClick={goPrevStep}
               disabled={wizardStep === 1}
             >
@@ -1512,14 +1608,17 @@ export default function CustomersPage({
             </button>
             {wizardStep < steps.length ? (
               <button
+                type="button"
                 className="px-4 py-2 bg-indigo-600 text-white rounded-lg font-medium text-sm disabled:opacity-50"
                 onClick={goNextStep}
-                disabled={!newName && wizardStep === 2}
+                disabled={!newName.trim() && wizardStep === 2}
+                aria-describedby={!newName.trim() && wizardStep === 2 ? "wizard-step2-required-hint" : undefined}
               >
                 Continuer
               </button>
             ) : (
               <button
+                type="button"
                 className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-medium text-sm disabled:opacity-50"
                 onClick={() => void handleCreateClient()}
                 disabled={isCreating}
@@ -1570,21 +1669,24 @@ export default function CustomersPage({
             Actualiser les fiches
           </button>
           <div className="relative">
-            <i className="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 text-xs"></i>
+            <i className="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500 text-xs" aria-hidden="true"></i>
             <input
               data-tutorial="customers-search-input"
               type="text"
+              aria-label="Rechercher un client par nom, téléphone ou identifiant"
               placeholder="Rechercher nom, tel, ID..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="pl-9 pr-4 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 w-56 sm:w-64 bg-white shadow-2xs"
+              className="pl-9 pr-8 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 w-56 sm:w-64 bg-white shadow-2xs"
             />
             {searchQuery && (
               <button
+                type="button"
+                aria-label="Effacer la recherche"
                 onClick={() => setSearchQuery("")}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-xs"
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-700 text-xs"
               >
-                <i className="fa-solid fa-xmark"></i>
+                <i className="fa-solid fa-xmark" aria-hidden="true"></i>
               </button>
             )}
           </div>
@@ -1600,10 +1702,11 @@ export default function CustomersPage({
                   setIsAddingProspect(true);
                 }}
               >
-                <i className="fa-solid fa-bolt"></i>
+                <i className="fa-solid fa-bolt" aria-hidden="true"></i>
                 <span>Nouveau prospect</span>
               </button>
               <button
+                ref={newClientButtonRef}
                 type="button"
                 className="px-4 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-bold shadow-2xs transition flex items-center gap-2"
                 onClick={() => {
@@ -1614,7 +1717,7 @@ export default function CustomersPage({
                   setIsAddingClient(true);
                 }}
               >
-                <i className="fa-solid fa-user-check text-slate-500"></i>
+                <i className="fa-solid fa-user-check text-slate-500" aria-hidden="true"></i>
                 <span>Nouveau client</span>
               </button>
             </div>
@@ -1708,7 +1811,19 @@ export default function CustomersPage({
 
       {/* Tableau des contacts */}
       <div data-tutorial="customers-table" className="bg-white rounded-2xl border border-slate-200/80 shadow-xs overflow-hidden">
-        <div className="overflow-x-auto">
+        <div
+          className="md:hidden flex items-center justify-between gap-2 px-4 py-2 bg-slate-50 border-b border-slate-200 text-xs text-slate-600"
+          data-testid="customers-table-scroll-hint"
+        >
+          <span>Colonnes supplémentaires à droite (Catégorie, Pipeline, Relance, Dossiers) — faites glisser ou utilisez les flèches</span>
+          <span aria-hidden="true" className="font-bold shrink-0">↔</span>
+        </div>
+        <div
+          role="region"
+          aria-label="Tableau des clients et prospects — défilement horizontal disponible"
+          tabIndex={0}
+          className="overflow-x-auto focus:outline-none focus:ring-2 focus:ring-indigo-500"
+        >
           <table className="w-full text-xs">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/75 text-slate-500 font-bold uppercase tracking-wider text-[11px]">

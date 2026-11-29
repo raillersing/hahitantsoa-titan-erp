@@ -224,10 +224,11 @@ export default function ReservationsPage({
         </div>
         {canSensitiveWrite && (
           <button
+            type="button"
             onClick={() => onNavigate("reservation-new")}
             className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors"
           >
-            <i className="fa-solid fa-plus mr-2"></i>Nouvelle réservation
+            <i className="fa-solid fa-plus mr-2" aria-hidden="true"></i>Nouvelle réservation
           </button>
         )}
       </div>
@@ -235,19 +236,30 @@ export default function ReservationsPage({
       <div className="bg-white rounded-2xl border border-slate-100 p-4 space-y-4">
         <div className="flex flex-col md:flex-row gap-3 md:items-center justify-between">
           <div className="relative flex-1 max-w-md">
-            <i className="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
+            <i className="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" aria-hidden="true"></i>
             <input
               type="text"
+              aria-label="Rechercher un dossier par référence, client ou statut"
               placeholder="Rechercher par référence (ex: T-001/2026, H-001/2026), client, statut..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="pl-10 pr-4 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 w-full"
+              className="pl-10 pr-9 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 w-full"
             />
+            {search && (
+              <button
+                type="button"
+                aria-label="Effacer la recherche"
+                onClick={() => setSearch("")}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-700 text-xs"
+              >
+                <i className="fa-solid fa-xmark" aria-hidden="true"></i>
+              </button>
+            )}
           </div>
 
           {/* Domain tabs */}
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-bold text-slate-400 mr-1 uppercase">Volet :</span>
+          <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filtrer par volet">
+            <span className="text-xs font-bold text-slate-600 mr-1 uppercase">Volet :</span>
             {(
               [
                 { key: "all", label: `Tous (${items.length})` },
@@ -257,11 +269,13 @@ export default function ReservationsPage({
             ).map((d) => (
               <button
                 key={d.key}
+                type="button"
+                aria-pressed={domainFilter === d.key}
                 onClick={() => setDomainFilter(d.key)}
                 className={`px-3 py-1.5 rounded-full text-xs font-bold transition-colors cursor-pointer ${
                   domainFilter === d.key
                     ? "bg-slate-900 text-white shadow-xs"
-                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                    : "bg-slate-100 text-slate-700 hover:bg-slate-200"
                 }`}
               >
                 {d.label}
@@ -319,8 +333,18 @@ export default function ReservationsPage({
       )}
 
       {!loading && !error && (
-        <div className="bg-white rounded-2xl border border-slate-100 p-6 overflow-x-auto">
-          <table className="w-full text-sm min-w-[800px]">
+        <div className="bg-white rounded-2xl border border-slate-100 overflow-hidden">
+          <div className="md:hidden flex items-center justify-between gap-2 px-4 py-2 bg-slate-50 border-b border-slate-100 text-xs text-slate-600">
+            <span>Faites glisser horizontalement pour voir toutes les colonnes</span>
+            <span aria-hidden="true" className="font-bold">↔</span>
+          </div>
+          <div
+            role="region"
+            aria-label="Liste des réservations — défilement horizontal disponible"
+            tabIndex={0}
+            className="p-6 overflow-x-auto focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          >
+            <table className="w-full text-sm min-w-[800px]">
             <thead>
               <tr className="text-xs text-slate-500 uppercase bg-slate-50">
                 <th className="px-4 py-3 text-left font-medium rounded-tl-lg">Volet & Référence</th>
@@ -415,7 +439,7 @@ export default function ReservationsPage({
                             {deletingId === r.id ? "Suppression…" : "Supprimer"}
                           </button>
                         ) : (
-                          <span className="text-xs text-slate-400">Annulation requise</span>
+                          <span className="text-xs text-slate-600">Annulation requise</span>
                         )}
                       </td>
                     )}
@@ -434,6 +458,7 @@ export default function ReservationsPage({
               )}
             </tbody>
           </table>
+          </div>
         </div>
       )}
     </div>

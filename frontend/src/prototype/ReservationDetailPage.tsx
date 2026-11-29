@@ -8,7 +8,7 @@ import { printDocumentHtml } from "./DocumentCanvasViewer";
 import { DocumentPreviewDispatcher } from "../documents/document-preview-dispatcher";
 import { ProspectConversionAssistant } from "./ProspectConversionAssistant";
 import PaymentWhatsAppReminderButton from "../PaymentWhatsAppReminderButton";
-import LifecycleTimeline from "./LifecycleTimeline";
+import LifecycleTimeline, { type LifecycleGuideActionKey } from "./LifecycleTimeline";
 import PaymentRegistrationModal from "./PaymentRegistrationModal";
 import { useOptionalAuth } from "../AuthContext";
 import { capabilitiesForUser } from "../capabilities";
@@ -163,6 +163,7 @@ interface ReservationDetailPageProps {
   returnContext?: { from: string; param?: string } | null;
   /** "Titan" | "Hahitantsoa" – passed by the router / parent */
   domain?: string;
+  onResolveRouteHeader?: (header: { title: string; breadcrumbLabel?: string } | null) => void;
 }
 
 /* ── component ────────────────────────────────────────────────────── */
@@ -173,6 +174,7 @@ export default function ReservationDetailPage({
   onBack,
   returnContext,
   domain = "Titan",
+  onResolveRouteHeader,
 }: ReservationDetailPageProps) {
   const draftId = param || "";
   const auth = useOptionalAuth();
@@ -571,6 +573,29 @@ export default function ReservationDetailPage({
     }
   };
 
+  const handleGenerateTitanContract = async () => {
+    if (!draft) return;
+    if (!canSensitiveWrite) {
+      showToast("Action non autorisée : la génération du contrat est réservée au pôle commercial.", "error");
+      return;
+    }
+    setActionLoading("generate-contract");
+    try {
+      const inst = await createReservationDraftDocumentInstance(draft.id, {
+        template_key: "titan.material_contract.v1",
+      });
+      await generateReservationDraftDocumentInstance(draft.id, inst.id);
+      const updatedDocs = await getReservationDraftDocumentInstances(draft.id);
+      setDocumentInstances(updatedDocs);
+      await refreshLifecycle(draft.id);
+      showToast("Contrat officiel Titan généré avec succès.", "success");
+    } catch (err: any) {
+      showToast(err?.message || "Erreur lors de la génération du contrat officiel.", "error");
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
   /* ── action handlers (real API) ───────────────────────────────── */
   const handleContractSigned = async () => {
     if (!draft) return;
@@ -760,12 +785,58 @@ export default function ReservationDetailPage({
     }, 1500);
   };
 
-  const titanContractInstance = documentInstances.find(
-    (documentInstance) =>
-      documentInstance.template_key === "titan.material_contract.v1" ||
-      documentInstance.template_key === "titan.material_amendment.v1",
+  const generatedTitanContracts = documentInstances
+    .filter(
+      (documentInstance) =>
+        (documentInstance.template_key === "titan.material_contract.v1" ||
+          documentInstance.template_key === "titan.material_amendment.v1") &&
+        (documentInstance.status === "generated" || documentInstance.status === "issued"),
+    )
+    .sort((a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime());
+  const titanContractInstance =
+    generatedTitanContracts[0] ||
+    documentInstances.find(
+      (documentInstance) =>
+        (documentInstance.template_key === "titan.material_contract.v1" ||
+          documentInstance.template_key === "titan.material_amendment.v1") &&
+        documentInstance.status !== "voided",
+    );
+  const hasGeneratedTitanContract = generatedTitanContracts.length > 0;
+  const isTitanContractExpired = Boolean(
+    hasGeneratedTitanContract &&
+      generatedTitanContracts[0]?.valid_until &&
+      new Date(generatedTitanContracts[0].valid_until).getTime() < Date.now(),
   );
   const contractWarnings = titanContractInstance?.contract_warnings ?? [];
+
+  useEffect(() => {
+    if (draft?.public_reference) {
+      onResolveRouteHeader?.({
+        title: draft.public_reference,
+        breadcrumbLabel: draft.public_reference,
+      });
+    } else if (!loading && error) {
+      onResolveRouteHeader?.({
+        title: `Dossier ${domain}`,
+        breadcrumbLabel: "Indisponible",
+      });
+    }
+  }, [draft?.public_reference, loading, error, domain, onResolveRouteHeader]);
+
+  const handleLifecycleGuideAction = useCallback((action: LifecycleGuideActionKey) => {
+    const targetIdMap: Record<LifecycleGuideActionKey, string> = {
+      generate_contract: "titan-action-generate-contract",
+      renew_contract: "titan-action-generate-contract",
+      sign_contract: "titan-action-sign-contract",
+      record_deposit: "titan-action-record-deposit",
+      confirm_draft: "titan-action-confirm",
+    };
+    const el = document.getElementById(targetIdMap[action]);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      el.focus({ preventScroll: true });
+    }
+  }, []);
 
   const titanAmendments = useMemo(() => {
     return documentInstances
@@ -1667,6 +1738,7 @@ export default function ReservationDetailPage({
             <div className="flex items-center gap-2 shrink-0">
               {canWriteFinancials && (
                 <button
+                  id="titan-action-record-deposit"
                   type="button"
                   onClick={() => {
                     setPaymentModalInitialKind("deposit");
@@ -1674,7 +1746,7 @@ export default function ReservationDetailPage({
                   }}
                   className="flex items-center gap-2 rounded-xl bg-amber-600 px-4 py-2.5 font-bold text-white shadow-sm hover:bg-amber-700 text-xs transition-all cursor-pointer"
                 >
-                  <i className="fa-solid fa-money-bill-transfer"></i>
+                  <i className="fa-solid fa-money-bill-transfer" aria-hidden="true"></i>
                   {confirmedDepositAmount >= requiredDepositAmount
                     ? "Encaisser un versement"
                     : `Encaisser l'acompte (25% = ${formatMoney(depositShortfall > 0 ? depositShortfall : requiredDepositAmount)})`}
@@ -1716,35 +1788,55 @@ export default function ReservationDetailPage({
           {/* Pre-requisites & Actions */}
           <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-amber-200/70 dark:border-amber-800/70 text-xs">
             <div className="flex flex-wrap items-center gap-4">
-              <span className={`flex items-center gap-1.5 font-bold ${confirmedDepositAmount >= requiredDepositAmount ? "text-emerald-800 dark:text-emerald-200" : "text-amber-900 dark:text-amber-100"}`}>
-                <i className={`fa-solid ${confirmedDepositAmount >= requiredDepositAmount ? "fa-circle-check text-emerald-600" : "fa-circle-xmark text-amber-500"}`}></i>
-                1. Acompte de 25% ({confirmedDepositAmount >= requiredDepositAmount ? "Reçu" : "En attente"})
+              <span className={`flex items-center gap-1.5 font-bold ${hasGeneratedTitanContract ? (isTitanContractExpired ? "text-rose-700 dark:text-rose-300" : "text-emerald-800 dark:text-emerald-200") : "text-slate-600"}`}>
+                <i className={`fa-solid ${hasGeneratedTitanContract ? (isTitanContractExpired ? "fa-circle-xmark text-rose-500" : "fa-circle-check text-emerald-600") : "fa-circle-xmark text-slate-500"}`} aria-hidden="true"></i>
+                1. Contrat officiel ({hasGeneratedTitanContract ? (isTitanContractExpired ? "Expiré" : "Généré") : "Non généré"})
               </span>
-              <span className={`flex items-center gap-1.5 font-bold ${draft.contract_signed_at ? "text-emerald-800 dark:text-emerald-200" : "text-slate-500"}`}>
-                <i className={`fa-solid ${draft.contract_signed_at ? "fa-circle-check text-emerald-600" : "fa-circle-xmark text-slate-400"}`}></i>
+              <span className={`flex items-center gap-1.5 font-bold ${draft.contract_signed_at ? "text-emerald-800 dark:text-emerald-200" : "text-slate-600"}`}>
+                <i className={`fa-solid ${draft.contract_signed_at ? "fa-circle-check text-emerald-600" : "fa-circle-xmark text-slate-500"}`} aria-hidden="true"></i>
                 2. Contrat signé ({draft.contract_signed_at ? "Signé" : "En attente"})
+              </span>
+              <span className={`flex items-center gap-1.5 font-bold ${confirmedDepositAmount >= requiredDepositAmount ? "text-emerald-800 dark:text-emerald-200" : "text-amber-900 dark:text-amber-100"}`}>
+                <i className={`fa-solid ${confirmedDepositAmount >= requiredDepositAmount ? "fa-circle-check text-emerald-600" : "fa-circle-xmark text-amber-500"}`} aria-hidden="true"></i>
+                3. Acompte de 25% ({confirmedDepositAmount >= requiredDepositAmount ? "Reçu" : "En attente"})
               </span>
             </div>
 
             <div className="flex items-center gap-2">
-              {!draft.contract_signed_at && canSensitiveWrite && (
+              {(!hasGeneratedTitanContract || isTitanContractExpired) && !draft.contract_signed_at && canSensitiveWrite && (
                 <button
+                  id="titan-action-generate-contract"
+                  type="button"
+                  disabled={actionLoading === "generate-contract"}
+                  onClick={() => void handleGenerateTitanContract()}
+                  className={`px-3 py-1.5 rounded-xl text-white font-bold disabled:opacity-50 transition shadow-2xs cursor-pointer ${
+                    isTitanContractExpired ? "bg-rose-600 hover:bg-rose-700" : "bg-indigo-600 hover:bg-indigo-700"
+                  }`}
+                >
+                  <i className={`fa-solid ${isTitanContractExpired ? "fa-rotate" : "fa-file-contract"} mr-1.5`} aria-hidden="true"></i>
+                  {isTitanContractExpired ? "Renouveler le contrat" : "Générer le contrat"}
+                </button>
+              )}
+              {hasGeneratedTitanContract && !isTitanContractExpired && !draft.contract_signed_at && canSensitiveWrite && (
+                <button
+                  id="titan-action-sign-contract"
                   type="button"
                   disabled={actionLoading === "contract"}
                   onClick={handleContractSigned}
                   className="px-3 py-1.5 rounded-xl bg-teal-600 text-white font-bold hover:bg-teal-700 disabled:opacity-50 transition shadow-2xs cursor-pointer"
                 >
-                  <i className="fa-solid fa-signature mr-1.5"></i> Marquer contrat signé
+                  <i className="fa-solid fa-signature mr-1.5" aria-hidden="true"></i> Marquer contrat signé
                 </button>
               )}
               {draft.contract_signed_at && draft.required_deposit_received_at && canSensitiveWrite && (
                 <button
+                  id="titan-action-confirm"
                   type="button"
                   disabled={actionLoading === "confirm"}
                   onClick={handleConfirm}
                   className="px-3.5 py-1.5 rounded-xl bg-emerald-600 text-white font-bold hover:bg-emerald-700 disabled:opacity-50 transition shadow-xs cursor-pointer"
                 >
-                  <i className="fa-solid fa-check-double mr-1.5"></i> Confirmer la réservation
+                  <i className="fa-solid fa-check-double mr-1.5" aria-hidden="true"></i> Confirmer la réservation
                 </button>
               )}
             </div>
@@ -1805,8 +1897,49 @@ export default function ReservationDetailPage({
         </div>
       )}
 
-      {lifecycleSummary && <LifecycleTimeline summary={lifecycleSummary} />}
-      {lifecycleError && !lifecycleSummary && (
+      {(lifecycleSummary || (!canSensitiveWrite && draft)) && (
+        <LifecycleTimeline
+          summary={lifecycleSummary}
+          guidance={(() => {
+            const summaryBusinessBlockers = (lifecycleSummary?.blockers ?? []).filter(
+              (b) =>
+                b !== "confirmation_required" &&
+                b !== "contract_signature_required" &&
+                b !== "deposit_required" &&
+                b !== "permission_denied",
+            );
+            const isWaitlisted = Boolean(draft.notes?.includes("[LISTE D'ATTENTE]"));
+            const hasNoLines = (draft.lines?.length ?? 0) === 0;
+            const titanConfirmationBlockers: string[] = [
+              ...(hasNoLines ? ["draft_without_lines"] : []),
+              ...(isWaitlisted ? ["waitlist_hold"] : []),
+              ...summaryBusinessBlockers,
+            ];
+            const confirmationState =
+              titanConfirmationBlockers.length > 0 ? ("blocked" as const) : ("unknown" as const);
+            const confirmationBlockerDetail = hasNoLines
+              ? "Aucun article n’est rattaché à cette réservation."
+              : isWaitlisted
+                ? "Ce dossier est placé en liste d’attente d’arbitrage de date ou de matériel."
+                : null;
+            return {
+              hasGeneratedContract: hasGeneratedTitanContract,
+              isContractExpired: isTitanContractExpired,
+              contractSigned: Boolean(draft.contract_signed_at),
+              depositReceived: Boolean(draft.required_deposit_received_at),
+              confirmationState,
+              confirmationBlockers: titanConfirmationBlockers,
+              confirmationBlockerDetail,
+              draftStatus: draft.status,
+              canSensitiveWrite,
+              canWriteFinancials,
+              domainLabel: "Titan",
+              onActionClick: handleLifecycleGuideAction,
+            };
+          })()}
+        />
+      )}
+      {lifecycleError && !lifecycleSummary && canSensitiveWrite && (
         <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
           Parcours opérationnel indisponible. Actualisez le dossier après avoir vérifié votre accès.
         </div>
