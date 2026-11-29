@@ -146,6 +146,7 @@ export default function DashboardPage({ onNavigate, canSensitiveWrite = false }:
   const [eventDrafts, setEventDrafts] = useState<HahitantsoaEventDraft[]>([]);
   const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([]);
   const [invoices, setInvoices] = useState<BillingInvoice[]>([]);
+  const [invoicesUnavailable, setInvoicesUnavailable] = useState(false);
   const [notifications, setNotifications] = useState<SystemNotification[]>([]);
   const [returnOperations, setReturnOperations] = useState<InventoryReturnOperation[]>([]);
   const [loading, setLoading] = useState(true);
@@ -185,8 +186,13 @@ export default function DashboardPage({ onNavigate, canSensitiveWrite = false }:
         else unavailableSources.push("les événements Hahitantsoa");
         if (inventoryResult.status === "fulfilled") setInventoryItems(inventoryResult.value);
         else unavailableSources.push("l’inventaire");
-        if (invoicesResult.status === "fulfilled") setInvoices(invoicesResult.value);
-        else unavailableSources.push("la facturation");
+        if (invoicesResult.status === "fulfilled") {
+          setInvoices(invoicesResult.value);
+          setInvoicesUnavailable(false);
+        } else {
+          setInvoicesUnavailable(true);
+          unavailableSources.push("la facturation");
+        }
         if (notificationsResult.status === "fulfilled") setNotifications(notificationsResult.value);
         else unavailableSources.push("les notifications");
         if (returnOpsResult.status === "fulfilled") setReturnOperations(returnOpsResult.value);
@@ -403,21 +409,34 @@ export default function DashboardPage({ onNavigate, canSensitiveWrite = false }:
         <div className="bg-white rounded-2xl p-6 card-hover border border-slate-100">
           <div className="flex items-center justify-between mb-4">
             <div className="w-12 h-12 rounded-xl bg-blue-50 flex items-center justify-center text-blue-600">
-              <i className="fas fa-coins text-xl"></i>
+              <i className="fas fa-coins text-xl" aria-hidden="true"></i>
             </div>
-            {invoices.filter(i => i.invoice_status === "open").length > 0 ? (
-              <span className="text-xs font-semibold text-amber-600 bg-amber-50 px-2 py-1 rounded-full">
+            {invoicesUnavailable ? (
+              <span className="text-xs font-semibold text-amber-800 bg-amber-50 px-2 py-1 rounded-full">
+                Facturation indisponible
+              </span>
+            ) : invoices.filter(i => i.invoice_status === "open").length > 0 ? (
+              <span className="text-xs font-semibold text-amber-700 bg-amber-50 px-2 py-1 rounded-full">
                 {invoices.filter(i => i.invoice_status === "open").length} facture(s)
               </span>
+            ) : invoices.length === 0 ? (
+              <span className="text-xs font-semibold text-slate-600 bg-slate-100 px-2 py-1 rounded-full">
+                Aucune facture émise
+              </span>
             ) : (
-              <span className="text-xs font-semibold text-green-600 bg-green-50 px-2 py-1 rounded-full">
-                ✓ Soldé
+              <span className="text-xs font-semibold text-green-700 bg-green-50 px-2 py-1 rounded-full">
+                ✓ Factures soldées
               </span>
             )}
           </div>
-          <p className="text-2xl font-bold text-slate-800">{formatAr(remainingBalance)}</p>
-          <p className="text-sm text-slate-500">Reste à payer (échéances)</p>
-          <button className="mt-3 text-xs text-blue-600 font-semibold hover:text-blue-700" onClick={() => onNavigate("commercial-ops")}>
+          <p className="text-2xl font-bold text-slate-800">{invoicesUnavailable ? "—" : formatAr(remainingBalance)}</p>
+          <p className="text-sm text-slate-600">Reste à payer (factures émises)</p>
+          <p className="text-xs text-slate-500 mt-0.5">
+            {invoicesUnavailable
+              ? "Données de facturation indisponibles pour cette session"
+              : "Solde des factures émises · toutes périodes (hors dossiers sans facture)"}
+          </p>
+          <button type="button" className="mt-3 text-xs text-blue-700 font-semibold hover:text-blue-800" onClick={() => onNavigate("commercial-ops")}>
             Facturation & Échéances →
           </button>
         </div>

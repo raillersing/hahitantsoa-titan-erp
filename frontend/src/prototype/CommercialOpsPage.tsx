@@ -137,6 +137,8 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
   // Page State
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [invoicesUnavailable, setInvoicesUnavailable] = useState(false);
+  const [paymentsUnavailable, setPaymentsUnavailable] = useState(false);
   const [successToast, setSuccessToast] = useState<string | null>(null);
 
   // Filters
@@ -184,22 +186,43 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
     try {
       setLoading(true);
       setError(null);
+      setInvoicesUnavailable(false);
+      setPaymentsUnavailable(false);
 
-      const [invs, pays, titanDrafts, hahiDrafts] = await Promise.all([
+      const [invsRes, paysRes, titanRes, hahiRes] = await Promise.allSettled([
         getBillingInvoices(signal),
-        getPayments(signal).catch(() => []),
-        getReservationDrafts(undefined, signal).catch(() => []),
-        getHahitantsoaEventDrafts(undefined, signal).catch(() => []),
+        getPayments(signal),
+        getReservationDrafts(undefined, signal),
+        getHahitantsoaEventDrafts(undefined, signal),
       ]);
 
       if (signal?.aborted) return;
-      setInvoices(invs);
-      setPayments(pays);
-      setTitanReservations(titanDrafts);
-      setHahitantsoaReservations(hahiDrafts);
+
+      if (invsRes.status === "fulfilled") {
+        setInvoices(invsRes.value);
+      } else {
+        setInvoices([]);
+        setInvoicesUnavailable(true);
+        const invErr: any = invsRes.reason;
+        if (invErr?.name !== "AbortError") {
+          setError(invErr?.message || "Erreur lors du chargement des opérations commerciales.");
+        }
+      }
+
+      if (paysRes.status === "fulfilled") {
+        setPayments(paysRes.value);
+      } else {
+        setPayments([]);
+        setPaymentsUnavailable(true);
+      }
+
+      setTitanReservations(titanRes.status === "fulfilled" ? titanRes.value : []);
+      setHahitantsoaReservations(hahiRes.status === "fulfilled" ? hahiRes.value : []);
       setLoading(false);
     } catch (err: any) {
       if (err?.name !== "AbortError") {
+        setInvoicesUnavailable(true);
+        setPaymentsUnavailable(true);
         setError(err?.message || "Erreur lors du chargement des opérations commerciales.");
         setLoading(false);
       }
@@ -271,7 +294,8 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
     });
 
     const totalOutstanding = Math.max(0, totalInvoiced - totalCollected);
-    const recoveryRate = totalInvoiced > 0 ? Math.min(100, Math.round((totalCollected / totalInvoiced) * 100)) : 100;
+    const recoveryRate: number | null =
+      totalInvoiced > 0 ? Math.min(100, Math.round((totalCollected / totalInvoiced) * 100)) : null;
 
     return {
       totalInvoiced,
@@ -604,8 +628,9 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
             onClick={() => void loadData()}
             className="p-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-200 rounded-2xl text-xs font-bold transition-all cursor-pointer"
             title="Rafraîchir les données"
+            aria-label="Rafraîchir les données"
           >
-            <i className={`fa-solid fa-rotate-right ${loading ? "fa-spin" : ""}`}></i>
+            <i className={`fa-solid fa-rotate-right ${loading ? "fa-spin" : ""}`} aria-hidden="true"></i>
           </button>
         </div>
       </div>
@@ -630,87 +655,166 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
       {/* Financial KPIs Banner */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" data-tutorial="commercial-ops-kpis">
         {/* KPI 1: Total Facturé */}
-        <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 border border-slate-100 dark:border-slate-800 shadow-xs relative overflow-hidden">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">
-              Total Facturé TTC
-            </span>
-            <div className="w-10 h-10 rounded-2xl bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400 flex items-center justify-center text-lg">
-              <i className="fa-solid fa-file-invoice"></i>
+        <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 border border-slate-100 dark:border-slate-800 shadow-xs relative overflow-hidden flex flex-col justify-between">
+          <div>
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider">
+                Total Facturé TTC
+              </span>
+              <div className="w-10 h-10 rounded-2xl bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400 flex items-center justify-center text-lg">
+                <i className="fa-solid fa-file-invoice" aria-hidden="true"></i>
+              </div>
+            </div>
+            <div className="mt-3">
+              <p className="text-2xl font-black text-slate-900 dark:text-white tracking-tight">
+                {invoicesUnavailable ? (
+                  "—"
+                ) : (
+                  <>
+                    {formatAmount(kpis.totalInvoiced)}{" "}
+                    <span className="text-sm font-semibold text-slate-500 dark:text-slate-400">Ar</span>
+                  </>
+                )}
+              </p>
+              <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                {invoicesUnavailable
+                  ? "Données de facturation indisponibles"
+                  : `${invoices.length} document(s) émis · toutes périodes`}
+              </p>
             </div>
           </div>
-          <div className="mt-3">
-            <p className="text-2xl font-black text-slate-900 dark:text-white tracking-tight">
-              {formatAmount(kpis.totalInvoiced)}{" "}
-              <span className="text-sm font-semibold text-slate-400">Ar</span>
-            </p>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              {invoices.length} document(s) émis
-            </p>
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab("invoices");
+              setStatusFilter("all");
+            }}
+            className="mt-3 text-left text-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:underline cursor-pointer"
+          >
+            Voir les factures →
+          </button>
         </div>
 
         {/* KPI 2: Total Encaissé */}
-        <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 border border-slate-100 dark:border-slate-800 shadow-xs relative overflow-hidden">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">
-              Total Encaissé
-            </span>
-            <div className="w-10 h-10 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center text-lg">
-              <i className="fa-solid fa-circle-check"></i>
+        <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 border border-slate-100 dark:border-slate-800 shadow-xs relative overflow-hidden flex flex-col justify-between">
+          <div>
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider">
+                Total Encaissé
+              </span>
+              <div className="w-10 h-10 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center text-lg">
+                <i className="fa-solid fa-circle-check" aria-hidden="true"></i>
+              </div>
+            </div>
+            <div className="mt-3">
+              <p className="text-2xl font-black text-emerald-700 dark:text-emerald-400 tracking-tight">
+                {paymentsUnavailable ? (
+                  "—"
+                ) : (
+                  <>
+                    +{formatAmount(kpis.totalCollected)}{" "}
+                    <span className="text-sm font-semibold text-slate-500 dark:text-slate-400">Ar</span>
+                  </>
+                )}
+              </p>
+              <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                {paymentsUnavailable || invoicesUnavailable ? (
+                  <span>Taux de recouvrement : <strong>Indisponible</strong> (données incomplètes)</span>
+                ) : kpis.recoveryRate === null ? (
+                  <span>
+                    Taux de recouvrement : <strong>Non calculable — aucune facture émise</strong> · toutes périodes
+                    {kpis.totalCollected > 0 ? " (encaissements reçus hors factures émises)" : ""}
+                  </span>
+                ) : (
+                  <span>
+                    Taux de recouvrement : <strong>{kpis.recoveryRate}%</strong> (paiements confirmés / factures émises · toutes périodes)
+                  </span>
+                )}
+              </p>
             </div>
           </div>
-          <div className="mt-3">
-            <p className="text-2xl font-black text-emerald-600 dark:text-emerald-400 tracking-tight">
-              +{formatAmount(kpis.totalCollected)}{" "}
-              <span className="text-sm font-semibold text-slate-400">Ar</span>
-            </p>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Taux de recouvrement : <strong>{kpis.recoveryRate}%</strong>
-            </p>
-          </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab("payments")}
+            className="mt-3 text-left text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer"
+          >
+            Voir le journal des paiements →
+          </button>
         </div>
 
-        {/* KPI 3: Reste à Recouvrer */}
-        <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 border border-slate-100 dark:border-slate-800 shadow-xs relative overflow-hidden">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">
-              Reste à Recouvrer
-            </span>
-            <div className="w-10 h-10 rounded-2xl bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 flex items-center justify-center text-lg">
-              <i className="fa-solid fa-clock-rotate-left"></i>
+        {/* KPI 3: Écart entre facturation et encaissements */}
+        <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 border border-slate-100 dark:border-slate-800 shadow-xs relative overflow-hidden flex flex-col justify-between">
+          <div>
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider">
+                Écart entre facturation et encaissements
+              </span>
+              <div className="w-10 h-10 rounded-2xl bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 flex items-center justify-center text-lg">
+                <i className="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
+              </div>
+            </div>
+            <div className="mt-3">
+              <p className="text-2xl font-black text-amber-700 dark:text-amber-400 tracking-tight">
+                {invoicesUnavailable || paymentsUnavailable ? (
+                  "—"
+                ) : (
+                  <>
+                    {formatAmount(kpis.totalOutstanding)}{" "}
+                    <span className="text-sm font-semibold text-slate-500 dark:text-slate-400">Ar</span>
+                  </>
+                )}
+              </p>
+              <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                {invoicesUnavailable || paymentsUnavailable
+                  ? "Indisponible — données de facturation ou paiements indisponibles"
+                  : invoices.length === 0
+                    ? "Aucune facture émise · écart global (les encaissements confirmés peuvent inclure des dossiers sans facture)"
+                    : "Écart global (total facturé − encaissements confirmés, pouvant inclure des dossiers sans facture). Distinct des soldes individuels par facture."}
+              </p>
             </div>
           </div>
-          <div className="mt-3">
-            <p className="text-2xl font-black text-amber-600 dark:text-amber-400 tracking-tight">
-              {formatAmount(kpis.totalOutstanding)}{" "}
-              <span className="text-sm font-semibold text-slate-400">Ar</span>
-            </p>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              {kpis.openInvoicesCount} facture(s) en attente
-            </p>
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab("invoices");
+              setStatusFilter("open");
+            }}
+            className="mt-3 text-left text-xs font-semibold text-amber-800 dark:text-amber-300 hover:underline cursor-pointer"
+          >
+            {invoicesUnavailable
+              ? "Voir les factures ouvertes →"
+              : `Voir les factures ouvertes (${kpis.openInvoicesCount}) →`}
+          </button>
         </div>
 
         {/* KPI 4: Échéances Urgentes */}
-        <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 border border-slate-100 dark:border-slate-800 shadow-xs relative overflow-hidden">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">
-              Relances Urgentes (&lt;7j)
-            </span>
-            <div className="w-10 h-10 rounded-2xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 flex items-center justify-center text-lg">
-              <i className="fa-solid fa-bell"></i>
+        <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 border border-slate-100 dark:border-slate-800 shadow-xs relative overflow-hidden flex flex-col justify-between">
+          <div>
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider">
+                Relances Urgentes (&lt;7j)
+              </span>
+              <div className="w-10 h-10 rounded-2xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 flex items-center justify-center text-lg">
+                <i className="fa-solid fa-bell" aria-hidden="true"></i>
+              </div>
+            </div>
+            <div className="mt-3">
+              <p className="text-2xl font-black text-rose-600 dark:text-rose-400 tracking-tight">
+                {kpis.urgentScheduleCount}{" "}
+                <span className="text-sm font-semibold text-slate-500 dark:text-slate-400">dossier(s)</span>
+              </p>
+              <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                Dossiers Titan &amp; Hahitantsoa à ≤ 7 j avec solde dû
+              </p>
             </div>
           </div>
-          <div className="mt-3">
-            <p className="text-2xl font-black text-rose-600 dark:text-rose-400 tracking-tight">
-              {kpis.urgentScheduleCount}{" "}
-              <span className="text-sm font-semibold text-slate-400">dossier(s)</span>
-            </p>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Événements proches avec solde dû
-            </p>
-          </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab("schedule")}
+            className="mt-3 text-left text-xs font-semibold text-rose-700 dark:text-rose-300 hover:underline cursor-pointer"
+          >
+            Consulter les relances →
+          </button>
         </div>
       </div>
 
@@ -726,10 +830,10 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
               className={`px-4 py-2 rounded-xl transition-all cursor-pointer flex items-center gap-2 whitespace-nowrap ${
                 activeTab === "invoices"
                   ? "bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs"
-                  : "text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                  : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
               }`}
             >
-              <i className="fa-solid fa-file-invoice"></i>
+              <i className="fa-solid fa-file-invoice" aria-hidden="true"></i>
               Factures & Proformas ({filteredInvoices.length})
             </button>
 
@@ -739,10 +843,10 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
               className={`px-4 py-2 rounded-xl transition-all cursor-pointer flex items-center gap-2 whitespace-nowrap ${
                 activeTab === "schedule"
                   ? "bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs"
-                  : "text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                  : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
               }`}
             >
-              <i className="fa-solid fa-calendar-check"></i>
+              <i className="fa-solid fa-calendar-check" aria-hidden="true"></i>
               Échéancier & Relances
               {kpis.urgentScheduleCount > 0 && (
                 <span className="w-5 h-5 rounded-full bg-rose-600 text-white text-[10px] flex items-center justify-center font-bold">
@@ -757,10 +861,10 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
               className={`px-4 py-2 rounded-xl transition-all cursor-pointer flex items-center gap-2 whitespace-nowrap ${
                 activeTab === "payments"
                   ? "bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs"
-                  : "text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                  : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
               }`}
             >
-              <i className="fa-solid fa-money-bill-transfer"></i>
+              <i className="fa-solid fa-money-bill-transfer" aria-hidden="true"></i>
               Journal des Règlements ({filteredPayments.length})
             </button>
           </div>
@@ -768,27 +872,30 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
           {/* Search bar & domain selector */}
           <div className="flex items-center gap-2 w-full md:w-auto">
             <div className="relative flex-1 md:w-64">
-              <i className="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 text-xs"></i>
+              <i className="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500 text-xs" aria-hidden="true"></i>
               <input
                 type="text"
+                aria-label="Rechercher par client, référence ou numéro"
                 placeholder="Rechercher client, réf, n°..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full pl-9 pr-4 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
+                className="w-full pl-9 pr-8 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white placeholder-slate-500 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
               />
               {searchQuery && (
                 <button
                   type="button"
+                  aria-label="Effacer la recherche"
                   onClick={() => setSearchQuery("")}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-xs"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-700 text-xs"
                 >
-                  <i className="fa-solid fa-xmark"></i>
+                  <i className="fa-solid fa-xmark" aria-hidden="true"></i>
                 </button>
               )}
             </div>
 
             {/* Domain filter */}
             <select
+              aria-label="Filtrer par domaine"
               value={domainFilter}
               onChange={(e) => setDomainFilter(e.target.value as any)}
               className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-200 font-semibold focus:outline-hidden cursor-pointer"
@@ -920,8 +1027,23 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
                             </span>
                           </td>
                           <td className="py-3.5 px-4 text-right font-black text-sm text-slate-900 dark:text-white">
-                            {formatAmount(inv.amount)}{" "}
-                            <span className="text-xs font-normal text-slate-400">Ar</span>
+                            <div>
+                              {formatAmount(inv.amount)}{" "}
+                              <span className="text-xs font-normal text-slate-500 dark:text-slate-400">Ar</span>
+                            </div>
+                            {inv.invoice_status === "open" && (
+                              <div className="text-[11px] font-semibold text-amber-800 dark:text-amber-300 mt-0.5">
+                                Solde facture :{" "}
+                                {formatAmount(
+                                  inv.remaining_balance !== null &&
+                                    inv.remaining_balance !== undefined &&
+                                    inv.remaining_balance !== ""
+                                    ? inv.remaining_balance
+                                    : inv.amount,
+                                )}{" "}
+                                Ar
+                              </div>
+                            )}
                           </td>
                           <td className="py-3.5 px-4 text-center">
                             <span

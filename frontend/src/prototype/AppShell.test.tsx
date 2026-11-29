@@ -295,8 +295,8 @@ describe('AppShell', () => {
     expect(resolveBrandScope('reservation-detail', param)).toBe(expected);
   });
 
-  it('génère le bon fil d’Ariane Titan pour un identifiant préfixé titan:', () => {
-    render(
+  it('génère le bon fil d’Ariane Titan avec titre générique pendant le chargement puis référence métier résolue (UX-05)', () => {
+    const { rerender } = render(
       <AppShell
         activeScope="reservation-detail"
         activeParam="titan:c1329252-e11f-4e79-8660-306c3d3f4c47"
@@ -309,7 +309,22 @@ describe('AppShell', () => {
     const header = screen.getByRole('banner');
     expect(header).toHaveTextContent('Réservations');
     expect(header).toHaveTextContent('Titan');
-    expect(header).toHaveTextContent('c1329252-e11f-4e79-8660-306c3d3f4c47');
+    expect(header).toHaveTextContent('Dossier Titan en cours de chargement…');
+    expect(header).not.toHaveTextContent('c1329252-e11f-4e79-8660-306c3d3f4c47');
+
+    rerender(
+      <AppShell
+        activeScope="reservation-detail"
+        activeParam="titan:c1329252-e11f-4e79-8660-306c3d3f4c47"
+        routeHeaderOverride={{ title: 'T-001/2026', breadcrumbLabel: 'T-001/2026' }}
+        onNavigate={mockNavigate}
+      >
+        <div>Content</div>
+      </AppShell>,
+    );
+
+    expect(header).toHaveTextContent('T-001/2026');
+    expect(header).not.toHaveTextContent('c1329252-e11f-4e79-8660-306c3d3f4c47');
   });
 
   it.each([

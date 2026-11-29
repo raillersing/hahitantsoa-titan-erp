@@ -509,7 +509,9 @@ export default function StockPreparationPage({ onNavigate }: { onNavigate: (scop
                         </td>
                         <td className="p-3 font-bold text-blue-600 text-center">
                           <input
+                            id={`prep-qty-${prep.id}-${item.articleId}`}
                             type="number"
+                            aria-label={`Quantité préparée pour ${item.name} — dossier ${prep.dossierRef} (demandé : ${item.qtyOrdered}, disponible : ${item.available})`}
                             className="w-20 text-center border border-slate-300 dark:border-slate-600 rounded-lg px-2 py-1.5 shadow-sm font-bold focus:ring-tit-500 focus:border-tit-500 mx-auto"
                             value={item.qtyPrepared}
                             min={0}
@@ -528,17 +530,20 @@ export default function StockPreparationPage({ onNavigate }: { onNavigate: (scop
                         <td className="p-3">
                           <div className="flex gap-2">
                             <button
-                              className="px-2 py-1 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 text-xs font-bold rounded hover:bg-slate-200 dark:hover:bg-slate-700 whitespace-nowrap"
+                              type="button"
+                              className="px-2 py-1 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-bold rounded hover:bg-slate-200 dark:hover:bg-slate-700 whitespace-nowrap"
                               title="Préparer le max possible"
                               disabled={prep.preparationEvent?.status === "completed"}
                               onClick={() => void persistPreparedQuantity(prep, item, Math.min(item.qtyOrdered, item.available))}
                             >
                               Mettre au max
                             </button>
-                            {savingLineKey === `${prep.id}:${item.articleId}` && <span className="text-xs text-slate-500">Enregistrement…</span>}
+                            {savingLineKey === `${prep.id}:${item.articleId}` && <span className="text-xs text-slate-600">Enregistrement…</span>}
                             {item.available < item.qtyOrdered && (
                               <button
-                                className="px-2 py-1 bg-red-50 dark:bg-red-900/30 text-red-600 dark:text-red-400 text-xs font-bold rounded hover:bg-red-100 dark:hover:bg-red-900/50"
+                                type="button"
+                                aria-label={`Remplacer l’article ${item.name}`}
+                                className="px-2 py-1 bg-red-50 dark:bg-red-900/30 text-red-700 dark:text-red-400 text-xs font-bold rounded hover:bg-red-100 dark:hover:bg-red-900/50"
                                 title="Remplacer l'article"
                                 onClick={() =>
                                   showToast(
@@ -547,7 +552,7 @@ export default function StockPreparationPage({ onNavigate }: { onNavigate: (scop
                                   )
                                 }
                               >
-                                <i className="fas fa-exchange-alt"></i>
+                                <i className="fas fa-exchange-alt" aria-hidden="true"></i>
                               </button>
                             )}
                           </div>

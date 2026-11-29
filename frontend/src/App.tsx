@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ErrorInfo } from "react";
 import { formatHash, isAppScope, parseHash, type AppRoute, type AppScope } from "./app-routes";
 import { useAuth } from "./AuthContext";
@@ -123,6 +123,27 @@ function App() {
   const routeFocusKey = effectiveRoute.kind === "known"
     ? `${effectiveRoute.scope}/${effectiveRoute.param ?? ""}`
     : effectiveRoute.requestedHash;
+  const [routeHeader, setRouteHeader] = useState<{ key: string; title: string; breadcrumbLabel?: string } | null>(null);
+  const activeRouteHeader = routeHeader && routeHeader.key === routeFocusKey
+    ? { title: routeHeader.title, breadcrumbLabel: routeHeader.breadcrumbLabel }
+    : null;
+  const handleResolveRouteHeader = useCallback(
+    (header: { title: string; breadcrumbLabel?: string } | null) => {
+      if (!header) {
+        setRouteHeader((prev) => (prev && prev.key === routeFocusKey ? null : prev));
+        return;
+      }
+      setRouteHeader((prev) =>
+        prev &&
+        prev.key === routeFocusKey &&
+        prev.title === header.title &&
+        prev.breadcrumbLabel === header.breadcrumbLabel
+          ? prev
+          : { key: routeFocusKey, title: header.title, breadcrumbLabel: header.breadcrumbLabel },
+      );
+    },
+    [routeFocusKey],
+  );
 
   useEffect(() => {
     if (state.status === "authenticated") routeContentRef.current?.focus({ preventScroll: true });
@@ -227,6 +248,7 @@ function App() {
             onNavigate={navigate}
             param={activeParam.slice("hahitantsoa:".length)}
             onBack={navigateBack}
+            onResolveRouteHeader={handleResolveRouteHeader}
           />
         ) : (
           <ReservationDetailPage
@@ -236,10 +258,11 @@ function App() {
             onBack={navigateBack}
             returnContext={returnContext}
             domain="Titan"
+            onResolveRouteHeader={handleResolveRouteHeader}
           />
         );
       case "reservations": return <ReservationsPage onNavigate={navigate} canSensitiveWrite={capabilities?.canSensitiveWrite ?? false} canSuperAdminDelete={capabilities?.canSuperAdminDelete ?? false} />;
-      case "customer": return <CustomerDetailPage onNavigate={navigate} param={activeParam} onBack={navigateBack} returnContext={returnContext} canSensitiveWrite={capabilities?.canSensitiveWrite ?? false} canSuperAdminDelete={capabilities?.canSuperAdminDelete ?? false} />;
+      case "customer": return <CustomerDetailPage onNavigate={navigate} param={activeParam} onBack={navigateBack} returnContext={returnContext} canSensitiveWrite={capabilities?.canSensitiveWrite ?? false} canSuperAdminDelete={capabilities?.canSuperAdminDelete ?? false} onResolveRouteHeader={handleResolveRouteHeader} />;
       case "packages": return <PackageBuilderPage />;
       case "services": return <ServicesPage />;
       case "blacklist-intervenants":
@@ -310,6 +333,7 @@ function App() {
         key={state.user.id}
         activeScope={activeScope}
         activeParam={activeParam}
+        routeHeaderOverride={activeRouteHeader}
         onNavigate={navigate}
         returnContext={returnContext}
         user={state.user}
