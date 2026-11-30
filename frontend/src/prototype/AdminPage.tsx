@@ -1,8 +1,9 @@
-import React, { useEffect, useState, useCallback, useMemo } from "react";
+import React, { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { AdminDialog } from "./AdminDialog";
 import { AppScope } from "../App";
 import { LoadingSpinner } from "../components";
 import {
+  ApiError,
   getUsers,
   createUser,
   updateUser,
@@ -14,6 +15,7 @@ import {
   getIdentitySessions,
   revokeDeviceSession,
 } from "../api";
+import { useOptionalAuth } from "../AuthContext";
 import type {
   User,
   ApplicationRole,
@@ -23,7 +25,20 @@ import type {
   IdentitySessionsListResponse,
   UserDeviceSession,
 } from "../types";
-import { getRolePresentation, ROLE_PRESENTATION_CATALOG, type RolePresentationInfo } from "./rolePresentation";
+import {
+  getRolePresentation,
+  ROLE_PRESENTATION_CATALOG,
+  resolveEffectiveRights,
+  verifySavedUserRights,
+  type RolePresentationInfo,
+  type SavedRightsVerification,
+} from "./rolePresentation";
+import {
+  AccessSummary,
+  CollaboratorDetailSheet,
+  RoleSelectionList,
+  getAccountProtection,
+} from "./CollaboratorAccessComponents";
 import { getDeviceIcon, formatSessionDateTime } from "./SecuritySessionsModal";
 
 const DEFAULT_SUFFIX_BY_TYPE: Record<NumberingSequenceType, string> = {
@@ -71,172 +86,74 @@ function editableRoleSlugs(user: User, catalog: ApplicationRole[]): string[] {
   return Array.from(new Set([...assigned, ...(user.group_role_slugs ?? [])]));
 }
 
-function AccessSummary({
-  slugs,
-  catalog,
-  base = {},
-  active = true,
-  isStaff = false,
-  isOwnerManager = false,
-}: {
-  slugs: string[];
-  catalog: ApplicationRole[];
-  base?: Record<string, boolean>;
-  active?: boolean;
-  isStaff?: boolean;
-  isOwnerManager?: boolean;
-}) {
-  const granted = { ...base };
-  const contributingRoles: string[] = [];
-  for (const slug of slugs) {
-    const role = catalog.find(r => r.slug === slug);
-    if (role) {
-      contributingRoles.push(role.name || slug);
-      for (const [key, value] of Object.entries(role.capabilities ?? {})) {
-        granted[key] = granted[key] || value;
-      }
+type UserFormField = "username" | "email" | "password" | "first_name" | "last_name";
+
+function extractUserApiError(err: unknown): {
+  message: string;
+  fieldErrors: Partial<Record<UserFormField, string>>;
+  status: number | null;
+  requiresReferenceRefresh: boolean;
+  isUncertainNetwork: boolean;
+} {
+  const fieldErrors: Partial<Record<UserFormField, string>> = {};
+  const isApi = err instanceof ApiError || (typeof err === "object" && err !== null && "status" in err && typeof (err as { status?: unknown }).status === "number");
+  const status = isApi ? (err as ApiError).status : null;
+  const rawErrors = isApi && (err as ApiError).errors ? (err as ApiError).errors : {};
+  const rawMessage = err instanceof Error ? err.message : "Erreur inattendue lors de l’opération.";
+
+  const fieldKeys: UserFormField[] = ["username", "email", "password", "first_name", "last_name"];
+  for (const key of fieldKeys) {
+    const msgs = rawErrors[key];
+    if (Array.isArray(msgs) && msgs.length > 0) {
+      fieldErrors[key] = msgs.join(" ");
     }
   }
-  const known = slugs.every(slug => catalog.find(role => role.slug === slug)?.capabilities !== undefined);
-  const effectiveIsOwnerManager = isOwnerManager || slugs.includes("owner_manager");
-  const effectiveIsStaff = isStaff || slugs.includes("identity_admin");
-
-  const actions = [
-    ["canSensitiveWrite", "Confirmer les réservations et enregistrer les paiements"],
-    ["canManageIdentity", "Gérer les collaborateurs et leurs rôles"],
-    ["canOperateLogistics", "Préparer les locations et enregistrer sorties et retours"],
-    ["canManageInventory", "Gérer les articles et ensembles de l’inventaire"],
-    ["canOperateCashbox", "Utiliser une caisse"],
-    ["canManageFinance", "Gérer les achats et les dépenses"],
-    ["canViewPayroll", "Consulter les dossiers RH et la paie"],
-    ["canEditPayroll", "Modifier les dossiers RH et préparer la paie"],
-    ["canActivatePayroll", "Valider la paie et activer ses règles"],
-    ["canSuperviseCashbox", "Superviser les caisses des collègues"],
-    ["canOverrideLogistics", "Autoriser les dérogations logistiques"],
-    ["canSuperAdminDelete", "Supprimer les données métier"],
-  ];
-
-  if (!active) {
-    return (
-      <section aria-label="Résumé des droits" className="rounded-xl border border-amber-200 bg-amber-50/60 p-4 text-xs space-y-2">
-        <h4 className="font-bold text-amber-900 flex items-center gap-1.5">
-          <i className="fas fa-user-slash text-amber-600"></i>
-          Compte suspendu : aucun accès autorisé
-        </h4>
-        <p className="text-slate-600">
-          Les profils affichés sont conservés. Réactivez le compte pour consulter ses droits effectifs et lui restituer ses accès.
-        </p>
-      </section>
-    );
+  if (!fieldErrors.password && Array.isArray(rawErrors.new_password) && rawErrors.new_password.length > 0) {
+    fieldErrors.password = rawErrors.new_password.join(" ");
   }
 
-  return (
-    <section aria-label="Résumé des droits" className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 text-xs space-y-3">
-      <div className="flex items-center justify-between pb-1 border-b border-indigo-100">
-        <h4 className="font-bold text-indigo-950 flex items-center gap-1.5">
-          <i className="fas fa-shield-halved text-indigo-600"></i>
-          Droits d'accès effectifs (Français simple)
-        </h4>
-        <span className="text-[10px] text-indigo-700 bg-indigo-100 px-2 py-0.5 rounded font-semibold uppercase tracking-wider">
-          Contrat unifié
-        </span>
-      </div>
+  // Fallback mapping when backend returns a plain detail/error message for a specific field.
+  // Check password BEFORE username/email so Django UserAttributeSimilarityValidator messages
+  // ("Le mot de passe est trop similaire au nom d'utilisateur") attach to password, not username.
+  const lower = rawMessage.toLowerCase();
+  if (!fieldErrors.password && (lower.includes("password") || lower.includes("mot de passe"))) {
+    fieldErrors.password = rawMessage;
+  } else if (!fieldErrors.username && (lower.includes("username") || lower.includes("identifiant") || lower.includes("nom d'utilisateur"))) {
+    fieldErrors.username = rawMessage;
+  } else if (!fieldErrors.email && (lower.includes("email") || lower.includes("e-mail") || lower.includes("courriel"))) {
+    fieldErrors.email = rawMessage;
+  }
 
-      {/* Explication des cumuls et de l'origine des droits */}
-      <div className="rounded-lg bg-white/90 border border-indigo-100 p-2.5 space-y-1 text-slate-700 leading-relaxed">
-        <p className="font-semibold text-slate-900 flex items-center gap-1.5">
-          <i className="fas fa-layer-group text-indigo-500"></i>
-          Origine des droits & Règle de cumul :
-        </p>
-        <p>
-          {contributingRoles.length > 0 ? (
-            <>Les droits de ce collaborateur proviennent du cumul de ses profils actifs : <strong>{contributingRoles.join(", ")}</strong>. Chaque profil enrichit les capacités accordées ; aucun profil ne peut révoquer un droit attribué par un autre.</>
-          ) : (
-            <>Sans profil métier attribué, le compte ne dispose d'aucune habilitation opérationnelle spécifique.</>
-          )}
-        </p>
-        <p>
-          <strong>Dossiers partagés de l'entreprise :</strong> tout collaborateur actif accède en consultation et peut reprendre les brouillons partagés créés par ses collègues.
-        </p>
-        <p className="text-slate-500 text-[11px] italic">
-          Aucune réaffectation automatique : l'enregistrement n'impacte que ce collaborateur sans modifier les autres comptes.
-        </p>
-      </div>
+  let message = rawMessage;
+  if (status === 401) {
+    message = `Votre session a expiré (${rawMessage}). Reconnectez-vous puis vérifiez les accès avant de recommencer.`;
+  } else if (status === 403) {
+    message = `Refus du serveur selon vos droits actuels : ${rawMessage} Actualisation du catalogue et de la liste en cours.`;
+  }
 
-      {/* Distinction Gérant Métier vs Administration Technique */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-        <div className={`p-2.5 rounded-lg border text-[11px] transition-colors ${
-          effectiveIsOwnerManager
-            ? "bg-amber-50/90 border-amber-300 text-amber-950"
-            : "bg-slate-50/80 border-slate-200 text-slate-500"
-        }`}>
-          <div className="font-bold flex items-center gap-1.5 mb-1 text-slate-800">
-            <i className="fas fa-crown text-amber-600"></i>
-            <span>Gérant Métier (owner_manager)</span>
-            {effectiveIsOwnerManager && (
-              <span className="ml-auto text-[10px] bg-amber-200 text-amber-900 px-1.5 py-0.5 rounded font-bold">Actif</span>
-            )}
-          </div>
-          <p className="leading-snug">
-            <strong>Rôle opérationnel & direction générale :</strong> arbitrage commercial, validation des devis, barèmes tarifaires et supervision globale. Distinct de l'administration technique système.
-          </p>
-        </div>
+  // Note: 401 is handled by SESSION_REVALIDATION_EVENT in api.ts; avoid firing redundant authenticated fetches on 401.
+  const requiresReferenceRefresh =
+    status === 403 ||
+    Boolean(rawErrors.role_slugs?.length) ||
+    lower.includes("role") ||
+    lower.includes("rôle") ||
+    lower.includes("profil");
 
-        <div className={`p-2.5 rounded-lg border text-[11px] transition-colors ${
-          effectiveIsStaff
-            ? "bg-purple-50/90 border-purple-300 text-purple-950"
-            : "bg-slate-50/80 border-slate-200 text-slate-500"
-        }`}>
-          <div className="font-bold flex items-center gap-1.5 mb-1 text-slate-800">
-            <i className="fas fa-user-shield text-purple-600"></i>
-            <span>Administration Technique (is_staff)</span>
-            {effectiveIsStaff && (
-              <span className="ml-auto text-[10px] bg-purple-200 text-purple-900 px-1.5 py-0.5 rounded font-bold">Actif</span>
-            )}
-          </div>
-          <p className="leading-snug">
-            <strong>Administration des accès & sécurité :</strong> gestion des comptes et attribution des rôles. Sans pouvoir d'engagement ou de confirmation commerciale sans habilitation dédiée.
-          </p>
-        </div>
-      </div>
+  const isUncertainNetwork = status === null || status >= 500 || status === 408;
 
-      {!known && (
-        <p role="status" className="text-amber-800 bg-amber-50 p-2 rounded border border-amber-200">
-          Le serveur ne fournit pas encore le détail de certains profils. Vérifiez leurs autorisations avant attribution.
-        </p>
-      )}
-
-      {/* Liste des actions en clair */}
-      <ul className="space-y-1">
-        {actions.map(([key, label]) => (
-          <li key={key} className="flex items-center gap-1.5">
-            <span className={`inline-flex items-center px-1.5 py-0.2 rounded text-[10px] font-bold ${
-              granted[key]
-                ? "bg-emerald-100 text-emerald-800 border border-emerald-300"
-                : known
-                ? "bg-slate-100 text-slate-600 border border-slate-200"
-                : "bg-amber-100 text-amber-800 border border-amber-200"
-            }`}>
-              {granted[key] ? "Autorisé" : known ? "Non autorisé" : "À vérifier"}
-            </span>{" "}
-            <span className="text-slate-700">: {label}.</span>
-          </li>
-        ))}
-      </ul>
-
-      {!slugs.length && (
-        <p className="font-semibold text-slate-700">
-          Sans rôle, le compte conserve ces accès aux brouillons. Pour bloquer toute connexion, suspendez le compte.
-        </p>
-      )}
-      <p className="text-[11px] text-slate-500">
-        Toute confirmation reste soumise au contrat signé, à l’acompte et à la disponibilité.
-      </p>
-    </section>
-  );
+  return {
+    message,
+    fieldErrors,
+    status,
+    requiresReferenceRefresh,
+    isUncertainNetwork,
+  };
 }
 
 export default function AdminPage({ onNavigate }: AdminPageProps) {
+  const auth = useOptionalAuth();
+  const currentSessionUser = auth?.state.status === "authenticated" ? auth.state.user : null;
+
   const [activeTab, setActiveTab] = useState("users");
   const [toast, setToast] = useState<string | null>(null);
 
@@ -246,6 +163,14 @@ export default function AdminPage({ onNavigate }: AdminPageProps) {
   const [usersError, setUsersError] = useState<string | null>(null);
   const [userSearch, setUserSearch] = useState("");
   const [userStatusFilter, setUserStatusFilter] = useState<"all" | "active" | "inactive">("all");
+  const [viewingUserId, setViewingUserId] = useState<string | null>(null);
+  const [lastActionBanner, setLastActionBanner] = useState<{
+    kind: "created" | "updated" | "status" | "password" | "error";
+    title: string;
+    detail: string;
+    user?: User;
+    verification?: SavedRightsVerification | null;
+  } | null>(null);
 
   // New User modal state
   const [isNewUserModalOpen, setIsNewUserModalOpen] = useState(false);
@@ -255,9 +180,21 @@ export default function AdminPage({ onNavigate }: AdminPageProps) {
   const [newUserEmail, setNewUserEmail] = useState("");
   const [newUserPassword, setNewUserPassword] = useState("");
   const [newUserRoleSlugs, setNewUserRoleSlugs] = useState<string[]>([]);
+  const [previousNewUserRoleSlugs, setPreviousNewUserRoleSlugs] = useState<string[]>([]);
   const [newUserSubmitting, setNewUserSubmitting] = useState(false);
   const [newUserError, setNewUserError] = useState<string | null>(null);
+  const [newUserFieldErrors, setNewUserFieldErrors] = useState<Partial<Record<UserFormField, string>>>({});
   const [showNewUserPassword, setShowNewUserPassword] = useState(false);
+  const [newUserPasswordCopied, setNewUserPasswordCopied] = useState(false);
+  const [uncertainCreateUsername, setUncertainCreateUsername] = useState<string | null>(null);
+  const [checkingExistingUser, setCheckingExistingUser] = useState(false);
+  const [uncertainCreateStatus, setUncertainCreateStatus] = useState<string | null>(null);
+  const createSubmitLockRef = useRef(false);
+  const newFirstNameRef = useRef<HTMLInputElement>(null);
+  const newLastNameRef = useRef<HTMLInputElement>(null);
+  const newUsernameRef = useRef<HTMLInputElement>(null);
+  const newEmailRef = useRef<HTMLInputElement>(null);
+  const newPasswordRef = useRef<HTMLInputElement>(null);
 
   // Edit User modal state
   const [editingUser, setEditingUser] = useState<User | null>(null);
@@ -267,13 +204,25 @@ export default function AdminPage({ onNavigate }: AdminPageProps) {
   const [editUserRoleSlugs, setEditUserRoleSlugs] = useState<string[]>([]);
   const [editUserSubmitting, setEditUserSubmitting] = useState(false);
   const [editUserError, setEditUserError] = useState<string | null>(null);
+  const [editUserFieldErrors, setEditUserFieldErrors] = useState<Partial<Record<UserFormField, string>>>({});
+  const editSubmitLockRef = useRef(false);
+  const editFirstNameRef = useRef<HTMLInputElement>(null);
+  const editLastNameRef = useRef<HTMLInputElement>(null);
+  const editEmailRef = useRef<HTMLInputElement>(null);
 
   // Reset password modal state
   const [resetPasswordUser, setResetPasswordUser] = useState<User | null>(null);
   const [resetNewPassword, setResetNewPassword] = useState("");
   const [resetPasswordSubmitting, setResetPasswordSubmitting] = useState(false);
   const [resetPasswordError, setResetPasswordError] = useState<string | null>(null);
+  const [resetPasswordFieldError, setResetPasswordFieldError] = useState<string | null>(null);
   const [showResetPassword, setShowResetPassword] = useState(false);
+  const [resetPasswordCopied, setResetPasswordCopied] = useState(false);
+  const resetSubmitLockRef = useRef(false);
+  const [togglingUserId, setTogglingUserId] = useState<string | null>(null);
+  const toggleActiveLockRef = useRef(false);
+  const [focusErrorNonce, setFocusErrorNonce] = useState(0);
+  const resetPasswordRef = useRef<HTMLInputElement>(null);
 
   // Roles state
   const [roles, setRoles] = useState<ApplicationRole[]>([]);
@@ -559,8 +508,20 @@ export default function AdminPage({ onNavigate }: AdminPageProps) {
     setNewUserEmail("");
     setNewUserPassword(generateSecurePassword());
     setNewUserRoleSlugs([]);
+    setPreviousNewUserRoleSlugs([]);
     setNewUserError(null);
+    setNewUserFieldErrors({});
     setShowNewUserPassword(false);
+    setNewUserPasswordCopied(false);
+    setUncertainCreateUsername(null);
+    setUncertainCreateStatus(null);
+  };
+
+  const toggleNewUserRole = (slug: string) => {
+    setPreviousNewUserRoleSlugs(newUserRoleSlugs);
+    setNewUserRoleSlugs((prev) =>
+      prev.includes(slug) ? prev.filter((item) => item !== slug) : [...prev, slug],
+    );
   };
 
   const openEditUser = (u: User) => {
@@ -571,100 +532,386 @@ export default function AdminPage({ onNavigate }: AdminPageProps) {
     const initialSlugs = editableRoleSlugs(u, roles);
     setEditUserRoleSlugs(initialSlugs);
     setEditUserError(null);
+    setEditUserFieldErrors({});
   };
 
   const openResetPassword = (u: User) => {
     setResetPasswordUser(u);
     setResetNewPassword(generateSecurePassword());
     setResetPasswordError(null);
+    setResetPasswordFieldError(null);
     setShowResetPassword(false);
+    setResetPasswordCopied(false);
+  };
+
+  const focusFirstNewUserError = useCallback((fieldErrors: Partial<Record<UserFormField, string>>) => {
+    const order: Array<[UserFormField, React.RefObject<HTMLInputElement | null>]> = [
+      ["first_name", newFirstNameRef],
+      ["last_name", newLastNameRef],
+      ["username", newUsernameRef],
+      ["email", newEmailRef],
+      ["password", newPasswordRef],
+    ];
+    for (const [key, ref] of order) {
+      if (fieldErrors[key] && ref.current && !ref.current.disabled) {
+        ref.current.focus();
+        break;
+      }
+    }
+  }, []);
+
+  const focusFirstEditUserError = useCallback((fieldErrors: Partial<Record<UserFormField, string>>) => {
+    const order: Array<[UserFormField, React.RefObject<HTMLInputElement | null>]> = [
+      ["first_name", editFirstNameRef],
+      ["last_name", editLastNameRef],
+      ["email", editEmailRef],
+    ];
+    for (const [key, ref] of order) {
+      if (fieldErrors[key] && ref.current && !ref.current.disabled) {
+        ref.current.focus();
+        break;
+      }
+    }
+  }, []);
+
+  const shouldFocusNewErrorRef = useRef(false);
+  const shouldFocusEditErrorRef = useRef(false);
+  const shouldFocusResetErrorRef = useRef(false);
+
+  // Re-focus the first invalid field once fieldset is re-enabled after submission fails.
+  useEffect(() => {
+    if (!newUserSubmitting && shouldFocusNewErrorRef.current && Object.values(newUserFieldErrors).some(Boolean)) {
+      shouldFocusNewErrorRef.current = false;
+      focusFirstNewUserError(newUserFieldErrors);
+    }
+  }, [newUserSubmitting, newUserFieldErrors, focusErrorNonce, focusFirstNewUserError]);
+
+  useEffect(() => {
+    if (!editUserSubmitting && shouldFocusEditErrorRef.current && Object.values(editUserFieldErrors).some(Boolean)) {
+      shouldFocusEditErrorRef.current = false;
+      focusFirstEditUserError(editUserFieldErrors);
+    }
+  }, [editUserSubmitting, editUserFieldErrors, focusErrorNonce, focusFirstEditUserError]);
+
+  useEffect(() => {
+    if (!resetPasswordSubmitting && shouldFocusResetErrorRef.current && resetPasswordFieldError && resetPasswordRef.current && !resetPasswordRef.current.disabled) {
+      shouldFocusResetErrorRef.current = false;
+      resetPasswordRef.current.focus();
+    }
+  }, [resetPasswordSubmitting, resetPasswordFieldError, focusErrorNonce]);
+
+  const copyPasswordToClipboard = async (value: string, target: "new" | "reset") => {
+    if (!value) return;
+    try {
+      await navigator.clipboard?.writeText(value);
+      if (target === "new") {
+        setNewUserPasswordCopied(true);
+        setTimeout(() => setNewUserPasswordCopied(false), 2500);
+      } else {
+        setResetPasswordCopied(true);
+        setTimeout(() => setResetPasswordCopied(false), 2500);
+      }
+    } catch {
+      showToast("Copie automatique indisponible : affichez le mot de passe pour le copier manuellement.");
+    }
+  };
+
+  const handleCheckExistingAccount = async () => {
+    if (!uncertainCreateUsername || checkingExistingUser) return;
+    setCheckingExistingUser(true);
+    setUncertainCreateStatus(null);
+    try {
+      const freshUsers = await getUsers();
+      setUsers(freshUsers);
+      const found = freshUsers.find(
+        (u) => u.username.toLowerCase() === uncertainCreateUsername.toLowerCase(),
+      );
+      if (found) {
+        const expected = resolveEffectiveRights({
+          selectedRoleSlugs: newUserRoleSlugs,
+          catalog: roles,
+          isStaff: false,
+          isActive: true,
+        });
+        const verification = verifySavedUserRights(newUserRoleSlugs, expected, found);
+        setIsNewUserModalOpen(false);
+        resetNewUserForm();
+        setLastActionBanner({
+          kind: "created",
+          title: `Le compte @${found.username} a bien été créé`,
+          detail: "Vérification effectuée : inutile de soumettre une seconde fois. Ouvrez la fiche pour contrôler les droits enregistrés.",
+          user: found,
+          verification,
+        });
+        showToast(`Le compte @${found.username} existe déjà : création confirmée.`);
+      } else {
+        setUncertainCreateStatus(
+          `Vérification terminée : aucun compte @${uncertainCreateUsername} n’a été trouvé. Votre saisie est conservée, vous pouvez réessayer la création en toute sécurité.`,
+        );
+        setUncertainCreateUsername(null);
+      }
+    } catch (err: unknown) {
+      setUncertainCreateStatus(
+        err instanceof Error
+          ? `Impossible de vérifier pour le moment : ${err.message}`
+          : "Impossible de vérifier l’existence du compte pour le moment.",
+      );
+    } finally {
+      setCheckingExistingUser(false);
+    }
   };
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (newUserSubmitting || rolesLoading || rolesError) return;
-    if (!newUserUsername.trim() || !newUserPassword.trim()) {
-      setNewUserError("L'identifiant et le mot de passe sont obligatoires.");
+    if (createSubmitLockRef.current || newUserSubmitting || rolesLoading || rolesError) return;
+    const trimmedUsername = newUserUsername.trim();
+    const trimmedEmail = newUserEmail.trim();
+    const trimmedFirstName = newUserFirstName.trim();
+    const trimmedLastName = newUserLastName.trim();
+
+    const localErrors: Partial<Record<UserFormField, string>> = {};
+    if (!trimmedUsername) {
+      localErrors.username = "L’identifiant de connexion est obligatoire.";
+    }
+    if (!newUserPassword.trim()) {
+      localErrors.password = "Le mot de passe initial est obligatoire.";
+    } else if (newUserPassword.length < 8) {
+      localErrors.password = "Le mot de passe doit contenir au moins 8 caractères.";
+    }
+    if (Object.keys(localErrors).length > 0) {
+      shouldFocusNewErrorRef.current = true;
+      setFocusErrorNonce((n) => n + 1);
+      setNewUserFieldErrors(localErrors);
+      setNewUserError("Corrigez les champs indiqués ci-dessous avant de créer le collaborateur.");
       return;
     }
+
+    createSubmitLockRef.current = true;
     setNewUserSubmitting(true);
     setNewUserError(null);
+    setNewUserFieldErrors({});
+    setUncertainCreateUsername(null);
+    setUncertainCreateStatus(null);
     try {
+      const expectedBeforeSave = resolveEffectiveRights({
+        selectedRoleSlugs: newUserRoleSlugs,
+        catalog: roles,
+        isStaff: false,
+        isActive: true,
+      });
       const created = await createUser({
-        username: newUserUsername.trim(),
-        email: newUserEmail.trim(),
-        first_name: newUserFirstName.trim(),
-        last_name: newUserLastName.trim(),
+        username: trimmedUsername,
+        email: trimmedEmail,
+        first_name: trimmedFirstName,
+        last_name: trimmedLastName,
         password: newUserPassword,
         role_slugs: newUserRoleSlugs,
       });
+      const verification = verifySavedUserRights(newUserRoleSlugs, expectedBeforeSave, created);
       setUsers(current => [created, ...current.filter(user => user.id !== created.id)]);
       setUserSearch("");
       setUserStatusFilter("all");
       setIsNewUserModalOpen(false);
       resetNewUserForm();
+      setLastActionBanner({
+        kind: "created",
+        title: `Collaborateur créé : ${created.display_name} (@${created.username})`,
+        detail:
+          verification.status === "mismatch"
+            ? "Attention : un écart a été détecté entre l’aperçu et les droits enregistrés par le serveur. Ouvrez la fiche pour contrôler."
+            : "Compte enregistré. Ouvrez la fiche pour vérifier les droits effectifs après enregistrement.",
+        user: created,
+        verification,
+      });
       showToast("Nouveau collaborateur créé avec succès !");
-    } catch (err: any) {
-      setNewUserError(err?.message || "Erreur lors de la création du collaborateur.");
+    } catch (err: unknown) {
+      const parsed = extractUserApiError(err);
+      setNewUserError(parsed.message);
+      if (Object.values(parsed.fieldErrors).some(Boolean)) {
+        shouldFocusNewErrorRef.current = true;
+        setFocusErrorNonce((n) => n + 1);
+      }
+      setNewUserFieldErrors(parsed.fieldErrors);
+      if (parsed.requiresReferenceRefresh) {
+        void fetchRoles();
+        void fetchUsers();
+      }
+      if (parsed.isUncertainNetwork) {
+        setUncertainCreateUsername(trimmedUsername);
+      }
     } finally {
+      createSubmitLockRef.current = false;
       setNewUserSubmitting(false);
     }
   };
 
   const handleUpdateUser = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (editUserSubmitting || rolesLoading || rolesError) return;
+    if (editSubmitLockRef.current || editUserSubmitting || rolesLoading || rolesError) return;
     if (!editingUser) return;
+    editSubmitLockRef.current = true;
     setEditUserSubmitting(true);
     setEditUserError(null);
+    setEditUserFieldErrors({});
     try {
-      await updateUser(editingUser.id, {
+      const initialSlugs = editableRoleSlugs(editingUser, roles);
+      const rolesChanged =
+        JSON.stringify([...editUserRoleSlugs].sort()) !== JSON.stringify([...initialSlugs].sort());
+      const expectedAfterSave = resolveEffectiveRights({
+        selectedRoleSlugs: editUserRoleSlugs,
+        catalog: roles,
+        baseCapabilities: editingUser.base_capabilities,
+        isStaff: editingUser.is_staff,
+        isActive: editingUser.is_active,
+      });
+      const updatedResponse = await updateUser(editingUser.id, {
         first_name: editUserFirstName.trim(),
         last_name: editUserLastName.trim(),
         email: editUserEmail.trim(),
-        ...(JSON.stringify([...editUserRoleSlugs].sort()) !== JSON.stringify(editableRoleSlugs(editingUser, roles).sort()) ? { role_slugs: editUserRoleSlugs } : {}),
+        ...(rolesChanged ? { role_slugs: editUserRoleSlugs } : {}),
+      });
+      let reloadedUser: User = updatedResponse;
+      try {
+        const freshList = await getUsers();
+        setUsers(freshList);
+        const matched = freshList.find((u) => u.id === editingUser.id);
+        if (matched) reloadedUser = matched;
+      } catch {
+        setUsers((prev) => prev.map((u) => (u.id === updatedResponse.id ? updatedResponse : u)));
+      }
+      const verification = rolesChanged
+        ? verifySavedUserRights(editUserRoleSlugs, expectedAfterSave, reloadedUser)
+        : null;
+      setEditingUser(null);
+      setLastActionBanner({
+        kind: "updated",
+        title: `Profil mis à jour : ${reloadedUser.display_name} (@${reloadedUser.username})`,
+        detail:
+          verification?.status === "mismatch"
+            ? "Écart détecté après rechargement serveur entre les droits prévus et les droits obtenus : vérifiez la fiche immédiatement."
+            : verification?.status === "verified"
+              ? "Droits rechargés depuis le serveur et conformes à l’aperçu."
+              : "Modifications enregistrées et rechargées depuis le serveur.",
+        user: reloadedUser,
+        verification,
       });
       showToast("Profil collaborateur mis à jour avec succès.");
-      setEditingUser(null);
-      await fetchUsers();
-    } catch (err: any) {
-      setEditUserError(err?.message || "Erreur lors de la modification du collaborateur.");
+    } catch (err: unknown) {
+      const parsed = extractUserApiError(err);
+      setEditUserError(parsed.message);
+      if (Object.values(parsed.fieldErrors).some(Boolean)) {
+        shouldFocusEditErrorRef.current = true;
+        setFocusErrorNonce((n) => n + 1);
+      }
+      setEditUserFieldErrors(parsed.fieldErrors);
+      if (parsed.requiresReferenceRefresh) {
+        void fetchRoles();
+        void fetchUsers();
+      }
     } finally {
+      editSubmitLockRef.current = false;
       setEditUserSubmitting(false);
     }
   };
 
   const handleResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!resetPasswordUser || !resetNewPassword.trim()) {
-      setResetPasswordError("Le nouveau mot de passe est obligatoire.");
+    if (resetSubmitLockRef.current || resetPasswordSubmitting) return;
+    if (!resetPasswordUser) return;
+    if (!resetNewPassword.trim() || resetNewPassword.length < 8) {
+      const msg = !resetNewPassword.trim()
+        ? "Le nouveau mot de passe est obligatoire."
+        : "Le mot de passe doit contenir au moins 8 caractères.";
+      shouldFocusResetErrorRef.current = true;
+      setFocusErrorNonce((n) => n + 1);
+      setResetPasswordFieldError(msg);
+      setResetPasswordError(msg);
       return;
     }
+    resetSubmitLockRef.current = true;
     setResetPasswordSubmitting(true);
     setResetPasswordError(null);
+    setResetPasswordFieldError(null);
+    const targetUser = resetPasswordUser;
     try {
-      await resetUserPassword(resetPasswordUser.id, resetNewPassword);
-      showToast(`Mot de passe réinitialisé pour ${resetPasswordUser.display_name}.`);
+      await resetUserPassword(targetUser.id, resetNewPassword);
+      showToast(`Mot de passe réinitialisé pour ${targetUser.display_name}.`);
+      setLastActionBanner({
+        kind: "password",
+        title: `Mot de passe réinitialisé pour ${targetUser.display_name} (@${targetUser.username})`,
+        detail:
+          "Le nouveau mot de passe est immédiatement actif. L’ancien mot de passe est refusé et la session Django active du collaborateur exigera une reconnexion au prochain échange (vérifiez l’onglet Connexions & Appareils si vous souhaitez aussi clôturer les traces d’appareils).",
+        user: targetUser,
+        verification: null,
+      });
       setResetPasswordUser(null);
       setResetNewPassword("");
-    } catch (err: any) {
-      setResetPasswordError(err?.message || "Erreur lors de la réinitialisation du mot de passe.");
+      void loadSessions();
+    } catch (err: unknown) {
+      const parsed = extractUserApiError(err);
+      setResetPasswordError(parsed.message);
+      if (parsed.fieldErrors.password) {
+        shouldFocusResetErrorRef.current = true;
+        setFocusErrorNonce((n) => n + 1);
+        setResetPasswordFieldError(parsed.fieldErrors.password);
+      }
+      if (parsed.requiresReferenceRefresh) {
+        void fetchRoles();
+        void fetchUsers();
+      }
     } finally {
+      resetSubmitLockRef.current = false;
       setResetPasswordSubmitting(false);
     }
   };
 
   const handleToggleActive = async (u: User) => {
+    if (toggleActiveLockRef.current || togglingUserId !== null) return;
+    toggleActiveLockRef.current = true;
+    setTogglingUserId(u.id);
+    const nextActive = !u.is_active;
     try {
-      await updateUser(u.id, { is_active: !u.is_active });
+      const updated = await updateUser(u.id, { is_active: nextActive });
       showToast(
         u.is_active
           ? `Compte de ${u.display_name} suspendu.`
-          : `Compte de ${u.display_name} réactivé.`
+          : `Compte de ${u.display_name} réactivé.`,
       );
-      await fetchUsers();
-    } catch (err: any) {
-      showToast(err?.message || "Impossible de modifier le statut de ce compte.");
+      let refreshedUser = updated;
+      try {
+        const freshList = await getUsers();
+        setUsers(freshList);
+        refreshedUser = freshList.find((item) => item.id === u.id) ?? updated;
+      } catch {
+        setUsers((prev) => prev.map((item) => (item.id === u.id ? updated : item)));
+      }
+      setLastActionBanner({
+        kind: "status",
+        title: nextActive
+          ? `Compte réactivé : ${refreshedUser.display_name} (@${refreshedUser.username})`
+          : `Compte suspendu : ${refreshedUser.display_name} (@${refreshedUser.username})`,
+        detail: nextActive
+          ? "La connexion est de nouveau autorisée et les profils conservés sont rétablis immédiatement."
+          : "Toute nouvelle connexion est bloquée et les sessions actives sont invalidées immédiatement ; les profils attribués restent conservés pour une réactivation ultérieure.",
+        user: refreshedUser,
+        verification: null,
+      });
+      void loadSessions();
+    } catch (err: unknown) {
+      const parsed = extractUserApiError(err);
+      showToast(parsed.message || "Impossible de modifier le statut de ce compte.");
+      setLastActionBanner({
+        kind: "error",
+        title: `Action refusée sur @${u.username}`,
+        detail: parsed.message,
+      });
+      if (parsed.requiresReferenceRefresh) {
+        void fetchRoles();
+        void fetchUsers();
+      }
+    } finally {
+      toggleActiveLockRef.current = false;
+      setTogglingUserId(null);
     }
   };
 
@@ -696,7 +943,7 @@ export default function AdminPage({ onNavigate }: AdminPageProps) {
       </div>
 
       <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm">
-        <div className="border-b border-slate-200 px-6 pt-4 flex gap-6">
+        <div className="border-b border-slate-200 px-4 sm:px-6 pt-4 flex gap-4 sm:gap-6 overflow-x-auto whitespace-nowrap">
           <button 
             className={`pb-3 text-sm font-bold border-b-2 transition-colors ${activeTab === 'users' ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-slate-500 hover:text-slate-700'}`}
             onClick={() => setActiveTab('users')}
@@ -765,6 +1012,54 @@ export default function AdminPage({ onNavigate }: AdminPageProps) {
                   <span>Nouveau Collaborateur</span>
                 </button>
               </div>
+
+              {/* Confirmation post-création / post-modification avec accès direct à la fiche */}
+              {lastActionBanner && (
+                <section
+                  aria-label="Confirmation de l’opération"
+                  role={lastActionBanner.kind === "error" || lastActionBanner.verification?.status === "mismatch" ? "alert" : undefined}
+                  className={`p-4 rounded-xl border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                    lastActionBanner.kind === "error" || lastActionBanner.verification?.status === "mismatch"
+                      ? "bg-red-50 border-red-200 text-red-900"
+                      : "bg-emerald-50 border-emerald-200 text-emerald-950"
+                  }`}
+                >
+                  <div className="space-y-1">
+                    <p className="font-bold flex items-center gap-1.5">
+                      <i
+                        className={`fas ${
+                          lastActionBanner.kind === "error" || lastActionBanner.verification?.status === "mismatch"
+                            ? "fa-triangle-exclamation text-red-600"
+                            : "fa-circle-check text-emerald-600"
+                        }`}
+                        aria-hidden="true"
+                      ></i>
+                      {lastActionBanner.title}
+                    </p>
+                    <p className="leading-relaxed">{lastActionBanner.detail}</p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {lastActionBanner.user && (
+                      <button
+                        type="button"
+                        onClick={() => setViewingUserId(lastActionBanner.user!.id)}
+                        className="px-3.5 py-2 min-h-11 bg-white border border-emerald-300 text-emerald-900 hover:bg-emerald-100 rounded-xl font-bold inline-flex items-center gap-1.5"
+                      >
+                        <i className="fas fa-id-card" aria-hidden="true"></i>
+                        <span>Ouvrir la fiche du collaborateur</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      aria-label="Fermer la confirmation"
+                      onClick={() => setLastActionBanner(null)}
+                      className="p-2 min-h-11 min-w-11 text-slate-500 hover:text-slate-800 rounded-lg"
+                    >
+                      <i className="fas fa-times" aria-hidden="true"></i>
+                    </button>
+                  </div>
+                </section>
+              )}
 
               {/* Barre de recherche et filtres de statut */}
               <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
@@ -845,6 +1140,7 @@ export default function AdminPage({ onNavigate }: AdminPageProps) {
                             ((user.first_name?.[0] || "") + (user.last_name?.[0] || "")).toUpperCase() ||
                             user.username.slice(0, 2).toUpperCase();
                           const fullName = [user.first_name, user.last_name].filter(Boolean).join(" ");
+                          const protection = getAccountProtection(currentSessionUser, user);
 
                           return (
                             <tr key={user.id} className="hover:bg-slate-50/80 transition-colors">
@@ -854,9 +1150,13 @@ export default function AdminPage({ onNavigate }: AdminPageProps) {
                                     {initials}
                                   </div>
                                   <div>
-                                    <div className="font-bold text-slate-900 leading-snug">
+                                    <button
+                                      type="button"
+                                      onClick={() => setViewingUserId(user.id)}
+                                      className="font-bold text-slate-900 hover:text-indigo-700 leading-snug text-left hover:underline"
+                                    >
                                       {user.display_name}
-                                    </div>
+                                    </button>
                                     {fullName && fullName !== user.display_name && (
                                       <div className="text-[11px] text-slate-400">
                                         {fullName}
@@ -878,7 +1178,7 @@ export default function AdminPage({ onNavigate }: AdminPageProps) {
                                   {user.is_staff && (
                                     <span
                                       className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium border border-purple-300 bg-purple-50 text-purple-700 dark:bg-purple-950/40 dark:text-purple-300 dark:border-purple-800"
-                                      title="Administration Technique (is_staff) : gestion des comptes et sécurité"
+                                      title="Statut technique Django (is_staff) — 11 capacités de base et gestion des comptes techniques (distinct du rôle identity_admin)"
                                     >
                                       <i className="fas fa-screwdriver-wrench text-[10px]"></i>
                                       <span>Admin Technique</span>
@@ -941,36 +1241,52 @@ export default function AdminPage({ onNavigate }: AdminPageProps) {
                                   : <span className="text-slate-400 italic">Jamais</span>}
                               </td>
                               <td className="py-3 px-4 text-right">
-                                <div className="inline-flex items-center gap-1.5">
+                                <div className="inline-flex items-center gap-1.5 flex-wrap justify-end">
                                   <button
                                     type="button"
-                                    onClick={() => openEditUser(user)}
-                                    className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:text-indigo-700 hover:bg-indigo-50 rounded-lg transition-colors inline-flex items-center gap-1 border border-slate-200 hover:border-indigo-200"
-                                    title="Modifier le profil et les rôles"
+                                    onClick={() => setViewingUserId(user.id)}
+                                    className="px-2.5 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50/70 hover:bg-indigo-100 rounded-lg transition-colors inline-flex items-center gap-1 border border-indigo-200"
+                                    title="Consulter la fiche et les droits vérifiés"
                                   >
-                                    <i className="fas fa-user-pen text-[11px]"></i>
+                                    <i className="fas fa-id-card text-[11px]" aria-hidden="true"></i>
+                                    <span>Fiche</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={!protection.canEdit}
+                                    onClick={() => openEditUser(user)}
+                                    className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:text-indigo-700 hover:bg-indigo-50 rounded-lg transition-colors inline-flex items-center gap-1 border border-slate-200 hover:border-indigo-200 disabled:opacity-50 disabled:cursor-not-allowed"
+                                    title={protection.canEdit ? "Modifier le profil et les rôles" : (protection.reason ?? "Modification protégée")}
+                                  >
+                                    <i className="fas fa-user-pen text-[11px]" aria-hidden="true"></i>
                                     <span>Profil & droits</span>
                                   </button>
                                   <button
                                     type="button"
+                                    disabled={!protection.canResetPassword}
                                     onClick={() => openResetPassword(user)}
-                                    className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:text-amber-700 hover:bg-amber-50 rounded-lg transition-colors inline-flex items-center gap-1 border border-slate-200 hover:border-amber-200"
-                                    title="Définir un nouveau mot de passe"
+                                    className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:text-amber-700 hover:bg-amber-50 rounded-lg transition-colors inline-flex items-center gap-1 border border-slate-200 hover:border-amber-200 disabled:opacity-50 disabled:cursor-not-allowed"
+                                    title={protection.canResetPassword ? "Définir un nouveau mot de passe" : (protection.reason ?? "Action protégée")}
                                   >
-                                    <i className="fas fa-key text-[11px]"></i>
+                                    <i className="fas fa-key text-[11px]" aria-hidden="true"></i>
                                     <span>Mot de passe</span>
                                   </button>
                                   <button
                                     type="button"
+                                    disabled={togglingUserId === user.id || (user.is_active ? !protection.canSuspend : !protection.canReactivate)}
                                     onClick={() => handleToggleActive(user)}
-                                    className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1 border ${
+                                    className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-1 border disabled:opacity-50 disabled:cursor-not-allowed ${
                                       user.is_active
                                         ? 'text-slate-500 hover:text-red-700 hover:bg-red-50 border-slate-200 hover:border-red-200'
                                         : 'text-emerald-700 bg-emerald-50 border-emerald-200 hover:bg-emerald-100'
                                     }`}
-                                    title={user.is_active ? "Suspendre ce compte" : "Réactiver ce compte"}
+                                    title={
+                                      user.is_active
+                                        ? (protection.canSuspend ? "Suspendre ce compte (bloque la connexion et invalide les sessions actives)" : (protection.reason ?? "Suspension protégée"))
+                                        : (protection.canReactivate ? "Réactiver ce compte et rétablir ses profils conservés" : (protection.reason ?? "Réactivation protégée"))
+                                    }
                                   >
-                                    <i className={`fas ${user.is_active ? 'fa-user-slash' : 'fa-user-check'} text-[11px]`}></i>
+                                    <i className={`fas ${user.is_active ? 'fa-user-slash' : 'fa-user-check'} text-[11px]`} aria-hidden="true"></i>
                                     <span>{user.is_active ? "Suspendre" : "Activer"}</span>
                                   </button>
                                 </div>
@@ -2190,7 +2506,7 @@ export default function AdminPage({ onNavigate }: AdminPageProps) {
 
       {/* MODAL 1: Nouveau Collaborateur */}
       {isNewUserModalOpen && (
-        <AdminDialog className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs overflow-y-auto" titleId="new-user-title" onClose={() => setIsNewUserModalOpen(false)} busy={newUserSubmitting}>
+        <AdminDialog className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs overflow-y-auto" titleId="new-user-title" onClose={() => { setIsNewUserModalOpen(false); resetNewUserForm(); }} busy={newUserSubmitting}>
           <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-700 max-w-2xl w-full overflow-hidden my-8 animate-in fade-in zoom-in-95 duration-150">
             {/* En-tête */}
             <div className="px-6 py-5 border-b border-slate-100 dark:border-slate-700 flex justify-between items-center bg-gradient-to-r from-indigo-50/50 to-transparent">
@@ -2220,44 +2536,95 @@ export default function AdminPage({ onNavigate }: AdminPageProps) {
               </button>
             </div>
 
-            <form onSubmit={handleCreateUser} className="p-6 space-y-5 max-h-[calc(85vh-130px)] overflow-y-auto"><fieldset disabled={newUserSubmitting} className="space-y-4 min-w-0">
+            <form onSubmit={handleCreateUser} noValidate className="p-4 sm:p-6 space-y-5 max-h-[calc(88vh-120px)] overflow-y-auto"><fieldset disabled={newUserSubmitting} className="space-y-4 min-w-0">
               {newUserError && (
-                <div className="p-3.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-xl text-xs text-red-700 dark:text-red-300 flex items-start gap-2.5">
-                  <i className="fas fa-triangle-exclamation mt-0.5 shrink-0"></i>
-                  <span>{newUserError}</span>
+                <div role="alert" className="p-3.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-xl text-xs text-red-700 dark:text-red-300 space-y-2">
+                  <div className="flex items-start gap-2.5">
+                    <i className="fas fa-triangle-exclamation mt-0.5 shrink-0" aria-hidden="true"></i>
+                    <span>{newUserError}</span>
+                  </div>
+                  {uncertainCreateUsername && (
+                    <div className="pt-1 border-t border-red-200/80 flex flex-wrap items-center gap-2">
+                      <span className="text-[11px] text-red-800">
+                        Réponse serveur incertaine : vérifiez si <strong>@{uncertainCreateUsername}</strong> a déjà été créé avant de réessayer.
+                      </span>
+                      <button
+                        type="button"
+                        disabled={checkingExistingUser}
+                        onClick={handleCheckExistingAccount}
+                        className="px-3 py-1.5 min-h-11 rounded-lg bg-white border border-red-300 font-bold text-red-800 hover:bg-red-100 disabled:opacity-50"
+                      >
+                        {checkingExistingUser ? "Vérification en cours…" : "Vérifier si le compte existe déjà"}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {uncertainCreateStatus && (
+                <div role="status" className="p-3 bg-sky-50 border border-sky-200 rounded-xl text-xs text-sky-900">
+                  {uncertainCreateStatus}
                 </div>
               )}
 
               {/* Identité */}
               <div className="space-y-3">
                 <h4 className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
-                  <i className="fas fa-id-card text-indigo-500"></i>
-                  Identité du collaborateur
+                  <i className="fas fa-id-card text-indigo-500" aria-hidden="true"></i>
+                  1. Identité du collaborateur
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1" htmlFor="admin-newUserFirstName">
-                      Prénom
+                      Prénom <span className="text-[11px] font-normal text-slate-400">(Facultatif)</span>
                     </label>
-                    <input id="admin-newUserFirstName"
+                    <input
+                      ref={newFirstNameRef}
+                      id="admin-newUserFirstName"
                       type="text"
                       placeholder="Ex: Jean"
-                      className="w-full px-3 py-2 border border-slate-200 dark:border-slate-600 rounded-xl text-xs focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-slate-700 text-slate-800 dark:text-white"
+                      aria-invalid={Boolean(newUserFieldErrors.first_name)}
+                      aria-describedby={newUserFieldErrors.first_name ? "admin-newUserFirstName-error" : undefined}
+                      className={`w-full px-3 py-2 border rounded-xl text-xs focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-slate-700 text-slate-800 dark:text-white ${
+                        newUserFieldErrors.first_name ? "border-red-500" : "border-slate-200 dark:border-slate-600"
+                      }`}
                       value={newUserFirstName}
-                      onChange={(e) => handleFirstNameChange(e.target.value)}
+                      onChange={(e) => {
+                        handleFirstNameChange(e.target.value);
+                        if (newUserFieldErrors.first_name) setNewUserFieldErrors(prev => ({ ...prev, first_name: undefined }));
+                      }}
                     />
+                    {newUserFieldErrors.first_name && (
+                      <p id="admin-newUserFirstName-error" role="alert" className="text-[11px] text-red-700 font-medium mt-1">
+                        {newUserFieldErrors.first_name}
+                      </p>
+                    )}
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1" htmlFor="admin-newUserLastName">
-                      Nom
+                      Nom <span className="text-[11px] font-normal text-slate-400">(Facultatif)</span>
                     </label>
-                    <input id="admin-newUserLastName"
+                    <input
+                      ref={newLastNameRef}
+                      id="admin-newUserLastName"
                       type="text"
                       placeholder="Ex: Dupont"
-                      className="w-full px-3 py-2 border border-slate-200 dark:border-slate-600 rounded-xl text-xs focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-slate-700 text-slate-800 dark:text-white"
+                      aria-invalid={Boolean(newUserFieldErrors.last_name)}
+                      aria-describedby={newUserFieldErrors.last_name ? "admin-newUserLastName-error" : undefined}
+                      className={`w-full px-3 py-2 border rounded-xl text-xs focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-slate-700 text-slate-800 dark:text-white ${
+                        newUserFieldErrors.last_name ? "border-red-500" : "border-slate-200 dark:border-slate-600"
+                      }`}
                       value={newUserLastName}
-                      onChange={(e) => handleLastNameChange(e.target.value)}
+                      onChange={(e) => {
+                        handleLastNameChange(e.target.value);
+                        if (newUserFieldErrors.last_name) setNewUserFieldErrors(prev => ({ ...prev, last_name: undefined }));
+                      }}
                     />
+                    {newUserFieldErrors.last_name && (
+                      <p id="admin-newUserLastName-error" role="alert" className="text-[11px] text-red-700 font-medium mt-1">
+                        {newUserFieldErrors.last_name}
+                      </p>
+                    )}
                   </div>
                 </div>
               </div>
@@ -2265,169 +2632,264 @@ export default function AdminPage({ onNavigate }: AdminPageProps) {
               {/* Accès de connexion */}
               <div className="space-y-3">
                 <h4 className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
-                  <i className="fas fa-lock text-indigo-500"></i>
-                  Identifiant & Mot de passe
+                  <i className="fas fa-lock text-indigo-500" aria-hidden="true"></i>
+                  2. Identifiant & Mot de passe
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1" htmlFor="admin-newUserUsername">
-                      Identifiant de connexion <span className="text-red-500">*</span>
+                      Identifiant de connexion <span className="text-red-500">*</span>{" "}
+                      <span className="text-[11px] font-normal text-slate-500">(Obligatoire)</span>
                     </label>
-                    <input id="admin-newUserUsername"
+                    <input
+                      ref={newUsernameRef}
+                      id="admin-newUserUsername"
                       type="text"
                       required
                       placeholder="ex: jean.dupont"
-                      className="w-full px-3 py-2 border border-slate-200 dark:border-slate-600 rounded-xl text-xs focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-slate-700 text-slate-800 dark:text-white font-mono"
+                      aria-invalid={Boolean(newUserFieldErrors.username)}
+                      aria-describedby={
+                        newUserFieldErrors.username
+                          ? "admin-newUserUsername-error admin-newUserUsername-help"
+                          : "admin-newUserUsername-help"
+                      }
+                      className={`w-full px-3 py-2 border rounded-xl text-xs focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-slate-700 text-slate-800 dark:text-white font-mono ${
+                        newUserFieldErrors.username ? "border-red-500" : "border-slate-200 dark:border-slate-600"
+                      }`}
                       value={newUserUsername}
-                      onChange={(e) => setNewUserUsername(e.target.value)}
+                      onChange={(e) => {
+                        setNewUserUsername(e.target.value);
+                        if (newUserFieldErrors.username) setNewUserFieldErrors(prev => ({ ...prev, username: undefined }));
+                      }}
                     />
-                    <span className="text-[10px] text-slate-400 mt-1 block">
-                      Sert d'identifiant unique pour ouvrir sa session ERP.
+                    {newUserFieldErrors.username && (
+                      <p id="admin-newUserUsername-error" role="alert" className="text-[11px] text-red-700 font-medium mt-1">
+                        {newUserFieldErrors.username}
+                      </p>
+                    )}
+                    <span id="admin-newUserUsername-help" className="text-[11px] text-slate-500 mt-1 block">
+                      Identifiant unique saisi sur l’écran de connexion ERP (non modifiable ensuite ici).
                     </span>
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1" htmlFor="admin-newUserEmail">
-                      Adresse email
+                      Adresse email <span className="text-[11px] font-normal text-slate-400">(Facultatif)</span>
                     </label>
-                    <input id="admin-newUserEmail"
+                    <input
+                      ref={newEmailRef}
+                      id="admin-newUserEmail"
                       type="email"
                       placeholder="jean.dupont@entreprise.com"
-                      className="w-full px-3 py-2 border border-slate-200 dark:border-slate-600 rounded-xl text-xs focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-slate-700 text-slate-800 dark:text-white"
+                      aria-invalid={Boolean(newUserFieldErrors.email)}
+                      aria-describedby={
+                        newUserFieldErrors.email
+                          ? "admin-newUserEmail-error admin-newUserEmail-help"
+                          : "admin-newUserEmail-help"
+                      }
+                      className={`w-full px-3 py-2 border rounded-xl text-xs focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-slate-700 text-slate-800 dark:text-white ${
+                        newUserFieldErrors.email ? "border-red-500" : "border-slate-200 dark:border-slate-600"
+                      }`}
                       value={newUserEmail}
-                      onChange={(e) => setNewUserEmail(e.target.value)}
+                      onChange={(e) => {
+                        setNewUserEmail(e.target.value);
+                        if (newUserFieldErrors.email) setNewUserFieldErrors(prev => ({ ...prev, email: undefined }));
+                      }}
                     />
-                    <span className="text-[10px] text-slate-400 mt-1 block">
-                      Optionnel mais recommandé pour les communications.
+                    {newUserFieldErrors.email && (
+                      <p id="admin-newUserEmail-error" role="alert" className="text-[11px] text-red-700 font-medium mt-1">
+                        {newUserFieldErrors.email}
+                      </p>
+                    )}
+                    <span id="admin-newUserEmail-help" className="text-[11px] text-slate-500 mt-1 block">
+                      Recommandé pour identifier le collaborateur (ne sert pas d’identifiant de connexion).
                     </span>
                   </div>
                 </div>
 
                 <div>
-                  <div className="flex items-center justify-between mb-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300" htmlFor="admin-newUserPassword">
-                      Mot de passe initial <span className="text-red-500">*</span>
+                      Mot de passe initial <span className="text-red-500">*</span>{" "}
+                      <span className="text-[11px] font-normal text-slate-500">(Obligatoire, 8 car. min.)</span>
                     </label>
-                    <button
-                      type="button"
-                      onClick={() => setNewUserPassword(generateSecurePassword())}
-                      className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-1"
-                    >
-                      <i className="fas fa-dice"></i>
-                      Régénérer un mot de passe robuste
-                    </button>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNewUserPassword(generateSecurePassword());
+                          setNewUserPasswordCopied(false);
+                          if (newUserFieldErrors.password) setNewUserFieldErrors(prev => ({ ...prev, password: undefined }));
+                        }}
+                        className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-1"
+                      >
+                        <i className="fas fa-dice" aria-hidden="true"></i>
+                        Régénérer un mot de passe robuste
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => copyPasswordToClipboard(newUserPassword, "new")}
+                        className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:underline inline-flex items-center gap-1"
+                      >
+                        <i className={`fas ${newUserPasswordCopied ? "fa-check text-emerald-600" : "fa-copy"}`} aria-hidden="true"></i>
+                        {newUserPasswordCopied ? "Copié" : "Copier"}
+                      </button>
+                    </div>
                   </div>
                   <div className="relative">
-                    <input id="admin-newUserPassword"
+                    <input
+                      ref={newPasswordRef}
+                      id="admin-newUserPassword"
                       type={showNewUserPassword ? "text" : "password"}
                       required
                       minLength={8}
-                      className="w-full pl-3 pr-10 py-2 border border-slate-200 dark:border-slate-600 rounded-xl text-xs focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-slate-700 text-slate-800 dark:text-white font-mono"
+                      aria-invalid={Boolean(newUserFieldErrors.password)}
+                      aria-describedby={
+                        newUserFieldErrors.password
+                          ? "admin-newUserPassword-error admin-newUserPassword-help"
+                          : "admin-newUserPassword-help"
+                      }
+                      className={`w-full pl-3 pr-11 py-2 border rounded-xl text-xs focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-slate-700 text-slate-800 dark:text-white font-mono ${
+                        newUserFieldErrors.password ? "border-red-500" : "border-slate-200 dark:border-slate-600"
+                      }`}
                       value={newUserPassword}
-                      onChange={(e) => setNewUserPassword(e.target.value)}
+                      onChange={(e) => {
+                        setNewUserPassword(e.target.value);
+                        if (newUserFieldErrors.password) setNewUserFieldErrors(prev => ({ ...prev, password: undefined }));
+                      }}
                     />
                     <button
                       type="button"
                       aria-label={showNewUserPassword ? "Masquer le mot de passe" : "Afficher le mot de passe"}
-                        onClick={() => setShowNewUserPassword(!showNewUserPassword)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 text-xs"
+                      onClick={() => setShowNewUserPassword(!showNewUserPassword)}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 text-xs p-2"
                       title={showNewUserPassword ? "Masquer le mot de passe" : "Afficher le mot de passe"}
                     >
-                      <i className={`fas ${showNewUserPassword ? "fa-eye-slash" : "fa-eye"}`}></i>
+                      <i className={`fas ${showNewUserPassword ? "fa-eye-slash" : "fa-eye"}`} aria-hidden="true"></i>
                     </button>
                   </div>
-                  <div className="mt-1.5 p-2.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 rounded-lg text-[11px] text-amber-800 dark:text-amber-300 flex items-center gap-2">
-                    <i className="fas fa-info-circle shrink-0"></i>
-                    <span>Notez ce mot de passe ou communiquez-le au collaborateur à la création de son compte.</span>
+                  {newUserFieldErrors.password && (
+                    <p id="admin-newUserPassword-error" role="alert" className="text-[11px] text-red-700 font-medium mt-1">
+                      {newUserFieldErrors.password}
+                    </p>
+                  )}
+                  <div id="admin-newUserPassword-help" className="mt-1.5 p-2.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 rounded-lg text-[11px] text-amber-900 dark:text-amber-300 flex items-start gap-2">
+                    <i className="fas fa-info-circle shrink-0 mt-0.5" aria-hidden="true"></i>
+                    <span>
+                      Un mot de passe robuste est pré-généré. Utilisez « Afficher » ou « Copier » pour le remettre au collaborateur par un canal sûr : il ne pourra plus être relu après création.
+                    </span>
                   </div>
                 </div>
               </div>
 
               {/* Habilitations et rôles */}
               <div className="space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-1">
                   <h4 className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
-                    <i className="fas fa-shield-halved text-indigo-500"></i>
-                    Attribution des rôles ({newUserRoleSlugs.length} sélectionné{newUserRoleSlugs.length > 1 ? "s" : ""})
+                    <i className="fas fa-shield-halved text-indigo-500" aria-hidden="true"></i>
+                    3. Attribution des profils ({newUserRoleSlugs.length} sélectionné{newUserRoleSlugs.length > 1 ? "s" : ""})
                   </h4>
-                  <span className="text-[11px] text-slate-400">
-                    Choisissez les profils et vérifiez les droits ci-dessous
+                  <span className="text-[11px] text-slate-500">
+                    Vide par défaut : sélectionnez les profils métier puis vérifiez l’aperçu
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-60 overflow-y-auto pr-1">
-                  {rolesLoading && <p role="status">Chargement des profils…</p>}
-                  {rolesError && <div role="alert"><p>Impossible de charger les profils. Votre saisie est conservée.</p><button type="button" className="underline min-h-11" onClick={() => fetchRoles()}>Réessayer le chargement des profils</button></div>}
-                  {roles.map((r) => {
-                    const info = getRolePresentation(r, users);
-                    const isSelected = newUserRoleSlugs.includes(r.slug);
-                    return (
-                      <label
-                        key={r.slug}
-                        className={`p-3 rounded-xl border cursor-pointer transition-all flex items-start gap-3 select-none ${
-                          isSelected
-                            ? "border-indigo-600 bg-indigo-50/50 dark:bg-indigo-950/30 ring-1 ring-indigo-600"
-                            : "border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 bg-white dark:bg-slate-700/50"
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          disabled={r.assignable === false}
-                          checked={isSelected}
-                          onChange={() => setNewUserRoleSlugs(prev => prev.includes(r.slug) ? prev.filter(slug => slug !== r.slug) : [...prev, r.slug])}
-                          className="mt-1 h-4 w-4 rounded text-indigo-600 focus:ring-indigo-500 border-slate-300"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5 mb-1">
-                            <span className={`w-5 h-5 rounded-md flex items-center justify-center text-[10px] ${info.iconBgClass} border`}>
-                              <i className={`fas ${info.iconClass}`}></i>
-                            </span>
-                            <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                              {info.title}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2 leading-snug">
-                            {info.summary}
-                          </p>
-                          {r.assignable === false && <p className="text-xs text-amber-800">Attribution réservée à la direction ou à l’administrateur de plateforme.</p>}
-                        </div>
-                      </label>
-                    );
-                  })}
+                <div className="max-h-72 overflow-y-auto pr-1">
+                  <RoleSelectionList
+                    roles={roles}
+                    users={users}
+                    selectedSlugs={newUserRoleSlugs}
+                    onToggleSlug={toggleNewUserRole}
+                    rolesLoading={rolesLoading}
+                    rolesError={rolesError}
+                    onRetryRoles={() => fetchRoles()}
+                  />
                 </div>
               </div>
 
               <AccessSummary
                 slugs={newUserRoleSlugs}
                 catalog={roles}
-                isOwnerManager={newUserRoleSlugs.includes("owner_manager")}
-                isStaff={newUserRoleSlugs.includes("identity_admin")}
+                isStaff={false}
+                mode="preview"
+                baseline={
+                  previousNewUserRoleSlugs.length > 0 || newUserRoleSlugs.length > 0
+                    ? resolveEffectiveRights({
+                        selectedRoleSlugs: previousNewUserRoleSlugs,
+                        catalog: roles,
+                        isStaff: false,
+                        isActive: true,
+                      })
+                    : null
+                }
               />
 
+              {/* Récapitulatif avant validation */}
+              {(() => {
+                const previewRes = resolveEffectiveRights({
+                  selectedRoleSlugs: newUserRoleSlugs,
+                  catalog: roles,
+                  isStaff: false,
+                  isActive: true,
+                });
+                const selectedNames = newUserRoleSlugs.map(
+                  (slug) => roles.find((r) => r.slug === slug)?.name ?? slug,
+                );
+                return (
+                  <div
+                    aria-label="Récapitulatif avant création"
+                    className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs space-y-1 text-slate-700"
+                  >
+                    <p className="font-bold text-slate-900">
+                      Vérification avant création :
+                    </p>
+                    <p>
+                      Compte :{" "}
+                      <strong>
+                        {[newUserFirstName.trim(), newUserLastName.trim()].filter(Boolean).join(" ") || "Sans nom renseigné"}
+                      </strong>{" "}
+                      (<span className="font-mono">@{newUserUsername.trim() || "identifiant-a-saisir"}</span>)
+                    </p>
+                    <p>
+                      Profils choisis :{" "}
+                      <strong>{selectedNames.length > 0 ? selectedNames.join(", ") : "Aucun rôle (accès de base uniquement)"}</strong>
+                    </p>
+                    <p>
+                      Droits sensibles accordés :{" "}
+                      <strong>
+                        {previewRes.sensitiveGranted.length > 0
+                          ? `${previewRes.sensitiveGranted.length} (${previewRes.sensitiveGranted.map((d) => d.label).join(" ; ")})`
+                          : "Aucun"}
+                      </strong>
+                    </p>
+                  </div>
+                );
+              })()}
+
               {/* Boutons d'action */}
-              <div className="pt-4 border-t border-slate-100 dark:border-slate-700 flex justify-end gap-3">
+              <div className="pt-4 border-t border-slate-100 dark:border-slate-700 flex flex-wrap justify-end gap-3">
                 <button
                   type="button"
                   onClick={() => {
                     setIsNewUserModalOpen(false);
                     resetNewUserForm();
                   }}
-                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-800 dark:text-slate-300 dark:hover:text-white"
+                  className="px-4 py-2 min-h-11 text-xs font-semibold text-slate-600 hover:text-slate-800 dark:text-slate-300 dark:hover:text-white"
                 >
                   Annuler
                 </button>
                 <button
                   type="submit"
                   disabled={newUserSubmitting || rolesLoading || !!rolesError}
-                  className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-xs transition-colors shadow-sm inline-flex items-center gap-2 disabled:opacity-50"
+                  className="px-5 py-2.5 min-h-11 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-xs transition-colors shadow-sm inline-flex items-center gap-2 disabled:opacity-50"
                 >
                   {newUserSubmitting ? (
                     <>
-                      <i className="fas fa-spinner fa-spin"></i>
+                      <i className="fas fa-spinner fa-spin" aria-hidden="true"></i>
                       <span>Création en cours…</span>
                     </>
                   ) : (
                     <>
-                      <i className="fas fa-check"></i>
+                      <i className="fas fa-check" aria-hidden="true"></i>
                       <span>Créer le collaborateur</span>
                     </>
                   )}
@@ -2439,17 +2901,45 @@ export default function AdminPage({ onNavigate }: AdminPageProps) {
       )}
 
       {/* MODAL 2: Modifier le Collaborateur */}
-      {editingUser && (
-        <AdminDialog className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs overflow-y-auto" titleId="edit-user-title" onClose={() => setEditingUser(null)} busy={editUserSubmitting}>
-          <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-700 max-w-2xl w-full overflow-hidden my-8 animate-in fade-in zoom-in-95 duration-150">
+      {editingUser && (() => {
+        const editProtection = getAccountProtection(currentSessionUser, editingUser);
+        const editInitialSlugs = editableRoleSlugs(editingUser, roles);
+        const initialGroupSlugs = editingUser.group_role_slugs ?? [];
+        const initialDirectSlugs =
+          editingUser.assigned_role_slugs ??
+          (editingUser.role_slugs ?? editInitialSlugs).filter((s) => !initialGroupSlugs.includes(s));
+        const editBaselineRights = resolveEffectiveRights({
+          selectedRoleSlugs: initialDirectSlugs,
+          groupRoleSlugs: initialGroupSlugs,
+          catalog: roles,
+          baseCapabilities: editingUser.base_capabilities,
+          isStaff: editingUser.is_staff,
+          isActive: editingUser.is_active,
+        });
+        const editPreviewGroupSlugs = initialGroupSlugs.filter((s) => editUserRoleSlugs.includes(s));
+        const editPreviewDirectSlugs = editUserRoleSlugs.filter(
+          (s) => !editPreviewGroupSlugs.includes(s) || initialDirectSlugs.includes(s),
+        );
+        const adminSlugsSelected = editUserRoleSlugs.filter(
+          (slug) => slug === "owner_manager" || slug === "identity_admin",
+        );
+        const selfLockedSlugs =
+          editProtection.selfAdminLockReason && adminSlugsSelected.length <= 1
+            ? adminSlugsSelected
+            : [];
+        const isRemovingLastRole = editInitialSlugs.length > 0 && editUserRoleSlugs.length === 0;
+
+        return (
+        <AdminDialog className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/60 backdrop-blur-xs overflow-y-auto" titleId="edit-user-title" onClose={() => setEditingUser(null)} busy={editUserSubmitting}>
+          <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-700 max-w-2xl w-full overflow-hidden my-4 sm:my-8 animate-in fade-in zoom-in-95 duration-150">
             {/* En-tête */}
-            <div className="px-6 py-5 border-b border-slate-100 dark:border-slate-700 flex justify-between items-center bg-gradient-to-r from-indigo-50/50 to-transparent">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center text-lg shadow-sm">
-                  <i className="fas fa-user-pen"></i>
+            <div className="px-4 sm:px-6 py-4 sm:py-5 border-b border-slate-100 dark:border-slate-700 flex justify-between items-center bg-gradient-to-r from-indigo-50/50 to-transparent">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center text-lg shadow-sm shrink-0">
+                  <i className="fas fa-user-pen" aria-hidden="true"></i>
                 </div>
-                <div>
-                  <h3 id="edit-user-title" className="text-lg font-bold text-slate-900 dark:text-white">
+                <div className="min-w-0">
+                  <h3 id="edit-user-title" className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
                     Modifier le profil et les droits
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -2460,110 +2950,136 @@ export default function AdminPage({ onNavigate }: AdminPageProps) {
               <button aria-label="Fermer"
                 type="button"
                 onClick={() => setEditingUser(null)}
-                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-2 min-h-11 min-w-11 flex items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
                 title="Fermer"
               >
-                <i className="fas fa-times text-base"></i>
+                <i className="fas fa-times text-base" aria-hidden="true"></i>
               </button>
             </div>
 
-            <form onSubmit={handleUpdateUser} className="p-6 space-y-5 max-h-[calc(85vh-130px)] overflow-y-auto"><fieldset disabled={editUserSubmitting} className="space-y-4 min-w-0">
+            <form onSubmit={handleUpdateUser} noValidate className="p-4 sm:p-6 space-y-5 max-h-[calc(88vh-120px)] overflow-y-auto"><fieldset disabled={editUserSubmitting} className="space-y-4 min-w-0">
               {editUserError && (
-                <div className="p-3.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-xl text-xs text-red-700 dark:text-red-300 flex items-start gap-2.5">
-                  <i className="fas fa-triangle-exclamation mt-0.5 shrink-0"></i>
+                <div role="alert" className="p-3.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-xl text-xs text-red-700 dark:text-red-300 flex items-start gap-2.5">
+                  <i className="fas fa-triangle-exclamation mt-0.5 shrink-0" aria-hidden="true"></i>
                   <span>{editUserError}</span>
                 </div>
               )}
 
-              {/* Nom & Prénom */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1" htmlFor="admin-editUserFirstName">
-                    Prénom
-                  </label>
-                  <input id="admin-editUserFirstName"
-                    type="text"
-                    className="w-full px-3 py-2 border border-slate-200 dark:border-slate-600 rounded-xl text-xs focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-slate-700 text-slate-800 dark:text-white"
-                    value={editUserFirstName}
-                    onChange={(e) => setEditUserFirstName(e.target.value)}
-                  />
+              {/* Section 1 : Identité */}
+              <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/60 p-3.5">
+                <h4 className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+                  <i className="fas fa-id-card text-indigo-500" aria-hidden="true"></i>
+                  1. Identité du collaborateur
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1" htmlFor="admin-editUserFirstName">
+                      Prénom
+                    </label>
+                    <input
+                      ref={editFirstNameRef}
+                      id="admin-editUserFirstName"
+                      type="text"
+                      aria-invalid={Boolean(editUserFieldErrors.first_name)}
+                      aria-describedby={editUserFieldErrors.first_name ? "admin-editUserFirstName-error" : undefined}
+                      className={`w-full px-3 py-2 border rounded-xl text-xs focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-slate-700 text-slate-800 dark:text-white ${
+                        editUserFieldErrors.first_name ? "border-red-500" : "border-slate-200 dark:border-slate-600"
+                      }`}
+                      value={editUserFirstName}
+                      onChange={(e) => {
+                        setEditUserFirstName(e.target.value);
+                        if (editUserFieldErrors.first_name) setEditUserFieldErrors(prev => ({ ...prev, first_name: undefined }));
+                      }}
+                    />
+                    {editUserFieldErrors.first_name && (
+                      <p id="admin-editUserFirstName-error" role="alert" className="text-[11px] text-red-700 mt-1">
+                        {editUserFieldErrors.first_name}
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1" htmlFor="admin-editUserLastName">
+                      Nom
+                    </label>
+                    <input
+                      ref={editLastNameRef}
+                      id="admin-editUserLastName"
+                      type="text"
+                      aria-invalid={Boolean(editUserFieldErrors.last_name)}
+                      aria-describedby={editUserFieldErrors.last_name ? "admin-editUserLastName-error" : undefined}
+                      className={`w-full px-3 py-2 border rounded-xl text-xs focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-slate-700 text-slate-800 dark:text-white ${
+                        editUserFieldErrors.last_name ? "border-red-500" : "border-slate-200 dark:border-slate-600"
+                      }`}
+                      value={editUserLastName}
+                      onChange={(e) => {
+                        setEditUserLastName(e.target.value);
+                        if (editUserFieldErrors.last_name) setEditUserFieldErrors(prev => ({ ...prev, last_name: undefined }));
+                      }}
+                    />
+                    {editUserFieldErrors.last_name && (
+                      <p id="admin-editUserLastName-error" role="alert" className="text-[11px] text-red-700 mt-1">
+                        {editUserFieldErrors.last_name}
+                      </p>
+                    )}
+                  </div>
                 </div>
+
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1" htmlFor="admin-editUserLastName">
-                    Nom
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1" htmlFor="admin-editUserEmail">
+                    Adresse email
                   </label>
-                  <input id="admin-editUserLastName"
-                    type="text"
-                    className="w-full px-3 py-2 border border-slate-200 dark:border-slate-600 rounded-xl text-xs focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-slate-700 text-slate-800 dark:text-white"
-                    value={editUserLastName}
-                    onChange={(e) => setEditUserLastName(e.target.value)}
+                  <input
+                    ref={editEmailRef}
+                    id="admin-editUserEmail"
+                    type="email"
+                    aria-invalid={Boolean(editUserFieldErrors.email)}
+                    aria-describedby={editUserFieldErrors.email ? "admin-editUserEmail-error" : undefined}
+                    className={`w-full px-3 py-2 border rounded-xl text-xs focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-slate-700 text-slate-800 dark:text-white ${
+                      editUserFieldErrors.email ? "border-red-500" : "border-slate-200 dark:border-slate-600"
+                    }`}
+                    value={editUserEmail}
+                    onChange={(e) => {
+                      setEditUserEmail(e.target.value);
+                      if (editUserFieldErrors.email) setEditUserFieldErrors(prev => ({ ...prev, email: undefined }));
+                    }}
                   />
+                  {editUserFieldErrors.email && (
+                    <p id="admin-editUserEmail-error" role="alert" className="text-[11px] text-red-700 mt-1">
+                      {editUserFieldErrors.email}
+                    </p>
+                  )}
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1" htmlFor="admin-editUserEmail">
-                  Adresse email
-                </label>
-                <input id="admin-editUserEmail"
-                  type="email"
-                  className="w-full px-3 py-2 border border-slate-200 dark:border-slate-600 rounded-xl text-xs focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-slate-700 text-slate-800 dark:text-white"
-                  value={editUserEmail}
-                  onChange={(e) => setEditUserEmail(e.target.value)}
-                />
-              </div>
-
-              {/* Habilitations */}
+              {/* Section 2 : Habilitations & Rôles */}
               <div className="space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-1">
                   <h4 className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
-                    <i className="fas fa-shield-halved text-indigo-500"></i>
-                    Habilitations & Rôles ({editUserRoleSlugs.length} sélectionné{editUserRoleSlugs.length > 1 ? "s" : ""})
+                    <i className="fas fa-shield-halved text-indigo-500" aria-hidden="true"></i>
+                    2. Habilitations & Rôles ({editUserRoleSlugs.length} sélectionné{editUserRoleSlugs.length > 1 ? "s" : ""})
                   </h4>
-                  <span className="text-[11px] text-slate-400">
-                    Modifiez les rôles accordés
+                  <span className="text-[11px] text-slate-500">
+                    L’impact sur les droits est calculé avant enregistrement
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-60 overflow-y-auto pr-1">
-                  {rolesLoading && <p role="status">Chargement des profils…</p>}
-                  {rolesError && <div role="alert"><p>Impossible de charger les profils. Votre saisie est conservée.</p><button type="button" className="underline min-h-11" onClick={() => fetchRoles()}>Réessayer le chargement des profils</button></div>}
-                  {roles.map((r) => {
-                    const info = getRolePresentation(r, users);
-                    const isSelected = editUserRoleSlugs.includes(r.slug);
-                    return (
-                      <label
-                        key={r.slug}
-                        className={`p-3 rounded-xl border cursor-pointer transition-all flex items-start gap-3 select-none ${
-                          isSelected
-                            ? "border-indigo-600 bg-indigo-50/50 dark:bg-indigo-950/30 ring-1 ring-indigo-600"
-                            : "border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 bg-white dark:bg-slate-700/50"
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          disabled={r.assignable === false || !editingUser.is_active}
-                          checked={isSelected}
-                          onChange={() => setEditUserRoleSlugs(prev => prev.includes(r.slug) ? prev.filter(slug => slug !== r.slug) : [...prev, r.slug])}
-                          className="mt-1 h-4 w-4 rounded text-indigo-600 focus:ring-indigo-500 border-slate-300"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5 mb-1">
-                            <span className={`w-5 h-5 rounded-md flex items-center justify-center text-[10px] ${info.iconBgClass} border`}>
-                              <i className={`fas ${info.iconClass}`}></i>
-                            </span>
-                            <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                              {info.title}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2 leading-snug">
-                            {info.summary}
-                          </p>
-                          {r.assignable === false && <p className="text-xs text-amber-800">Attribution réservée à la direction ou à l’administrateur de plateforme.</p>}
-                        </div>
-                      </label>
-                    );
-                  })}
+                <div className="max-h-72 overflow-y-auto pr-1">
+                  <RoleSelectionList
+                    roles={roles}
+                    users={users}
+                    selectedSlugs={editUserRoleSlugs}
+                    onToggleSlug={(slug) =>
+                      setEditUserRoleSlugs((prev) =>
+                        prev.includes(slug) ? prev.filter((item) => item !== slug) : [...prev, slug],
+                      )
+                    }
+                    rolesLoading={rolesLoading}
+                    rolesError={rolesError}
+                    onRetryRoles={() => fetchRoles()}
+                    disabledAll={!editingUser.is_active}
+                    lockedSlugs={selfLockedSlugs}
+                    lockedReason={editProtection.selfAdminLockReason}
+                  />
                 </div>
               </div>
 
@@ -2575,42 +3091,53 @@ export default function AdminPage({ onNavigate }: AdminPageProps) {
                   {ROLE_PRESENTATION_CATALOG[slug]?.title ?? "Autorisation héritée"}
                 </label>)}
               </fieldset>}
+
               <p className="text-xs text-slate-600">
-                Profils ajoutés : {editUserRoleSlugs.filter(slug => !editableRoleSlugs(editingUser, roles).includes(slug)).map(slug => roles.find(role => role.slug === slug)?.name ?? slug).join(", ") || "aucun"}.
-                {" "}Profils retirés : {editableRoleSlugs(editingUser, roles).filter(slug => !editUserRoleSlugs.includes(slug)).map(slug => roles.find(role => role.slug === slug)?.name ?? slug).join(", ") || "aucun"}.
+                Profils ajoutés : {editUserRoleSlugs.filter(slug => !editInitialSlugs.includes(slug)).map(slug => roles.find(role => role.slug === slug)?.name ?? slug).join(", ") || "aucun"}.
+                {" "}Profils retirés : {editInitialSlugs.filter(slug => !editUserRoleSlugs.includes(slug)).map(slug => roles.find(role => role.slug === slug)?.name ?? slug).join(", ") || "aucun"}.
               </p>
+
+              {isRemovingLastRole && editingUser.is_active && (
+                <div role="status" className="p-3 rounded-xl border border-amber-300 bg-amber-50 text-xs text-amber-900">
+                  <strong>Retrait du dernier profil :</strong> le compte restera actif avec les accès de base authentifiés (connexion, consultation et brouillons partagés). Pour empêcher toute connexion, suspendez le compte.
+                </div>
+              )}
+
               {!editingUser.is_active && <p className="text-xs text-amber-800">Réactivez ce compte pour modifier ses profils. Ses attributions sont conservées pendant la suspension.</p>}
+
               <AccessSummary
-                slugs={editUserRoleSlugs}
+                slugs={editPreviewDirectSlugs}
+                groupSlugs={editPreviewGroupSlugs}
                 catalog={roles}
                 base={editingUser.base_capabilities}
                 active={editingUser.is_active}
-                isStaff={editingUser.is_staff || editUserRoleSlugs.includes("identity_admin")}
-                isOwnerManager={editUserRoleSlugs.includes("owner_manager")}
+                isStaff={editingUser.is_staff}
+                mode="preview"
+                baseline={editBaselineRights}
               />
 
               {/* Boutons d'action */}
-              <div className="pt-4 border-t border-slate-100 dark:border-slate-700 flex justify-end gap-3">
+              <div className="pt-4 border-t border-slate-100 dark:border-slate-700 flex flex-wrap justify-end gap-3">
                 <button
                   type="button"
                   onClick={() => setEditingUser(null)}
-                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-800 dark:text-slate-300 dark:hover:text-white"
+                  className="px-4 py-2 min-h-11 text-xs font-semibold text-slate-600 hover:text-slate-800 dark:text-slate-300 dark:hover:text-white"
                 >
                   Annuler
                 </button>
                 <button
                   type="submit"
                   disabled={editUserSubmitting || rolesLoading || !!rolesError}
-                  className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-xs transition-colors shadow-sm inline-flex items-center gap-2 disabled:opacity-50"
+                  className="px-5 py-2.5 min-h-11 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-xs transition-colors shadow-sm inline-flex items-center gap-2 disabled:opacity-50"
                 >
                   {editUserSubmitting ? (
                     <>
-                      <i className="fas fa-spinner fa-spin"></i>
+                      <i className="fas fa-spinner fa-spin" aria-hidden="true"></i>
                       <span>Enregistrement…</span>
                     </>
                   ) : (
                     <>
-                      <i className="fas fa-check"></i>
+                      <i className="fas fa-check" aria-hidden="true"></i>
                       <span>Enregistrer les modifications</span>
                     </>
                   )}
@@ -2619,23 +3146,24 @@ export default function AdminPage({ onNavigate }: AdminPageProps) {
             </fieldset></form>
           </div>
         </AdminDialog>
-      )}
+        );
+      })()}
 
       {/* MODAL 3: Réinitialiser le Mot de Passe */}
       {resetPasswordUser && (
-        <AdminDialog className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs" titleId="reset-password-title" onClose={() => setResetPasswordUser(null)} busy={resetPasswordSubmitting}>
-          <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-700 max-w-md w-full overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+        <AdminDialog className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/60 backdrop-blur-xs overflow-y-auto" titleId="reset-password-title" onClose={() => setResetPasswordUser(null)} busy={resetPasswordSubmitting}>
+          <div className="bg-white dark:bg-slate-800 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-700 max-w-md w-full overflow-hidden my-4 animate-in fade-in zoom-in-95 duration-150">
             {/* En-tête */}
-            <div className="px-6 py-5 border-b border-slate-100 dark:border-slate-700 flex justify-between items-center bg-gradient-to-r from-amber-50/50 to-transparent">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center text-lg shadow-sm">
-                  <i className="fas fa-key"></i>
+            <div className="px-4 sm:px-6 py-4 sm:py-5 border-b border-slate-100 dark:border-slate-700 flex justify-between items-center bg-gradient-to-r from-amber-50/50 to-transparent">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center text-lg shadow-sm shrink-0">
+                  <i className="fas fa-key" aria-hidden="true"></i>
                 </div>
-                <div>
-                  <h3 id="reset-password-title" className="text-lg font-bold text-slate-900 dark:text-white">
+                <div className="min-w-0">
+                  <h3 id="reset-password-title" className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
                     Réinitialiser le mot de passe
                   </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                  <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                     Pour {resetPasswordUser.display_name} (@{resetPasswordUser.username})
                   </p>
                 </div>
@@ -2643,85 +3171,129 @@ export default function AdminPage({ onNavigate }: AdminPageProps) {
               <button aria-label="Fermer"
                 type="button"
                 onClick={() => setResetPasswordUser(null)}
-                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-2 min-h-11 min-w-11 flex items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
                 title="Fermer"
               >
-                <i className="fas fa-times text-base"></i>
+                <i className="fas fa-times text-base" aria-hidden="true"></i>
               </button>
             </div>
 
-            <form onSubmit={handleResetPassword} className="p-6 space-y-4"><fieldset disabled={resetPasswordSubmitting} className="space-y-4 min-w-0">
+            <form onSubmit={handleResetPassword} noValidate className="p-4 sm:p-6 space-y-4"><fieldset disabled={resetPasswordSubmitting} className="space-y-4 min-w-0">
               {resetPasswordError && (
-                <div className="p-3.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-xl text-xs text-red-700 dark:text-red-300 flex items-start gap-2.5">
-                  <i className="fas fa-triangle-exclamation mt-0.5 shrink-0"></i>
+                <div role="alert" className="p-3.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-xl text-xs text-red-700 dark:text-red-300 flex items-start gap-2.5">
+                  <i className="fas fa-triangle-exclamation mt-0.5 shrink-0" aria-hidden="true"></i>
                   <span>{resetPasswordError}</span>
                 </div>
               )}
 
-              <div className="p-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 rounded-xl text-xs text-amber-800 dark:text-amber-300 leading-relaxed">
-                <p className="font-semibold mb-1">
-                  <i className="fas fa-shield-halved mr-1.5"></i>
+              {/* Compte ciblé immanquable */}
+              <div className="p-3 rounded-xl border border-slate-300 bg-slate-50 text-xs space-y-0.5">
+                <p className="text-[11px] uppercase tracking-wider font-bold text-slate-500">
+                  Compte concerné par la réinitialisation
+                </p>
+                <p className="font-bold text-slate-900 text-sm">
+                  {resetPasswordUser.display_name}
+                </p>
+                <p className="font-mono text-slate-700">
+                  @{resetPasswordUser.username}
+                  {resetPasswordUser.email ? ` — ${resetPasswordUser.email}` : ""}
+                </p>
+              </div>
+
+              <div className="p-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 rounded-xl text-xs text-amber-900 dark:text-amber-300 leading-relaxed space-y-1">
+                <p className="font-semibold">
+                  <i className="fas fa-shield-halved mr-1.5" aria-hidden="true"></i>
                   Action administrative tracée
                 </p>
-                Définissez un nouveau mot de passe pour ce collaborateur. Cette réinitialisation sera consignée dans l'audit système.
+                <p>
+                  L’ancien mot de passe sera refusé immédiatement. Les sessions Django déjà ouvertes pour ce compte ne sont plus reconnues au prochain échange et exigeront une reconnexion avec ce nouveau mot de passe.
+                </p>
               </div>
 
               <div>
-                <div className="flex items-center justify-between mb-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300" htmlFor="admin-resetNewPassword">
                     Nouveau mot de passe <span className="text-red-500">*</span>
                   </label>
-                  <button
-                    type="button"
-                    onClick={() => setResetNewPassword(generateSecurePassword())}
-                    className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-1"
-                  >
-                    <i className="fas fa-dice"></i>
-                    Générer un mot de passe
-                  </button>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setResetNewPassword(generateSecurePassword());
+                        setResetPasswordCopied(false);
+                        setResetPasswordFieldError(null);
+                      }}
+                      className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-1"
+                    >
+                      <i className="fas fa-dice" aria-hidden="true"></i>
+                      Générer un mot de passe
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => copyPasswordToClipboard(resetNewPassword, "reset")}
+                      className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:underline inline-flex items-center gap-1"
+                    >
+                      <i className={`fas ${resetPasswordCopied ? "fa-check text-emerald-600" : "fa-copy"}`} aria-hidden="true"></i>
+                      {resetPasswordCopied ? "Copié" : "Copier"}
+                    </button>
+                  </div>
                 </div>
                 <div className="relative">
-                  <input id="admin-resetNewPassword"
+                  <input
+                    ref={resetPasswordRef}
+                    id="admin-resetNewPassword"
                     type={showResetPassword ? "text" : "password"}
                     required
                     minLength={8}
-                    className="w-full pl-3 pr-10 py-2 border border-slate-200 dark:border-slate-600 rounded-xl text-xs focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-slate-700 text-slate-800 dark:text-white font-mono"
+                    aria-invalid={Boolean(resetPasswordFieldError)}
+                    aria-describedby={resetPasswordFieldError ? "admin-resetNewPassword-error" : undefined}
+                    className={`w-full pl-3 pr-11 py-2 border rounded-xl text-xs focus:ring-2 focus:ring-indigo-500 bg-white dark:bg-slate-700 text-slate-800 dark:text-white font-mono ${
+                      resetPasswordFieldError ? "border-red-500" : "border-slate-200 dark:border-slate-600"
+                    }`}
                     value={resetNewPassword}
-                    onChange={(e) => setResetNewPassword(e.target.value)}
+                    onChange={(e) => {
+                      setResetNewPassword(e.target.value);
+                      if (resetPasswordFieldError) setResetPasswordFieldError(null);
+                    }}
                   />
                   <button
                     type="button"
                     aria-label={showResetPassword ? "Masquer le mot de passe" : "Afficher le mot de passe"}
-                      onClick={() => setShowResetPassword(!showResetPassword)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 text-xs"
+                    onClick={() => setShowResetPassword(!showResetPassword)}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 text-xs p-2"
                     title={showResetPassword ? "Masquer" : "Afficher"}
                   >
-                    <i className={`fas ${showResetPassword ? "fa-eye-slash" : "fa-eye"}`}></i>
+                    <i className={`fas ${showResetPassword ? "fa-eye-slash" : "fa-eye"}`} aria-hidden="true"></i>
                   </button>
                 </div>
+                {resetPasswordFieldError && (
+                  <p id="admin-resetNewPassword-error" role="alert" className="text-[11px] text-red-700 font-medium mt-1">
+                    {resetPasswordFieldError}
+                  </p>
+                )}
               </div>
 
-              <div className="pt-4 border-t border-slate-100 dark:border-slate-700 flex justify-end gap-3">
+              <div className="pt-4 border-t border-slate-100 dark:border-slate-700 flex flex-wrap justify-end gap-3">
                 <button
                   type="button"
                   onClick={() => setResetPasswordUser(null)}
-                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-800 dark:text-slate-300 dark:hover:text-white"
+                  className="px-4 py-2 min-h-11 text-xs font-semibold text-slate-600 hover:text-slate-800 dark:text-slate-300 dark:hover:text-white"
                 >
                   Annuler
                 </button>
                 <button
                   type="submit"
                   disabled={resetPasswordSubmitting}
-                  className="px-5 py-2.5 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl text-xs transition-colors shadow-sm inline-flex items-center gap-2 disabled:opacity-50"
+                  className="px-5 py-2.5 min-h-11 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl text-xs transition-colors shadow-sm inline-flex items-center gap-2 disabled:opacity-50"
                 >
                   {resetPasswordSubmitting ? (
                     <>
-                      <i className="fas fa-spinner fa-spin"></i>
+                      <i className="fas fa-spinner fa-spin" aria-hidden="true"></i>
                       <span>Mise à jour…</span>
                     </>
                   ) : (
                     <>
-                      <i className="fas fa-check"></i>
+                      <i className="fas fa-check" aria-hidden="true"></i>
                       <span>Mettre à jour le mot de passe</span>
                     </>
                   )}
@@ -2731,6 +3303,31 @@ export default function AdminPage({ onNavigate }: AdminPageProps) {
           </div>
         </AdminDialog>
       )}
+
+      {/* MODAL 4: Fiche Collaborateur (Droits vérifiés après enregistrement) */}
+      {(() => {
+        const viewingUser = viewingUserId
+          ? users.find((u) => u.id === viewingUserId) ??
+            (lastActionBanner?.user?.id === viewingUserId ? lastActionBanner.user : null)
+          : null;
+        if (!viewingUser) return null;
+        return (
+          <CollaboratorDetailSheet
+            user={viewingUser}
+            roles={roles}
+            allUsers={users}
+            protection={getAccountProtection(currentSessionUser, viewingUser)}
+            togglingActive={togglingUserId === viewingUser.id}
+            verification={
+              lastActionBanner?.user?.id === viewingUser.id ? lastActionBanner.verification : null
+            }
+            onClose={() => setViewingUserId(null)}
+            onEdit={openEditUser}
+            onResetPassword={openResetPassword}
+            onToggleActive={handleToggleActive}
+          />
+        );
+      })()}
 
       {toast && (
         <div role="status" aria-live="polite" className="fixed bottom-6 right-6 bg-slate-800 text-white px-6 py-3 rounded-xl shadow-lg font-medium text-sm z-50 flex items-center gap-3 animate-fade-in">

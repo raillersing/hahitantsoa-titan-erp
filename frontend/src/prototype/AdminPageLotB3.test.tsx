@@ -209,19 +209,19 @@ describe("AdminPage - Lot B3 (Droits en clair, cumuls, distinction Gérant vs Ad
     fireEvent.click(commercialCheckbox);
 
     expect(summary).toHaveTextContent("Les droits de ce collaborateur proviennent du cumul de ses profils actifs : COMMERCIAL");
-    expect(summary).toHaveTextContent("Autorisé : Confirmer les réservations et enregistrer les paiements");
-    expect(summary).toHaveTextContent("Non autorisé : Gérer les achats et les dépenses");
+    expect(summary).toHaveTextContent("Autorisé : Confirmer les réservations, signer les contrats et enregistrer les paiements");
+    expect(summary).toHaveTextContent("Non autorisé : Gérer la facturation, les achats et les dépenses");
 
     // Cumul: Now also select Accountant role
     const comptaCheckbox = within(dialog).getByRole("checkbox", { name: /Comptable/i });
     fireEvent.click(comptaCheckbox);
 
     expect(summary).toHaveTextContent("COMMERCIAL, COMPTABLE");
-    expect(summary).toHaveTextContent("Autorisé : Confirmer les réservations et enregistrer les paiements");
-    expect(summary).toHaveTextContent("Autorisé : Gérer les achats et les dépenses");
+    expect(summary).toHaveTextContent("Autorisé : Confirmer les réservations, signer les contrats et enregistrer les paiements");
+    expect(summary).toHaveTextContent("Autorisé : Gérer la facturation, les achats et les dépenses");
   });
 
-  it("distingue clairement Gérant Métier (direction opérationnelle) et Administration Technique (sécurité)", async () => {
+  it("distingue clairement Gérant Métier, Gestion des collaborateurs (identity_admin), Statut technique (is_staff) et Privilèges plateforme", async () => {
     render(<AdminPage onNavigate={vi.fn()} />);
     await screen.findByText("Tech Admin");
 
@@ -231,23 +231,31 @@ describe("AdminPage - Lot B3 (Droits en clair, cumuls, distinction Gérant vs Ad
     const dialog = screen.getByRole("dialog");
     const summary = within(dialog).getByLabelText("Résumé des droits");
 
-    // Initially neither is active
+    // Initially all four governance layers are explicitly shown and inactive
     expect(within(summary).getByText("Gérant Métier (owner_manager)")).toBeInTheDocument();
-    expect(within(summary).getByText("Administration Technique (is_staff)")).toBeInTheDocument();
+    expect(within(summary).getByText("Gestion des collaborateurs (identity_admin)")).toBeInTheDocument();
+    expect(within(summary).getByText("Statut technique (is_staff)")).toBeInTheDocument();
+    const platformTitle = within(summary).getByText("Privilèges de plateforme (super-administrateur)");
+    expect(platformTitle).toBeInTheDocument();
+    const platformCard = platformTitle.closest("div")?.parentElement;
+    expect(platformCard).toHaveTextContent("Non détectés");
+    expect(platformCard).toHaveTextContent("Non attribuable depuis cet écran");
 
-    // Select Gérant Métier
-    const gerantCheckbox = within(dialog).getByRole("checkbox", { name: /Gérant/i });
+    // Select identity_admin alone -> MUST NOT activate is_staff!
+    const identityCheckbox = within(dialog).getByRole("checkbox", { name: /Accès & Sécurité/i });
+    fireEvent.click(identityCheckbox);
+
+    const staffCard = within(summary).getByText("Statut technique (is_staff)").closest("div")?.parentElement;
+    expect(staffCard).toHaveTextContent("Inactif");
+    expect(summary).toHaveTextContent("Rôle seul (sans Gérant ni is_staff) : gestion des comptes standards et rôles non protégés uniquement");
+    expect(summary).toHaveTextContent("Non autorisé : Confirmer les réservations, signer les contrats et enregistrer les paiements");
+
+    // Select Gérant Métier -> activates business management without activating is_staff
+    const gerantCheckbox = within(dialog).getByRole("checkbox", { name: /Gérant Métier & Direction Générale/i });
     fireEvent.click(gerantCheckbox);
 
-    // Gérant Métier card should show active badge and operational scope
-    expect(summary).toHaveTextContent("Rôle opérationnel & direction générale : arbitrage commercial, validation des devis");
-
-    // Select Tech Admin role
-    const techCheckbox = within(dialog).getByRole("checkbox", { name: /Accès & Sécurité/i });
-    fireEvent.click(techCheckbox);
-
-    // Admin technique should show security scope and no commercial confirmation restriction
-    expect(summary).toHaveTextContent("Administration des accès & sécurité : gestion des comptes et attribution des rôles. Sans pouvoir d'engagement ou de confirmation commerciale sans habilitation dédiée.");
+    expect(summary).toHaveTextContent("Direction opérationnelle : 12 capacités métier");
+    expect(staffCard).toHaveTextContent("Inactif");
   });
 
   it("n'effectue aucune réaffectation automatique lors de la modification d'un collaborateur", async () => {
