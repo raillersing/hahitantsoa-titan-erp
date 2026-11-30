@@ -808,7 +808,7 @@ export function resolveEffectiveRights(params: {
         } else {
           sourcesByCapability[key].push({
             kind: "platform_base",
-            label: "Privilèges de plateforme (super-administrateur serveur)",
+            label: "Capacités de plateforme (capacités supplémentaires observées)",
           });
         }
       }
@@ -941,7 +941,7 @@ export function verifySavedUserRights(
   const missingCapabilities: CapabilityDefinition[] = [];
   const unexpectedCapabilities: CapabilityDefinition[] = [];
   const unverifiedContractNotes: string[] = [
-    "Le serveur n’expose pas séparément le statut super-administrateur (is_superuser) ni le détail des catégories de rapports sur la fiche utilisateur ; seuls les rôles effectifs et les 13 capacités serveur sont comparés ici.",
+    "Le statut exact de super-administrateur ne peut pas être vérifié depuis cette fiche, ni le détail des catégories de rapports ; seuls les rôles effectifs et les 13 capacités serveur sont comparés ici.",
   ];
 
   if (!savedUser.capabilities) {

@@ -472,29 +472,29 @@ export function AccessSummary({
               : "bg-slate-50/80 border-slate-200 text-slate-500"
           }`}
         >
-          <div className="font-bold flex items-center gap-1.5 mb-1">
+          <div className="font-bold flex items-center gap-1.5 mb-1 flex-wrap">
             <i className="fas fa-server text-slate-500" aria-hidden="true"></i>
             <span className={resolution.governance.hasPlatformBasePrivileges ? "text-white" : "text-slate-800"}>
-              Privilèges de plateforme (super-administrateur)
+              Capacités de plateforme
             </span>
             {resolution.governance.hasPlatformBasePrivileges ? (
               <span className="ml-auto text-[10px] bg-amber-400 text-slate-950 px-1.5 py-0.5 rounded font-bold">
-                Actifs (détectés)
+                Capacités supplémentaires observées
               </span>
             ) : (
               <span className="ml-auto text-[10px] bg-slate-200 text-slate-600 px-1.5 py-0.5 rounded font-semibold">
-                Non détectés
+                Aucune observée
               </span>
             )}
           </div>
           <p className="leading-snug">
             {resolution.governance.hasPlatformBasePrivileges ? (
               <>
-                <strong>Accès plateforme complet détecté (au-delà de <code>is_staff</code>) :</strong> toutes les capacités serveur sont actives (y compris supervision caisse, dérogation logistique et gestion des comptes techniques). Non attribuable ni révocable depuis cet écran.
+                <strong>Capacités supplémentaires observées au-delà de <code>is_staff</code> :</strong> non attribuables ni révocables depuis cet écran. Le statut exact de super-administrateur ne peut pas être vérifié depuis cette fiche.
               </>
             ) : (
               <>
-                <strong>Non attribuable depuis cet écran :</strong> réservé à l’exploitation serveur (super-administrateur / <code>is_superuser</code>, tous droits sans restriction). Aucun privilège plateforme supplémentaire détecté sur ce compte (le serveur n’expose pas séparément le booléen <code>is_superuser</code>).
+                <strong>Non attribuable depuis cet écran :</strong> aucune capacité supplémentaire au-delà de <code>is_staff</code> n’est observée sur ce compte. Le statut exact de super-administrateur ne peut pas être vérifié depuis cette fiche.
               </>
             )}
           </p>

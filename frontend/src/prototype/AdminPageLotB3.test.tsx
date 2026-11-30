@@ -235,11 +235,11 @@ describe("AdminPage - Lot B3 (Droits en clair, cumuls, distinction Gérant vs Ad
     expect(within(summary).getByText("Gérant Métier (owner_manager)")).toBeInTheDocument();
     expect(within(summary).getByText("Gestion des collaborateurs (identity_admin)")).toBeInTheDocument();
     expect(within(summary).getByText("Statut technique (is_staff)")).toBeInTheDocument();
-    const platformTitle = within(summary).getByText("Privilèges de plateforme (super-administrateur)");
+    const platformTitle = within(summary).getByText("Capacités de plateforme");
     expect(platformTitle).toBeInTheDocument();
     const platformCard = platformTitle.closest("div")?.parentElement;
-    expect(platformCard).toHaveTextContent("Non détectés");
-    expect(platformCard).toHaveTextContent("Non attribuable depuis cet écran");
+    expect(platformCard).toHaveTextContent("Aucune observée");
+    expect(platformCard).toHaveTextContent("Le statut exact de super-administrateur ne peut pas être vérifié depuis cette fiche");
 
     // Select identity_admin alone -> MUST NOT activate is_staff!
     const identityCheckbox = within(dialog).getByRole("checkbox", { name: /Accès & Sécurité/i });

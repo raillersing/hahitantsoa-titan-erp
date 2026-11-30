@@ -602,7 +602,7 @@ describe("Lots 2, 3 & 4 — Parcours guidé, fiche collaborateur, delta, erreurs
     await waitFor(() => expect(suspendBtn).toBeEnabled());
   });
 
-  it("Lot 1 (rendu): affiche clairement les états Non détectés vs Actifs (détectés) pour les privilèges de plateforme", async () => {
+  it("Lot 1 (rendu): affiche clairement Capacités de plateforme (observées vs non observées) et l’impossibilité de vérifier le statut super-administrateur", async () => {
     const superUserRecord: User = {
       ...baseUsers[0],
       id: "u-super",
@@ -656,29 +656,28 @@ describe("Lots 2, 3 & 4 — Parcours guidé, fiche collaborateur, delta, erreurs
     render(<AdminPage onNavigate={vi.fn()} />);
     await screen.findByText("Root Super");
 
-    // 1. Open verified sheet for superuser (platform privileges detected)
+    // 1. Open verified sheet for account with extra platform base capabilities
     const superRow = screen.getByText("Root Super").closest("tr")!;
     fireEvent.click(within(superRow).getByRole("button", { name: /^Fiche$/i }));
     const superSheet = screen.getByRole("dialog");
     expect(superSheet).toHaveTextContent("Droits vérifiés après enregistrement");
     const superPlatformCard = within(superSheet)
-      .getByText("Privilèges de plateforme (super-administrateur)")
+      .getByText("Capacités de plateforme")
       .closest("div")?.parentElement;
-    expect(superPlatformCard).toHaveTextContent("Actifs (détectés)");
-    expect(superPlatformCard).toHaveTextContent("Accès plateforme complet détecté");
-    expect(superSheet).toHaveTextContent("Source : Privilèges de plateforme (super-administrateur serveur)");
+    expect(superPlatformCard).toHaveTextContent("Capacités supplémentaires observées");
+    expect(superPlatformCard).toHaveTextContent("Le statut exact de super-administrateur ne peut pas être vérifié depuis cette fiche");
+    expect(superSheet).toHaveTextContent("Source : Capacités de plateforme (capacités supplémentaires observées)");
     expect(superSheet).toHaveTextContent("Source : Statut technique (is_staff)");
     fireEvent.click(within(superSheet).getByRole("button", { name: /Fermer la fiche/i }));
 
-    // 2. Open verified sheet for is_staff only (platform privileges NOT detected)
+    // 2. Open verified sheet for is_staff only (no extra platform capabilities observed)
     const staffRow = screen.getByText("Tech Staff").closest("tr")!;
     fireEvent.click(within(staffRow).getByRole("button", { name: /^Fiche$/i }));
     const staffSheet = screen.getByRole("dialog");
     const staffPlatformCard = within(staffSheet)
-      .getByText("Privilèges de plateforme (super-administrateur)")
+      .getByText("Capacités de plateforme")
       .closest("div")?.parentElement;
-    expect(staffPlatformCard).toHaveTextContent("Non détectés");
-    expect(staffPlatformCard).toHaveTextContent("Non attribuable depuis cet écran");
-    expect(staffPlatformCard).toHaveTextContent("le serveur n’expose pas séparément le booléen is_superuser");
+    expect(staffPlatformCard).toHaveTextContent("Aucune observée");
+    expect(staffPlatformCard).toHaveTextContent("Le statut exact de super-administrateur ne peut pas être vérifié depuis cette fiche");
   });
 });
