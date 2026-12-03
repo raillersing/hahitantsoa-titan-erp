@@ -75,3 +75,96 @@ def test_titansign_schema_inventory(capsys):
         )
         for entry in report:
             print("TITANSIGN_SCHEMA_MODEL " + json.dumps(entry, sort_keys=True))
+
+@pytest.mark.django_db
+def test_titansign_postgresql_security_catalog(capsys):
+    """Capture actual SQL definitions and RLS state in the synthetic test database."""
+    if connection.vendor != "postgresql":
+        pytest.skip("PostgreSQL catalog required")
+
+    managed_tables = {
+        model._meta.db_table
+        for model in apps.get_models(include_auto_created=True)
+        if model._meta.managed and not model._meta.proxy
+    }
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT rolsuper, rolbypassrls
+            FROM pg_roles
+            WHERE rolname = current_user
+            """
+        )
+        is_superuser, bypass_rls = cursor.fetchone()
+        cursor.execute(
+            """
+            SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity,
+                   c.relowner = (SELECT oid FROM pg_roles WHERE rolname = current_user)
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p')
+            ORDER BY c.relname
+            """
+        )
+        tables = {
+            name: {"rls": rls, "force_rls": force_rls, "current_role_is_owner": owner}
+            for name, rls, force_rls, owner in cursor.fetchall()
+            if name in managed_tables
+        }
+        assert set(tables) == managed_tables
+        cursor.execute(
+            """
+            SELECT c.relname, i.relname, pg_get_indexdef(i.oid)
+            FROM pg_index x
+            JOIN pg_class c ON c.oid = x.indrelid
+            JOIN pg_class i ON i.oid = x.indexrelid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = current_schema() AND x.indisunique AND NOT x.indisprimary
+            ORDER BY c.relname, i.relname
+            """
+        )
+        indexes = [row for row in cursor.fetchall() if row[0] in managed_tables]
+        cursor.execute(
+            """
+            SELECT c.relname, x.conname, pg_get_constraintdef(x.oid)
+            FROM pg_constraint x
+            JOIN pg_class c ON c.oid = x.conrelid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = current_schema()
+            ORDER BY c.relname, x.conname
+            """
+        )
+        constraints = [row for row in cursor.fetchall() if row[0] in managed_tables]
+        cursor.execute(
+            """
+            SELECT tablename, policyname, permissive, cmd, qual, with_check
+            FROM pg_policies
+            WHERE schemaname = current_schema()
+            ORDER BY tablename, policyname
+            """
+        )
+        policies = [row for row in cursor.fetchall() if row[0] in managed_tables]
+
+    summary = {
+        "current_role_superuser": is_superuser,
+        "current_role_bypass_rls": bypass_rls,
+        "managed_tables": len(tables),
+        "rls_enabled": sum(table["rls"] for table in tables.values()),
+        "force_rls_enabled": sum(table["force_rls"] for table in tables.values()),
+        "unique_indexes": len(indexes),
+        "sql_constraints": len(constraints),
+        "policies": len(policies),
+    }
+    # This is a baseline, not an assertion that the current role or schema is tenant-safe.
+    with capsys.disabled():
+        print("TITANSIGN_PG_SUMMARY " + json.dumps(summary, sort_keys=True))
+        for name, details in tables.items():
+            print("TITANSIGN_PG_TABLE " + json.dumps({"table": name, **details}, sort_keys=True))
+        for prefix, entries in (
+            ("INDEX", indexes),
+            ("CONSTRAINT", constraints),
+            ("POLICY", policies),
+        ):
+            for entry in entries:
+                print(f"TITANSIGN_PG_{prefix} " + json.dumps(entry))
+
