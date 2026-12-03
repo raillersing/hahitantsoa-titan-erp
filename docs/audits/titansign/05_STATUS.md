@@ -12,7 +12,7 @@ Dernière mise à jour : 2026-12-03. Baseline main 43c8bf8062e50a089483dbc53029c
 | TS-001 PRD et ADR | REVIEW | Plan initial en revue ; ADR définitifs après TS-000 |
 | TS-002 Licence et matériel Wacom | BLOCKED | Produit/contrat/matériel client à identifier |
 | TS-003 Menaces et conformité | IN_PROGRESS | [Modèle de menaces initial](08_TS003_THREAT_MODEL_DRAFT.md) ; revue technique et juridique à effectuer après TS-000 |
-| TS-004 Tenant foundation | TODO | 001,003 (conception) |
+| TS-004 Tenant foundation | TODO | [Inventaire et stratégie préparatoire](09_TS004_TENANT_MODEL_INVENTORY.md) ; implémentation après G0 et revue |
 | TS-005 Document revisions | TODO | 004 |
 | TS-006 Politiques et zones | TODO | 005,001 |
 | TS-007 Signature Core | TODO | 005,006 |
@@ -56,5 +56,7 @@ G0–G7 : NON VALIDÉS ; aucune preuve de recette TitanSign encore produite. La 
 | 2026-12-03 | Inventaire distant + plan docs | SHA et CI ci-dessus ; liens 01_BASELINE | TS-000 dynamique, TS-001 revue |
  
 | 2026-12-03 | PR #945 fusionnée et main CI documentaire verte ; audit statique complémentaire et modèle de menaces proposé | 4e624f2e08d2047042e74150b985999352b68114 ; run 47056275496 ; #946 | TS-000 dynamique non exécuté ; TS-003 revue à préparer |
+
+| 2026-12-03 | CI main #947 success ; preuves historiques backend/frontend comparées ; inventaire modèles et stratégie TS-004 | f402798b381af2bd126203e093022886691dd9c7 ; run 47056882134 ; #948 tests PDF en validation | Audit dynamique et gates restent ouverts |
 
 Ajouter une ligne après chaque lot/PR. Mettre les preuves à jour au SHA réellement fusionné. Ne jamais cocher un gate sans rapport et approbation. Si un lot est bloqué, indiquer propriétaire de la décision, raison et prochain lot indépendant.

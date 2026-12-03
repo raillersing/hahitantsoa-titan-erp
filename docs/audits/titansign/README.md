@@ -15,6 +15,8 @@ Statut : plan approuvé dans la conversation du 3 décembre 2026 ; documentation
 8. [Complément d'audit et protocole TS-000](07_TS000_AUDIT_CONTINUATION.md) — baseline post-fusion et exécution restante.
 9. [Modèle de menaces TS-003](08_TS003_THREAT_MODEL_DRAFT.md) — exigences et revue juridique à réaliser.
 
+10. [Inventaire des modèles et migration multi-tenant TS-004](09_TS004_TENANT_MODEL_INVENTORY.md) — cartographie, invariants et sous-lots SaaS.
+
 ## Démarrage Codex
 
 Lire d'abord [AGENTS.md](../../../AGENTS.md), [index orchestration](../../ai-agents/AI_ORCHESTRATION_INDEX.md), [file officielle](../../ai-agents/orchestrator-task-queue.md) et [runbook](../../ai-agents/agent-command-runbook.md). Ce dossier est un sous-chantier de la roadmap ERP, pas une nouvelle gouvernance. L'autorisation utilisateur porte sur le chantier TitanSign ; ne pas remplacer le Lot 8 matériel ni la recette commerciale existante. L'orchestrateur coordonne les priorités et la séparation des worktrees.
