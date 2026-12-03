@@ -17,6 +17,8 @@ Statut : plan approuvé dans la conversation du 3 décembre 2026 ; documentation
 
 10. [Inventaire des modèles et migration multi-tenant TS-004](09_TS004_TENANT_MODEL_INVENTORY.md) — cartographie, invariants et sous-lots SaaS.
 
+11. [Classification du schéma réel TS-004A](10_TS004A_SCHEMA_OWNERSHIP.md) — registre de propriété, relations et unicités observées en CI.
+
 ## Démarrage Codex
 
 Lire d'abord [AGENTS.md](../../../AGENTS.md), [index orchestration](../../ai-agents/AI_ORCHESTRATION_INDEX.md), [file officielle](../../ai-agents/orchestrator-task-queue.md) et [runbook](../../ai-agents/agent-command-runbook.md). Ce dossier est un sous-chantier de la roadmap ERP, pas une nouvelle gouvernance. L'autorisation utilisateur porte sur le chantier TitanSign ; ne pas remplacer le Lot 8 matériel ni la recette commerciale existante. L'orchestrateur coordonne les priorités et la séparation des worktrees.
