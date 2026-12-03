@@ -691,6 +691,63 @@ def confirm_payment(
 
 
 @transaction.atomic
+def confirm_manually_recorded_payment(
+    *, payment: Payment, actor: object | None = None, **confirmation_data
+) -> PaymentConfirmationResult:
+    """Recheck reservation contract eligibility before confirming a pending local payment.
+
+    Gateway callbacks deliberately retain their separate settlement path until
+    external funds reconciliation is covered by an explicit policy.
+    """
+    if payment.payment_kind not in (PaymentKind.DEPOSIT, PaymentKind.DATE_RESERVATION):
+        return confirm_payment(payment=payment, actor=actor, **confirmation_data)
+
+    from apps.hahitantsoa.services import HAHITANTSOA_CONTRACT_TEMPLATE_KEY
+    from apps.reservations.confirmation import RESERVATION_CONTRACT_TEMPLATE_KEY
+
+    # The dedicated deposit path already locks the dossier before the payment.
+    # Use the same order here to avoid a payment/dossier lock inversion.
+    reservation_id = payment.reservation_draft_id
+    event_id = payment.hahitantsoa_event_draft_id
+    reservation = (
+        ReservationDraft.objects.select_for_update().get(pk=reservation_id)
+        if reservation_id is not None
+        else None
+    )
+    event = (
+        HahitantsoaEventDraft.objects.select_for_update().get(pk=event_id)
+        if event_id is not None
+        else None
+    )
+    locked = Payment.objects.select_for_update().get(pk=payment.pk)
+    if (
+        locked.reservation_draft_id != reservation_id
+        or locked.hahitantsoa_event_draft_id != event_id
+        or locked.payment_kind != payment.payment_kind
+    ):
+        raise PaymentLifecycleError(
+            "Le paiement a changé pendant sa confirmation. Réessayez.",
+            code=INVALID_PAYMENT_CONFIRMATION_STATE,
+        )
+
+    if locked.payment_status == PaymentStatus.PENDING:
+        from apps.hahitantsoa.closeout import is_hahitantsoa_event_closed
+        from apps.reservations.closeout import is_reservation_closed
+
+        if not (is_reservation_closed(reservation_id) or is_hahitantsoa_event_closed(event_id)):
+            if reservation is not None:
+                _assert_new_reservation_payment_contract(
+                    draft=reservation, template_key=RESERVATION_CONTRACT_TEMPLATE_KEY
+                )
+            if event is not None:
+                _assert_new_reservation_payment_contract(
+                    draft=event, template_key=HAHITANTSOA_CONTRACT_TEMPLATE_KEY
+                )
+
+    return confirm_payment(payment=locked, actor=actor, **confirmation_data)
+
+
+@transaction.atomic
 def record_confirmed_deposit(
     *,
     actor: object | None,
@@ -775,7 +832,7 @@ def record_confirmed_deposit(
             )
 
         if payment.payment_status == PaymentStatus.PENDING:
-            payment = confirm_payment(
+            payment = confirm_manually_recorded_payment(
                 payment=payment,
                 actor=actor,
                 paid_at=paid_at,
@@ -846,7 +903,7 @@ def record_confirmed_deposit(
         )
 
     if payment.payment_status == PaymentStatus.PENDING:
-        payment = confirm_payment(
+        payment = confirm_manually_recorded_payment(
             payment=payment,
             actor=actor,
             paid_at=paid_at,

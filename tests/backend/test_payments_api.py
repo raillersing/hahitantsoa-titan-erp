@@ -266,6 +266,64 @@ def test_valid_signed_contract_allows_pending_reservation_payment(
     assert Payment.objects.filter(**{draft_field: draft}, payment_status="pending").count() == 1
 
 
+@pytest.mark.parametrize("dated_signed_dossier", ["titan", "hahitantsoa"], indirect=True)
+@pytest.mark.parametrize("payment_kind", ["deposit", "date_reservation"])
+@pytest.mark.parametrize("entrypoint", ["confirm", "dedicated_retry"])
+def test_pending_reservation_payment_cannot_be_confirmed_after_contract_expires(
+    sensitive_client, dated_signed_dossier, payment_kind, entrypoint
+) -> None:
+    draft, draft_field, contract = dated_signed_dossier
+    contract.valid_until = timezone.now() + timedelta(days=1)
+    contract.save(update_fields=["valid_until"])
+    payload = {
+        draft_field: str(draft.id),
+        "payment_kind": payment_kind,
+        "payment_method": "cash",
+        "amount": "125000.00",
+    }
+    created = sensitive_client.post(
+        PAYMENT_LIST_URL,
+        data={**payload, "payment_status": "pending"},
+        content_type="application/json",
+    )
+    assert created.status_code == 201
+    payment = Payment.objects.get(pk=created.json()["id"])
+    if entrypoint == "dedicated_retry":
+        payment.deposit_recording_idempotency_key = "pending-expiry-retry"
+        payment.save(update_fields=["deposit_recording_idempotency_key"])
+
+    contract.valid_until = timezone.now() - timedelta(days=1)
+    contract.save(update_fields=["valid_until"])
+    documents_before = DocumentInstance.objects.count()
+    journal_before = FinancialJournalEntry.objects.count()
+
+    if entrypoint == "confirm":
+        response = sensitive_client.post(
+            f"{PAYMENT_LIST_URL}{payment.id}/confirm/",
+            data={},
+            content_type="application/json",
+        )
+    else:
+        response = sensitive_client.post(
+            PAYMENT_DEPOSIT_RECORD_URL,
+            data={**payload, "idempotency_key": "pending-expiry-retry"},
+            content_type="application/json",
+        )
+
+    assert response.status_code == 400
+    assert response.json()["code"] == "contract_expired"
+    payment.refresh_from_db()
+    assert payment.payment_status == PaymentStatus.PENDING
+    assert payment.receipt_document_id is None
+    assert payment.paid_at is None
+    assert Payment.objects.filter(**{draft_field: draft}).count() == 1
+    assert DocumentInstance.objects.count() == documents_before
+    assert FinancialJournalEntry.objects.count() == journal_before
+    draft.refresh_from_db()
+    assert draft.required_deposit_received_at is None
+    assert draft.status == "draft"
+
+
 def test_sensitive_user_can_create_confirm_and_authenticated_user_can_list_payment(
     sensitive_client,
     authenticated_client,

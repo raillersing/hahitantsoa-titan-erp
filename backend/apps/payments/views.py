@@ -38,7 +38,7 @@ from .services import (
     active_payments,
     cancel_payment,
     commit_reconciliation_import,
-    confirm_payment,
+    confirm_manually_recorded_payment,
     confirm_refund_payment,
     create_payment,
     create_refund_payment,
@@ -260,7 +260,7 @@ class PaymentConfirmAPIView(APIView):
             raise Http404("Payment not found.")
 
         try:
-            result = confirm_payment(
+            result = confirm_manually_recorded_payment(
                 payment=payment,
                 actor=request.user,
                 **serializer.validated_data,
