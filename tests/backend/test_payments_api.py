@@ -393,6 +393,88 @@ def test_required_deposit_marker_rechecks_contract_without_reversing_payment(
     assert FinancialJournalEntry.objects.count() == journal_before
 
 
+@pytest.mark.parametrize("dated_signed_dossier", ["titan", "hahitantsoa"], indirect=True)
+def test_reconciliation_preserves_confirmed_funds_after_contract_expiration(
+    sensitive_client, sensitive_user, dated_signed_dossier
+) -> None:
+    from apps.finance.models import FinanceAccount, FinanceAccountKind
+    from apps.payments.services import commit_reconciliation_import, stage_reconciliation_csv
+
+    draft, draft_field, contract = dated_signed_dossier
+    contract.valid_until = timezone.now() + timedelta(days=1)
+    contract.save(update_fields=["valid_until"])
+    created = sensitive_client.post(
+        PAYMENT_LIST_URL,
+        data={
+            draft_field: str(draft.id),
+            "payment_kind": "deposit",
+            "payment_method": "mobile_money",
+            "payment_status": "pending",
+            "amount": "125000.00",
+            "external_reference": "DEC009-SETTLED",
+        },
+        content_type="application/json",
+    )
+    assert created.status_code == 201
+    payment = Payment.objects.get(pk=created.json()["id"])
+    confirmed = sensitive_client.post(
+        f"{PAYMENT_LIST_URL}{payment.id}/confirm/",
+        data={},
+        content_type="application/json",
+    )
+    assert confirmed.status_code == 200
+    payment.refresh_from_db()
+    receipt_id = payment.receipt_document_id
+    assert receipt_id is not None
+    paid_at = payment.paid_at
+    draft.refresh_from_db()
+    marker_before = draft.required_deposit_received_at
+    status_before = draft.status
+
+    contract.valid_until = timezone.now() - timedelta(days=1)
+    contract.save(update_fields=["valid_until"])
+    account = FinanceAccount.objects.create(
+        business_scope="titan" if draft_field == "reservation_draft" else "hahitantsoa",
+        code="DEC009-RECON",
+        label="Synthetic mobile money reconciliation",
+        kind=FinanceAccountKind.MOBILE_MONEY,
+        created_by=sensitive_user,
+        updated_by=sensitive_user,
+    )
+    statement = stage_reconciliation_csv(
+        account=account,
+        actor=sensitive_user,
+        csv_content=(
+            "transaction_date,amount,reference,description\n"
+            f"{timezone.localdate().isoformat()},125000.00,DEC009-SETTLED,Confirmed deposit\n"
+        ),
+    )
+    line = statement.lines.get()
+    allocations = [{"line_id": line.id, "payment_id": payment.id, "amount": "125000.00"}]
+    journal_before = FinancialJournalEntry.objects.count()
+    documents_before = DocumentInstance.objects.count()
+    for _ in range(2):
+        result = commit_reconciliation_import(
+            reconciliation_import=statement,
+            actor=sensitive_user,
+            idempotency_key="dec009-expired-reconciliation",
+            allocations=allocations,
+        )
+        assert result.status == "committed"
+
+    payment.refresh_from_db()
+    draft.refresh_from_db()
+    line.refresh_from_db()
+    assert payment.payment_status == PaymentStatus.RECONCILED
+    assert payment.receipt_document_id == receipt_id
+    assert payment.paid_at == paid_at
+    assert line.allocations.count() == 1
+    assert draft.required_deposit_received_at == marker_before
+    assert draft.status == status_before
+    assert DocumentInstance.objects.count() == documents_before
+    assert FinancialJournalEntry.objects.count() == journal_before
+
+
 def test_sensitive_user_can_create_confirm_and_authenticated_user_can_list_payment(
     sensitive_client,
     authenticated_client,

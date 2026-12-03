@@ -1317,6 +1317,14 @@ def process_gateway_callback(
             code="gateway_callback_amount_mismatch",
         )
 
+    # Sandbox initiation only creates balance payments. A callback must not
+    # settle a reservation deposit or any other unsupported payment kind.
+    if payment.payment_kind != PaymentKind.BALANCE:
+        raise PaymentGatewayError(
+            "Sandbox gateway callbacks only support balance payments.",
+            code="gateway_callback_kind_mismatch",
+        )
+
     if callback_result.status == payment.payment_status:
         return GatewayCallbackResult(payment=payment, callback_result=callback_result)
     if payment.payment_status != PaymentStatus.PENDING:
