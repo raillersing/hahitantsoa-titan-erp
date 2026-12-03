@@ -18,6 +18,10 @@ Every executable workflow starts from:
 - `docs/ai-agents/tooling/graphify.md` (Graphify knowledge graph pilot)
 - `docs/ai-agents/tooling/ponytail.md` (ERP Ponytail anti-overengineering ladder)
 
+## TitanSign — signature électronique et biométrique
+
+Pour le chantier approuvé TitanSign Native + Connect, lire le [point d'entrée TitanSign](../audits/titansign/README.md), puis le backlog et le suivi liés. La file d'orchestration officielle reste l'autorité d'allocation ; ce sous-chantier ne remplace ni le Lot 8 matériel ni les gates existants. Le démarrage recommandé est TS-000 (audit dynamique) puis TS-001 (ADR), sous les profils, scopes et règles de fusion habituels.
+
 ## Task Routing
 
 ### Backend work
