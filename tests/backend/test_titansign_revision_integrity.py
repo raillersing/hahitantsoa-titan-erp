@@ -60,9 +60,8 @@ def test_text_stream_is_rejected():
 def test_malformed_expected_fingerprint_is_rejected(changes):
     expected = fingerprint_artifact(BytesIO(PAYLOAD), max_bytes=1024)
     with pytest.raises(RevisionIntegrityError, match="Invalid expected fingerprint"):
-        verify_artifact(
-            BytesIO(PAYLOAD), expected=replace(expected, **changes), max_bytes=1024
-        )
+        invalid = replace(expected, **changes)
+        verify_artifact(BytesIO(PAYLOAD), expected=invalid, max_bytes=1024)
 
 
 def test_large_artifact_is_read_in_bounded_chunks():
