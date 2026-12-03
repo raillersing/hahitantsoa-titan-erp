@@ -37,7 +37,6 @@ import {
   updateCustomer,
   convertProspectToClient,
   uploadAttachment,
-  recordConfirmedDeposit,
   getPayments,
   getHahitantsoaEventDraftPayments,
   previewNextPublicReference,
@@ -878,7 +877,7 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
   
   const [proformaValidity, setProformaValidity] = useState<number>(15);
   const [proformaGenerated, setProformaGenerated] = useState(false);
-  const [paymentDone, setPaymentDone] = useState(false);
+  const [, setPaymentDone] = useState(false);
   const [recordedPayments, setRecordedPayments] = useState<RecordedPayment[]>([]);
   const [contractPreviewTab, setContractPreviewTab] = useState<"contract" | "discharge">("contract");
   const depositRecordingKeyRef = useRef<string | null>(null);
@@ -1442,7 +1441,6 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
       setPaymentAttachments((data.paymentAttachments || []).map(restorePage));
       setRecordedPayments(restoredPayments); setPaymentDone(depositCovered);
       if (depositCovered) setPayment(current => ({ ...current, amount: "" }));
-      if (resumedStep === 9 && !depositCovered) setStep(8);
       depositRecordingKeyRef.current = data.depositRecordingKey || null;
       customerCreationKeyRef.current = typeof data.customerCreationKey === "string" ? data.customerCreationKey : null;
       setDiscountValue(data.discountValue || 0); setDiscountIsPercentage(data.discountIsPercentage ?? true); setDiscountReason(data.discountReason || "");
@@ -1775,7 +1773,7 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
     if (idx === 5) return domain === "hahitantsoa" ? "Services" : "Livraison";
     if (idx === 6) return "Résumé";
     if (idx === 7) return isProspectProforma ? "Proforma" : "Devis";
-    if (idx === 8) return "Paiement";
+    if (idx === 8) return "Conditions financières";
     if (idx === 9) return "Contrat";
     return "";
   };
@@ -4614,7 +4612,7 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
                   }
                 }}
               >
-                <span>Passer au paiement</span>
+                <span>Consulter les conditions financières</span>
                 <i className="fa-solid fa-arrow-right text-[10px]"></i>
               </button>
 
@@ -4722,8 +4720,8 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
 
     return (
       <div className="bg-white rounded-2xl border border-slate-100 p-6 shadow-sm animate-fade-in">
-        <h3 className="text-lg font-bold text-slate-800 mb-4">Acompte / Paiement</h3>
-        <p className="text-sm text-slate-500 mb-6">Selon les règles A/B, un paiement d'acompte est souvent requis pour valider formellement la réservation en contrat.</p>
+        <h3 className="text-lg font-bold text-slate-800 mb-4">Conditions financières</h3>
+        <p className="text-sm text-slate-500 mb-6">Préparez les conditions financières sans encaisser de paiement. Après génération et signature du contrat officiel valide, enregistrez le versement réel depuis le dossier.</p>
         
         <div className="bg-orange-50 p-4 rounded-xl border border-orange-200 mb-6 flex justify-between items-center">
           <div>
@@ -4763,9 +4761,9 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
         {domain === "hahitantsoa" && (
           <div className="mb-6 rounded-xl border border-indigo-200 bg-indigo-50 p-4 text-sm text-indigo-900">
             <h4 className="font-bold">Modalités Hahitantsoa</h4>
-            <p className="mt-1">L’acompte est dû à la signature. Le solde peut être versé progressivement avant les échéances ci-dessous.</p>
+            <p className="mt-1">Le versement contractuel est dû après signature. Le solde peut être versé progressivement avant les échéances ci-dessous.</p>
             <div className="mt-4 grid gap-3 sm:grid-cols-3">
-              <div className="rounded-lg bg-white/70 p-3"><p className="text-xs font-semibold uppercase text-indigo-600">Acompte</p><p className="mt-1 font-bold">{hahitantsoaSchedule?.depositAmount.toLocaleString("fr-FR")} Ar</p><p className="text-xs text-indigo-700">À la réservation</p></div>
+              <div className="rounded-lg bg-white/70 p-3"><p className="text-xs font-semibold uppercase text-indigo-600">Versement contractuel</p><p className="mt-1 font-bold">{hahitantsoaSchedule?.depositAmount.toLocaleString("fr-FR")} Ar</p><p className="text-xs text-indigo-700">À la réservation</p></div>
               <div className="rounded-lg bg-white/70 p-3"><p className="text-xs font-semibold uppercase text-indigo-600">1ère tranche</p><p className="mt-1 font-bold">{hahitantsoaSchedule?.firstInstallment.toLocaleString("fr-FR")} Ar</p><p className="text-xs text-indigo-700">Au plus tard le {formatDateFr(hahitantsoaSchedule?.firstDue)}</p></div>
               <div className="rounded-lg bg-white/70 p-3"><p className="text-xs font-semibold uppercase text-indigo-600">2ème tranche</p><p className="mt-1 font-bold">{hahitantsoaSchedule?.secondInstallment.toLocaleString("fr-FR")} Ar</p><p className="text-xs text-indigo-700">Au plus tard le {formatDateFr(hahitantsoaSchedule?.secondDue)}</p></div>
             </div>
@@ -4775,7 +4773,7 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
         <div className="bg-slate-50 p-6 rounded-xl border border-slate-200 mb-6">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
             <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">Mode de paiement</label>
+              <label className="block text-sm font-medium text-slate-700 mb-1">Mode de paiement envisagé</label>
               <select 
                 className="w-full border border-slate-300 rounded-lg p-2.5 text-sm"
                 value={payment.method}
@@ -4791,7 +4789,7 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
             <div>
               {domain === 'hahitantsoa' ? (
                 <>
-                  <label className="block text-sm font-medium text-slate-700 mb-1">Acompte contractuel</label>
+                  <label className="block text-sm font-medium text-slate-700 mb-1">Versement contractuel</label>
                   <div className="rounded-lg border border-indigo-200 bg-indigo-50 p-2.5 text-sm font-bold text-indigo-800">
                     {hahitantsoaDeposit.toLocaleString('fr-FR')} Ar — payable à la réservation
                   </div>
@@ -4808,7 +4806,7 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
-              <label htmlFor="reservation-payment-amount" className="block text-sm font-medium text-slate-700 mb-1">Montant de ce paiement (Ar)</label>
+              <label htmlFor="reservation-payment-amount" className="block text-sm font-medium text-slate-700 mb-1">Montant envisagé (Ar)</label>
               <input 
                 id="reservation-payment-amount"
                 type="number" 
@@ -4824,22 +4822,22 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
               />
               <p className="mt-1 text-xs text-slate-500">
                 {remainingRequiredPayment > 0
-                  ? `Versement minimum de ${remainingRequiredPayment.toLocaleString('fr-FR')} Ar requis pour confirmer le contrat (maximum : ${totalRemainingBalance.toLocaleString('fr-FR')} Ar).`
+                  ? `Versement minimum de ${remainingRequiredPayment.toLocaleString('fr-FR')} Ar requis après signature (maximum : ${totalRemainingBalance.toLocaleString('fr-FR')} Ar).`
                   : `Le client peut verser jusqu’au solde total restant de ${totalRemainingBalance.toLocaleString('fr-FR')} Ar.`}
               </p>
             </div>
             <div>
               <div className="space-y-2">
                 <div>
-                  <span className="block text-xs font-semibold text-slate-500 uppercase">Reste pour l’acompte requis</span>
+                  <span className="block text-xs font-semibold text-slate-500 uppercase">Reste pour le versement requis (simulation)</span>
                   <div className="w-full bg-slate-100 border border-slate-300 rounded-lg p-2 text-sm font-bold text-slate-700">
                     {remainingRequiredPayment === 0
-                      ? "0 Ar (Acompte requis atteint ✓)"
+                      ? "0 Ar (Versement requis atteint ✓)"
                       : `${Math.max(0, remainingRequiredPayment - currentPaymentAmount).toLocaleString('fr-FR')} Ar`}
                   </div>
                 </div>
                 <div>
-                  <span className="block text-xs font-semibold text-slate-500 uppercase">Solde total restant après versement</span>
+                  <span className="block text-xs font-semibold text-slate-500 uppercase">Solde simulé après versement</span>
                   <div className="w-full bg-slate-100 border border-slate-300 rounded-lg p-2 text-sm font-bold text-slate-700">
                     {Math.max(0, totalRemainingBalance - currentPaymentAmount).toLocaleString('fr-FR')} Ar
                   </div>
@@ -4870,13 +4868,13 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
             </ul>
           )}
           {remainingRequiredPayment === 0 && (
-            <p className="mt-3 text-sm font-semibold text-emerald-700">Le montant requis est atteint. Vous pouvez passer à l’aperçu du contrat.</p>
+            <p className="mt-3 text-sm font-semibold text-emerald-700">Le montant requis est déjà atteint d’après les paiements enregistrés. Vérifiez le contrat avant toute nouvelle opération.</p>
           )}
         </div>
 
         <div className="mt-6 pt-6 border-t border-slate-100">
           <h4 className="text-md font-bold text-slate-800 mb-1">Pièces jointes paiement</h4>
-          <p className="text-xs text-slate-500 mb-4">Preuves de paiement, captures, reçus.</p>
+          <p className="text-xs text-slate-500 mb-4">Justificatifs existants uniquement. Cet écran ne crée aucun paiement ni reçu ; tout nouveau versement est enregistré après signature dans le dossier.</p>
           <div className="flex flex-wrap items-center gap-3 mb-4">
              <label className="text-xs font-semibold text-slate-600">Intitulé<input id="paymentAttachmentLabel" className="mt-1 block rounded-lg border border-slate-300 p-2 text-sm" placeholder="Ex. reçu d'acompte" /></label>
              <select id="paymentCat" className="border border-slate-300 rounded-lg p-2 text-sm bg-white min-w-[200px]">
@@ -4925,11 +4923,7 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
           <button className="px-4 py-2 text-slate-500 hover:text-slate-700 font-medium text-sm" onClick={goBack}>Retour au proforma</button>
           <button
             className="px-4 py-2 bg-green-600 text-white rounded-lg font-medium text-sm disabled:opacity-50 shadow-md hover:bg-green-700"
-            disabled={
-              submitting ||
-              (remainingRequiredPayment > 0 && currentPaymentAmount < remainingRequiredPayment) ||
-              currentPaymentAmount > totalRemainingBalance
-            }
+            disabled={submitting || serverDraftSaving}
             onClick={async () => {
               try {
                 setSubmitting(true);
@@ -4941,79 +4935,15 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
                     c.id === selectedClientId ? { ...c, lifecycle_status: "client" } : c
                   ));
                 }
-                const emitted = prospectProformaEmission?.draftId
-                  ? prospectProformaEmission
-                  : await issueProspectProforma();
-                if (!emitted.draftId) throw new Error("Le brouillon de réservation est introuvable.");
-                const persistedTotalAmount = totalAmount;
-                const persistedTotalRemaining = Math.max(
-                  0,
-                  persistedTotalAmount - recordedPaymentAmount,
-                );
-                const persistedRequiredPayment = domain === "titan"
-                  ? emitted.requiredDepositAmount ?? requiredPaymentAmount
-                  : requiredPaymentAmount;
-                const persistedRemainingRequiredDeposit = Math.max(
-                  0,
-                  persistedRequiredPayment - recordedPaymentAmount,
-                );
-
-                if (currentPaymentAmount > 0) {
-                  const method = payment.method === "Espèces"
-                    ? "cash"
-                    : payment.method === "Chèque"
-                      ? "cheque"
-                      : payment.method === "Mobile Money"
-                        ? "mobile_money"
-                        : payment.method === "Virement"
-                          ? "bank_transfer"
-                          : "other";
-                  if (!Number.isFinite(currentPaymentAmount) || currentPaymentAmount <= 0) {
-                    throw new Error("Saisissez un montant de paiement supérieur à zéro.");
-                  }
-                  if (persistedRemainingRequiredDeposit > 0 && currentPaymentAmount < persistedRemainingRequiredDeposit) {
-                    throw new Error(`Le paiement doit couvrir au moins l’acompte requis de ${persistedRemainingRequiredDeposit.toLocaleString('fr-FR')} Ar.`);
-                  }
-                  if (currentPaymentAmount > persistedTotalRemaining) {
-                    throw new Error(`Le paiement ne peut pas dépasser le solde restant dû de ${persistedTotalRemaining.toLocaleString('fr-FR')} Ar.`);
-                  }
-                  const idempotencyKey = depositRecordingKeyRef.current ?? crypto.randomUUID();
-                  depositRecordingKeyRef.current = idempotencyKey;
-                  saveDraft();
-                  await persistRecovery();
-                  const result = await recordConfirmedDeposit({
-                    ...(domain === "hahitantsoa"
-                      ? { hahitantsoa_event_draft: emitted.draftId }
-                      : { reservation_draft: emitted.draftId }),
-                    payment_method: method,
-                    amount: currentPaymentAmount.toFixed(2),
-                    notes: "Paiement confirmé depuis l’assistant de réservation.",
-                    idempotency_key: idempotencyKey,
-                  });
-                  const nextRecordedPayments = [...recordedPayments.filter(row => row.id !== result.payment.id), {
-                    id: result.payment.id,
-                    amount: currentPaymentAmount,
-                    method: payment.method,
-                    receiptDocumentId: result.payment.receipt_document?.id,
-                  }];
-                  snapshotRef.current = { ...snapshotRef.current, recordedPayments: nextRecordedPayments };
-                  setRecordedPayments(nextRecordedPayments);
-                  setPayment(current => ({ ...current, amount: "" }));
-                  depositRecordingKeyRef.current = null;
-                  showToastMsg(result.replayed ? "Le versement déjà enregistré a été repris sans doublon." : "Versement enregistré et confirmé avec succès.", 'success');
-                } else if (persistedRemainingRequiredDeposit > 0) {
-                  throw new Error(`Saisissez un versement d’au moins ${persistedRemainingRequiredDeposit.toLocaleString('fr-FR')} Ar pour couvrir l’acompte requis.`);
-                }
-                setPaymentDone(true);
-                goNext();
+                await goNext();
               } catch (err: any) {
-                setSubmitError(err?.message || "Erreur lors de l'enregistrement du paiement.");
+                setSubmitError(err?.message || "Erreur lors de la préparation du contrat.");
               } finally {
                 setSubmitting(false);
               }
             }}
           >
-            {remainingRequiredPayment === 0 && currentPaymentAmount === 0 ? "Passer à l’aperçu du contrat" : "Enregistrer le versement & continuer"}
+            Passer à l’aperçu du contrat
           </button>
         </div>
       </div>
@@ -5070,7 +5000,7 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
             <span className="text-lg font-bold text-slate-900">{(totalAmount || 0).toLocaleString('fr-FR')} Ar</span>
           </div>
           <div className="bg-emerald-50/60 border border-emerald-200/80 rounded-2xl p-4">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-700 block mb-1">Acompte enregistré</span>
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-700 block mb-1">{domain === "hahitantsoa" ? "Versement enregistré" : "Acompte enregistré"}</span>
             <div className="flex items-center gap-1.5">
               <span className="text-lg font-bold text-emerald-800">{paidAmount.toLocaleString('fr-FR')} Ar</span>
               {paidAmount >= (domain === "hahitantsoa" ? hahitantsoaDepositAmount : (totalAmount * TITAN_DEFAULT_ADVANCE_RATE)) && (
@@ -5174,9 +5104,9 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
               </h4>
               <p className="text-xs text-slate-600 leading-relaxed">
                 En validant ci-dessous, le système attribue la référence définitive <strong className="font-mono">{projectedContractRef}</strong>,
-                génère les documents contractuels PDF scellés
+                génère les documents contractuels PDF officiels
                 {domain === "hahitantsoa" ? " (Contrat de location & Décharge de responsabilité civile)" : " (Contrat de location matériel)"},
-                enregistre le versement de <strong>{paidAmount.toLocaleString('fr-FR')} Ar</strong> et ouvre la fiche de réservation pour signature contradictoire et confirmation finale.
+                puis ouvre la fiche de réservation pour signature. Le versement réel ne peut être enregistré qu’après signature du contrat valide, avant la confirmation finale.
               </p>
             </div>
           </div>
@@ -5197,7 +5127,7 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
             disabled={submitting}
           >
             <i className="fa-solid fa-arrow-left text-xs"></i>
-            <span>Retour au paiement</span>
+            <span>Retour aux conditions financières</span>
           </button>
           <button 
             type="button"
@@ -5217,8 +5147,8 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
                     : { reservationDraftId: generated.draftId }),
                 });
                 const msg = domain === "hahitantsoa"
-                  ? "Contrat Hahitantsoa préparé avec succès. Signature et confirmation restent à effectuer."
-                  : "Contrat Titan préparé avec succès. Signature et confirmation restent à effectuer.";
+                  ? "Contrat Hahitantsoa préparé avec succès. Signature, versement et confirmation restent à effectuer."
+                  : "Contrat Titan préparé avec succès. Signature, versement et confirmation restent à effectuer.";
                 showToastMsg(msg, 'success');
                 await persistRecovery({ status: "completed" });
                 clearDraft(false);

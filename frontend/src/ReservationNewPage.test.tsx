@@ -396,12 +396,12 @@ describe('ReservationNewPage', () => {
     localStorage.setItem('prototypeReservationDraft:operator', JSON.stringify({ step, maxReachedStep: step, path: 'client_first', domain: 'titan', clientMode: 'existing', selectedClientId: 'CUST-001', selectedMaterials: [{ id: 'ITEM-1', name: 'Chaise', price: 1000, quantity: 1 }], payment: { method: 'Espèces', amount: '100', percent: '10' }, prospectProformaEmission: { domain: 'titan', draftId: 'EXISTING', documentId: 'EXISTING-PROFORMA', htmlGenerated: true, documentPdfGenerated: true, requiredDepositAmount: 100 } }));
     render(<ReservationNewPage currentUserId="operator" onNavigate={mockNavigate} />);
     fireEvent.click(await screen.findByRole('button', { name: /Reprendre le secours local de cet appareil/i }));
-    await screen.findByRole('heading', { name: step === 7 ? 'Aperçu Proforma' : 'Acompte / Paiement' });
+    await screen.findByRole('heading', { name: step === 7 ? 'Aperçu Proforma' : 'Conditions financières' });
     vi.mocked(updateWizardSession).mockRejectedValueOnce(new ApiError('Conflit serveur', 409));
     fireEvent.click(screen.getByRole('button', { name: 'Réessayer la sauvegarde serveur' }));
     await screen.findByText(/^Conflit : une autre version est enregistrée/);
     const privateWrites = vi.mocked(updateWizardSession).mock.calls.length;
-    fireEvent.click(screen.getByRole('button', { name: step === 7 ? 'Émettre le proforma' : 'Enregistrer le versement & continuer' }));
+    fireEvent.click(screen.getByRole('button', { name: step === 7 ? 'Émettre le proforma' : 'Passer à l’aperçu du contrat' }));
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('autre version'));
     expect(updateWizardSession).toHaveBeenCalledTimes(privateWrites);
     expect(updateReservationDraft).not.toHaveBeenCalled();
@@ -550,15 +550,15 @@ describe('ReservationNewPage', () => {
   });
 
 
-  it('rechecks server payments before resuming a contract preview and refuses an uncovered deposit', async () => {
+  it('rechecks server payments before resuming a contract preview without requiring a deposit before signature', async () => {
     vi.mocked(getReservationDraft).mockResolvedValue({ id: 'DRAFT-001', status: 'draft', required_deposit_amount: '100.00', contract_signed_at: null } as never);
     vi.mocked(getPayments).mockResolvedValue([{ id: 'PAY-1', payment_status: 'confirmed', amount: '20.00', payment_method: 'cash' }] as never);
     localStorage.setItem('prototypeReservationDraft', JSON.stringify({ path: 'domain_first', step: 9, maxReachedStep: 9, domain: 'titan', selectedClientId: 'CUST-001', clientMode: 'existing', recordedPayments: [{ id: 'FAKE-LOCAL', amount: 10000, method: 'Espèces' }], prospectProformaEmission: { domain: 'titan', draftId: 'DRAFT-001', requiredDepositAmount: 100 }, selectedMaterials: [{ id: 'MAT-01', name: 'Chaise', quantity: 1, price: 100 }], tDetails: { startDate: '2027-08-25', endDate: '2027-08-26' } }));
     render(<ReservationNewPage onNavigate={mockNavigate} />);
     fireEvent.click(await screen.findByRole('button', { name: /Reprendre le secours local de cet appareil/i }));
-    expect(await screen.findByRole('heading', { name: 'Acompte / Paiement' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Aperçu Contrat' })).toBeInTheDocument();
     expect(getPayments).toHaveBeenCalledWith('DRAFT-001');
-    expect(screen.queryByRole('heading', { name: 'Aperçu Contrat' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/10\s?000 Ar/)).not.toBeInTheDocument();
     expect(recordConfirmedDeposit).not.toHaveBeenCalled();
   });
 
@@ -750,11 +750,11 @@ describe('ReservationNewPage', () => {
     await waitFor(() => {
       expect(screen.getByText('Aperçu Proforma')).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByText('Passer au paiement'));
+    fireEvent.click(screen.getByText('Consulter les conditions financières'));
 
     // Payment step
     await waitFor(() => {
-      expect(screen.getByText('Acompte / Paiement')).toBeInTheDocument();
+      expect(screen.getByText('Conditions financières')).toBeInTheDocument();
     });
     expect(screen.getByText(/Acompte contractuel Titan/)).toBeInTheDocument();
     expect(screen.getByText(/25% du total/)).toBeInTheDocument();
@@ -1405,9 +1405,8 @@ describe('ReservationNewPage', () => {
     });
   });
 
-  it('21. permet un versement supérieur à l’acompte minimum requis jusqu’au solde total', async () => {
+  it('21. simule un versement supérieur au minimum sans créer de paiement avant signature', async () => {
     vi.mocked(recordConfirmedDeposit).mockClear();
-    vi.mocked(recordConfirmedDeposit).mockResolvedValue({ payment: { id: 'PAY-OVER', receipt_document: { id: 'RECEIPT-OFFICIAL' } }, replayed: false } as any);
 
     render(<ReservationNewPage onNavigate={mockNavigate} />);
 
@@ -1456,33 +1455,25 @@ describe('ReservationNewPage', () => {
     await waitFor(() => {
       expect(screen.getByText('Aperçu Proforma')).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByText('Passer au paiement'));
+    fireEvent.click(screen.getByText('Consulter les conditions financières'));
 
     // Payment step
     await waitFor(() => {
-      expect(screen.getByText('Acompte / Paiement')).toBeInTheDocument();
+      expect(screen.getByText('Conditions financières')).toBeInTheDocument();
     });
     expect(screen.getByText(/Acompte contractuel Titan/)).toBeInTheDocument();
-    const paymentInput = screen.getByLabelText(/Montant de ce paiement \(Ar\)/i) as HTMLInputElement;
+    const paymentInput = screen.getByLabelText(/Montant envisagé \(Ar\)/i) as HTMLInputElement;
 
     // Enter an amount higher than the minimum required deposit (e.g., 400 000)
     fireEvent.change(paymentInput, { target: { value: '400000' } });
 
-    const submitPaymentBtn = screen.getByRole('button', { name: /Enregistrer le versement & continuer/i });
+    const submitPaymentBtn = screen.getByRole('button', { name: /Passer à l’aperçu du contrat/i });
     expect(submitPaymentBtn).not.toBeDisabled();
     fireEvent.click(submitPaymentBtn);
 
-    await waitFor(() => {
-      expect(recordConfirmedDeposit).toHaveBeenCalledWith(
-        expect.objectContaining({
-          amount: '400000.00',
-        })
-      );
-    });
-    const receipt = await screen.findByTitle('Reçu officiel de paiement');
-    expect(receipt.closest('details')).toHaveAttribute('open');
-    expect(getDocumentArtifactHtml).toHaveBeenCalledWith('RECEIPT-OFFICIAL', expect.any(AbortSignal));
-    expect(recordConfirmedDeposit).toHaveBeenCalledTimes(1);
+    expect(await screen.findByRole('heading', { name: 'Aperçu Contrat' })).toBeInTheDocument();
+    expect(recordConfirmedDeposit).not.toHaveBeenCalled();
+    expect(screen.queryByTitle('Reçu officiel de paiement')).not.toBeInTheDocument();
   });
 
   it('22. étape Date & disponibilité Hahitantsoa affiche le récapitulatif des choix et ne propose plus d\'input de tarif de base', async () => {
@@ -1863,11 +1854,11 @@ describe('ReservationNewPage', () => {
     await waitFor(() => {
       expect(screen.getByText('Aperçu Proforma')).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByText('Passer au paiement'));
+    fireEvent.click(screen.getByText('Consulter les conditions financières'));
 
     // In Payment step:
     await waitFor(() => {
-      expect(screen.getByText('Acompte / Paiement')).toBeInTheDocument();
+      expect(screen.getByText('Conditions financières')).toBeInTheDocument();
     });
 
     // The heading "Caution obligatoire" must strictly display 500 000 Ar, NEVER 1 000 000 or 1 500 000 Ar!
@@ -1903,16 +1894,16 @@ describe('ReservationNewPage', () => {
     await waitFor(() => {
       expect(screen.getByText('Aperçu Proforma')).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByText('Passer au paiement'));
+    fireEvent.click(screen.getByText('Consulter les conditions financières'));
 
-    // Payment step: Record payment and proceed to contract preview
+    // Financial simulation: no payment is recorded before signature
     await waitFor(() => {
-      expect(screen.getByText('Acompte / Paiement')).toBeInTheDocument();
+      expect(screen.getByText('Conditions financières')).toBeInTheDocument();
     });
-    const paymentInput = screen.getByLabelText(/Montant de ce paiement \(Ar\)/i) as HTMLInputElement;
+    const paymentInput = screen.getByLabelText(/Montant envisagé \(Ar\)/i) as HTMLInputElement;
     fireEvent.change(paymentInput, { target: { value: '1000000' } });
 
-    const submitPaymentBtn = screen.getByRole('button', { name: /Enregistrer le versement & continuer/i });
+    const submitPaymentBtn = screen.getByRole('button', { name: /Passer à l’aperçu du contrat/i });
     fireEvent.click(submitPaymentBtn);
 
     // Step 9: Contract preview
@@ -1926,7 +1917,8 @@ describe('ReservationNewPage', () => {
 
     // Check financial executive summary cards
     expect(screen.getByText('Total TTC')).toBeInTheDocument();
-    expect(screen.getByText('Acompte enregistré')).toBeInTheDocument();
+    expect(screen.getByText('Versement enregistré')).toBeInTheDocument();
+    expect(recordConfirmedDeposit).not.toHaveBeenCalled();
     expect(screen.getByText('Solde restant')).toBeInTheDocument();
     expect(screen.getByText('Caution obligatoire')).toBeInTheDocument();
 

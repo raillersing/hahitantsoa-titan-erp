@@ -18,7 +18,7 @@ async function login(page: Page) {
   await expect(page.getByRole('heading', { name: 'Assistant de Création' })).toBeVisible();
 }
 
-test('Titan : l’assistant émet les documents, enregistre l’acompte et persiste le dossier', async ({ page }) => {
+test('Titan : l’assistant émet le contrat, signe avant le versement et persiste le dossier', async ({ page }) => {
   await login(page);
 
   await page.getByText('Commencer par le client', { exact: true }).click();
@@ -67,21 +67,19 @@ test('Titan : l’assistant émet les documents, enregistre l’acompte et persi
     && /\/api\/v1\/documents\/reservation-drafts\/[^/]+\/instances\/[^/]+\/generate-pdf\/$/.test(new URL(response.url()).pathname)
     && response.ok(),
   );
-  await page.getByRole('button', { name: 'Passer au paiement' }).click();
+  let prematurePayments = 0;
+  page.on('request', request => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/v1/payments/deposits/record/') {
+      prematurePayments += 1;
+    }
+  });
+  await page.getByRole('button', { name: 'Consulter les conditions financières' }).click();
   await proformaGenerated;
-  await expect(page.getByRole('heading', { name: 'Acompte / Paiement' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Conditions financières' })).toBeVisible();
 
-  const paymentAmount = page.locator('#reservation-payment-amount');
-  const requiredAmount = await paymentAmount.getAttribute('max');
-  expect(requiredAmount).toBeTruthy();
-  await paymentAmount.fill(requiredAmount!);
-  const depositRecorded = page.waitForResponse((response) =>
-    response.request().method() === 'POST'
-    && new URL(response.url()).pathname === '/api/v1/payments/deposits/record/'
-    && response.ok(),
-  );
-  await page.getByRole('button', { name: 'Enregistrer le versement & continuer' }).click();
-  await depositRecorded;
+  const fullAmount = await page.locator('#reservation-payment-amount').getAttribute('max');
+  expect(fullAmount).toBeTruthy();
+  await page.getByRole('button', { name: 'Passer à l’aperçu du contrat' }).click();
   await expect(page.getByRole('heading', { name: 'Aperçu Contrat' })).toBeVisible();
 
   const contractGenerated = page.waitForResponse((response) =>
@@ -106,14 +104,23 @@ test('Titan : l’assistant émet les documents, enregistre l’acompte et persi
   );
   await markContractSigned.click();
   await contractSigned;
-  const confirmation = page.waitForResponse((response) =>
+  expect(prematurePayments).toBe(0);
+  const depositInput = page.getByLabel("Montant de l'acompte", { exact: true });
+  await expect(depositInput).toBeVisible();
+  await depositInput.fill(fullAmount!);
+  const depositRecorded = page.waitForResponse(response =>
     response.request().method() === 'POST'
-    && /\/api\/v1\/reservations\/drafts\/[^/]+\/confirm\/$/.test(new URL(response.url()).pathname)
+    && new URL(response.url()).pathname === '/api/v1/payments/deposits/record/'
     && response.ok(),
   );
-  const confirmButton = page.getByRole('button', { name: 'Confirmer la réservation' }).first();
-  await confirmButton.click();
-  await confirmation;
+  await page.getByRole('button', { name: "Enregistrer et confirmer l'acompte", exact: true }).click();
+  await depositRecorded;
+  // The backend may auto-confirm when the required payment and availability checks succeed.
+  await expect.poll(async () => {
+    const response = await page.request.get(`/api/v1/reservations/drafts/${persistedDraft.id}/`);
+    expect(response.ok()).toBe(true);
+    return (await response.json()).status;
+  }).toBe('confirmed');
   await expect(page.getByText('Confirmée', { exact: true }).first()).toBeVisible();
   await page.reload();
   await expect(page.getByText('Confirmée', { exact: true }).first()).toBeVisible();
