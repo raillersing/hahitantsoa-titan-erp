@@ -133,27 +133,48 @@ def test_sensitive_user_can_record_and_replay_titan_deposit_atomically(
     assert Payment.objects.filter(reservation_draft=draft, payment_kind="deposit").count() == 1
 
 
-def test_deposit_recording_rejects_unsigned_contract(sensitive_client) -> None:
-    customer = Customer.objects.create(display_name="Unsigned draft customer")
-    start_at = timezone.now().replace(microsecond=0)
-    draft = ReservationDraft.objects.create(
-        customer=customer,
-        start_at=start_at,
-        end_at=start_at + timedelta(hours=4),
-    )
+@pytest.mark.parametrize("domain", ["titan", "hahitantsoa"])
+@pytest.mark.parametrize("endpoint", [PAYMENT_DEPOSIT_RECORD_URL, PAYMENT_LIST_URL])
+def test_deposit_recording_rejects_unsigned_contract(
+    sensitive_client, sensitive_user, domain, endpoint
+) -> None:
+    if domain == "titan":
+        customer = Customer.objects.create(display_name="Unsigned draft customer")
+        start_at = timezone.now().replace(microsecond=0)
+        draft = ReservationDraft.objects.create(
+            customer=customer,
+            start_at=start_at,
+            end_at=start_at + timedelta(hours=4),
+        )
+        draft_field = "reservation_draft"
+    else:
+        draft = _hahitantsoa_event_draft(user=sensitive_user, contract_signed=False)
+        draft_field = "hahitantsoa_event_draft"
+
     payload = {
-        "reservation_draft": str(draft.id),
+        draft_field: str(draft.id),
         "payment_method": "cash",
         "amount": "125000.00",
-        "idempotency_key": "deposit-api-titan-unsigned-001",
     }
+    if endpoint == PAYMENT_DEPOSIT_RECORD_URL:
+        payload["idempotency_key"] = f"unsigned-{domain}-001"
+    else:
+        payload["payment_kind"] = "deposit"
+        payload["payment_status"] = "pending"
+
     response = sensitive_client.post(
-        PAYMENT_DEPOSIT_RECORD_URL,
+        endpoint,
         data=payload,
         content_type="application/json",
     )
+
     assert response.status_code == 400
     assert response.json()["code"] == "contract_signature_required_before_payment"
+    assert not Payment.objects.filter(**{draft_field: draft}).exists()
+    draft.refresh_from_db()
+    assert draft.contract_signed_at is None
+    assert draft.required_deposit_received_at is None
+    assert draft.status == "draft"
 
 
 def test_sensitive_user_can_create_confirm_and_authenticated_user_can_list_payment(
