@@ -1,8 +1,8 @@
 # 05 — Suivi opérationnel TitanSign
 
-Dernière mise à jour : 2026-12-03. Baseline main 9be21d0e4992e15a6f06b9aed6deda47eb418cca (#961 fusionnée). [CI PR #961](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/47178116831) success, 2546 tests backend ; [CI main exacte](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/47182339479) à confirmer. Aucun lot TitanSign runtime terminé.
+Dernière mise à jour : 2026-12-03. Baseline main 9be21d0e4992e15a6f06b9aed6deda47eb418cca (#961 fusionnée). [CI PR #961](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/47178116831) success, 2546 tests backend ; [CI main exacte](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/47182339479) success. Aucun lot TitanSign runtime terminé.
 
-**Prochaine action : clôture G0 (TS-000/001)** — recette navigateur exacte #956, revue des ADR et contrôle des preuves. TS-004B : [PR brouillon #962](https://github.com/raillersing/hahitantsoa-titan-erp/pull/962), contrat de décision pure du contexte tenant, sans intégration/migration ; ne pas fusionner avant G0 et revue ownership. TS-002/003 continuent indépendamment. La queue officielle conserve l'allocation des travaux, notamment le Lot 8 matériel. Ne pas activer de fonctionnalité sensible.
+**Prochaine action : clôture G0 (TS-000/001)** — recette navigateur exacte #956, revue des ADR et contrôle des preuves. TS-004B : [PR brouillon #962](https://github.com/raillersing/hahitantsoa-titan-erp/pull/962), contrat de décision pure du contexte tenant (résolution automatique de l'unique appartenance active, proposition V1), sans intégration/migration ; ne pas fusionner avant G0 et revue ownership. TS-002/003 continuent indépendamment. La queue officielle conserve l'allocation des travaux, notamment le Lot 8 matériel. Ne pas activer de fonctionnalité sensible.
 
 États : TODO, IN_PROGRESS, BLOCKED, REVIEW, MERGED_PENDING_MAIN_CI, DONE. DONE exige PR fusionnée, CI main exacte verte et preuves/cleanup selon gouvernance. Une validation externe peut rester BLOCKED alors que les tâches indépendantes avancent.
 
@@ -63,7 +63,9 @@ G0–G7 : NON VALIDÉS ; preuves partielles de baseline backend/PDF disponibles,
 
 | 2026-12-03 | #950 et #951 fusionnées, inventaire PostgreSQL 89 modèles et 90 tables, 9 tests logistiques collectés ; classification TS-004A proposée | c791b069348adb852257a6d055152cfaaf0a4fee ; CI 47082394458 success ; journal #946 | G0 et revue ownership restent ouverts |
 
-| 2026-12-03 | #953/#955/#958/#959/#960/#961 fusionnées ; protections contractuelles et rapprochement | [CI #961](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/47178116831) : 655+656+609+626=2546 PASS ; main 9be21d0e4992e15a6f06b9aed6deda47eb418cca, CI 47182339479 à confirmer | #957 rouverte : renouvellement, anciens contrats, révision exacte ; #956 recette navigateur exacte restante |
+| 2026-12-03 | #953/#955/#958/#959/#960/#961 fusionnées ; protections contractuelles et rapprochement | [CI #961](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/47178116831) : 655+656+609+626=2546 PASS ; main 9be21d0e4992e15a6f06b9aed6deda47eb418cca, CI 47182339479 success | #957 rouverte : renouvellement, anciens contrats, révision exacte ; #956 recette navigateur exacte restante |
 | 2026-12-03 | Préparation code TS-004B sur branche brouillon #962 | 83b01dde65ce540e9df6b95b3aee0684e5f566e7 ; 10 scénarios unitaires écrits, résultats non présumés | G0/ownership/ADR à valider ; aucun branchement, aucune migration |
+
+| 2026-12-03 | Responsable confirme Ergon = unique entreprise actuelle ; Titan et Hahitantsoa = activités ; #962 adapté à la résolution sans sélecteur | 95c6931373977d65ed60a9a5180a4a61b15e3d23 ; 14 scénarios écrits ; CI exacte à confirmer | [Politique V1 proposée](09_TS004_TENANT_MODEL_INVENTORY.md), aucune migration ni attribution automatique, G0 et revues ouverts |
 
 Ajouter une ligne après chaque lot/PR. Mettre les preuves à jour au SHA réellement fusionné. Ne jamais cocher un gate sans rapport et approbation. Si un lot est bloqué, indiquer propriétaire de la décision, raison et prochain lot indépendant.
