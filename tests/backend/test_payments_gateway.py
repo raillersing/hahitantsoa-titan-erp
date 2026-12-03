@@ -564,6 +564,35 @@ class TestGatewayPaymentCallbackAPI:
 
     @pytest.mark.django_db
     @override_settings(DEBUG=True)
+    @pytest.mark.parametrize("payment_kind", ["deposit", "date_reservation"])
+    def test_callback_rejects_unsupported_reservation_payment_kind(
+        self, sensitive_client, payment_kind
+    ) -> None:
+        payment = create_gateway_payment(reference="UNSUPPORTED-KIND")
+        payment.payment_kind = payment_kind
+        payment.save(update_fields=["payment_kind"])
+        documents_before = DocumentInstance.objects.count()
+
+        response = sensitive_client.post(
+            "/api/v1/payments/gateway/callback/",
+            {
+                "transaction_reference": payment.external_reference,
+                "status": "confirmed",
+                "amount": "500.00",
+            },
+            content_type="application/json",
+        )
+
+        assert response.status_code == 409
+        assert response.json()["code"] == "gateway_callback_kind_mismatch"
+        payment.refresh_from_db()
+        assert payment.payment_status == PaymentStatus.PENDING
+        assert payment.receipt_document_id is None
+        assert payment.paid_at is None
+        assert DocumentInstance.objects.count() == documents_before
+
+    @pytest.mark.django_db
+    @override_settings(DEBUG=True)
     def test_callback_returns_stable_conflict_and_not_found_statuses(
         self, sensitive_client
     ) -> None:
