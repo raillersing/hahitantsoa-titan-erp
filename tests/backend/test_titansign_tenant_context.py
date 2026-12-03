@@ -24,12 +24,13 @@ def membership():
     )
 
 
-def test_matching_active_membership_yields_immutable_context(membership):
+@pytest.mark.parametrize("requested_tenant", [None, TENANT_A])
+def test_single_membership_yields_immutable_context(membership, requested_tenant):
     context = resolve_tenant_context(
         authenticated_user_id=1,
         user_active=True,
-        requested_tenant_id=TENANT_A,
-        membership=membership,
+        requested_tenant_id=requested_tenant,
+        memberships=(membership,),
     )
 
     assert context == TenantContext(tenant_id=TENANT_A, user_id=1)
@@ -40,14 +41,13 @@ def test_matching_active_membership_yields_immutable_context(membership):
 @pytest.mark.parametrize(
     "user_id,user_active,requested_tenant",
     [
-        (None, True, TENANT_A),
-        (1, False, TENANT_A),
-        (1, True, None),
-        (2, True, TENANT_A),
+        (None, True, None),
+        (1, False, None),
+        (2, True, None),
         (1, True, TENANT_B),
     ],
 )
-def test_missing_or_mismatched_identity_or_tenant_is_denied(
+def test_unauthenticated_inactive_or_mismatched_identity_is_denied(
     membership, user_id, user_active, requested_tenant
 ):
     with pytest.raises(TenantContextDenied, match="Tenant context unavailable"):
@@ -55,7 +55,7 @@ def test_missing_or_mismatched_identity_or_tenant_is_denied(
             authenticated_user_id=user_id,
             user_active=user_active,
             requested_tenant_id=requested_tenant,
-            membership=membership,
+            memberships=(membership,),
         )
 
 
@@ -68,8 +68,7 @@ def test_inactive_tenant_or_membership_is_denied(membership, changes):
         resolve_tenant_context(
             authenticated_user_id=1,
             user_active=True,
-            requested_tenant_id=TENANT_A,
-            membership=replace(membership, **changes),
+            memberships=(replace(membership, **changes),),
         )
 
 
@@ -78,24 +77,47 @@ def test_no_membership_never_defaults_to_a_tenant():
         resolve_tenant_context(
             authenticated_user_id=1,
             user_active=True,
-            requested_tenant_id=TENANT_A,
-            membership=None,
+            memberships=(),
         )
 
 
-def test_same_identity_can_resolve_two_distinct_memberships(membership):
-    first = resolve_tenant_context(
-        authenticated_user_id=1,
-        user_active=True,
-        requested_tenant_id=TENANT_A,
-        membership=membership,
-    )
-    second = resolve_tenant_context(
-        authenticated_user_id=1,
-        user_active=True,
-        requested_tenant_id=TENANT_B,
-        membership=replace(membership, tenant_id=TENANT_B),
-    )
+@pytest.mark.parametrize("second_tenant_active", [True, False])
+def test_multiple_active_memberships_are_denied_even_with_requested_id(
+    membership, second_tenant_active
+):
+    second = replace(membership, tenant_id=TENANT_B, tenant_active=second_tenant_active)
+    with pytest.raises(TenantContextDenied, match="Tenant context unavailable"):
+        resolve_tenant_context(
+            authenticated_user_id=1,
+            user_active=True,
+            requested_tenant_id=TENANT_A,
+            memberships=(membership, second),
+        )
 
-    assert first.user_id == second.user_id
-    assert first.tenant_id != second.tenant_id
+
+def test_duplicate_active_membership_is_denied(membership):
+    with pytest.raises(TenantContextDenied, match="Tenant context unavailable"):
+        resolve_tenant_context(
+            authenticated_user_id=1,
+            user_active=True,
+            memberships=(membership, membership),
+        )
+
+
+def test_inactive_historical_membership_does_not_prevent_resolution(membership):
+    historical = replace(membership, tenant_id=TENANT_B, membership_active=False)
+    assert resolve_tenant_context(
+        authenticated_user_id=1,
+        user_active=True,
+        memberships=(historical, membership),
+    ) == TenantContext(tenant_id=TENANT_A, user_id=1)
+
+
+def test_mixed_user_records_are_denied_even_if_other_record_is_inactive(membership):
+    foreign = replace(membership, user_id=2, membership_active=False)
+    with pytest.raises(TenantContextDenied, match="Tenant context unavailable"):
+        resolve_tenant_context(
+            authenticated_user_id=1,
+            user_active=True,
+            memberships=(membership, foreign),
+        )

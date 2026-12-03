@@ -1,10 +1,11 @@
-"""Provisional tenant-context decision contract (TS-004B).
+"""Provisional employee tenant-context decision contract (TS-004B).
 
-This module is not an authentication backend and is not connected to ERP routes.
-Only a future server-side selector may construct its inputs from authenticated
-identity and database records. Never construct them from client claims.
+Not an authentication backend or an ERP route. The future server-side selector
+must supply ALL current active membership records for the authenticated identity,
+including records whose tenant is suspended. Never use client claims as facts.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -31,25 +32,30 @@ def resolve_tenant_context(
     *,
     authenticated_user_id: int | None,
     user_active: bool,
-    requested_tenant_id: UUID | None,
-    membership: TenantMembershipFacts | None,
+    memberships: Sequence[TenantMembershipFacts],
+    requested_tenant_id: UUID | None = None,
 ) -> TenantContext:
-    """Return a context only for an active identity and matching active membership.
+    """Resolve a single active employee membership without a company picker.
 
-    No implicit default tenant, staff bypass, role grant or resource permission
-    is provided. The future ORM selector must re-read facts for every request;
-    the returned context is not a session token or proof of current membership.
+    The optional requested ID is only a consistency assertion, never authority.
+    Ambiguous active memberships fail closed under the proposed first-release
+    employee policy. Titan and Hahitantsoa are business scopes, not tenants.
+    No default tenant, staff bypass, role grant or resource access is inferred.
     """
-    if (
-        authenticated_user_id is None
-        or user_active is not True
-        or requested_tenant_id is None
-        or membership is None
-        or membership.user_id != authenticated_user_id
-        or membership.tenant_id != requested_tenant_id
-        or membership.tenant_active is not True
-        or membership.membership_active is not True
+    if authenticated_user_id is None or user_active is not True:
+        raise TenantContextDenied("Tenant context unavailable.")
+
+    if any(record.user_id != authenticated_user_id for record in memberships):
+        raise TenantContextDenied("Tenant context unavailable.")
+
+    active = [record for record in memberships if record.membership_active is True]
+    if len(active) != 1:
+        raise TenantContextDenied("Tenant context unavailable.")
+
+    membership = active[0]
+    if membership.tenant_active is not True or (
+        requested_tenant_id is not None and requested_tenant_id != membership.tenant_id
     ):
         raise TenantContextDenied("Tenant context unavailable.")
 
-    return TenantContext(tenant_id=requested_tenant_id, user_id=authenticated_user_id)
+    return TenantContext(tenant_id=membership.tenant_id, user_id=authenticated_user_id)
