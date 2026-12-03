@@ -3,6 +3,7 @@ from hashlib import sha256
 import pytest
 from django.core.files.base import ContentFile
 from django.core.files.storage import FileSystemStorage
+from django.test import Client
 from django.utils import timezone
 
 from apps.documents.models import DocumentInstance, DocumentInstanceStatus
@@ -26,7 +27,7 @@ def test_real_pdf_renderer_preserves_content_distinction():
     assert sha256(first_pdf).digest() != sha256(second_pdf).digest()
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 def test_real_pdf_storage_download_and_issuance_are_consistent(
     client, django_user_model, settings, tmp_path, monkeypatch
 ):
@@ -85,7 +86,6 @@ def test_real_pdf_storage_download_and_issuance_are_consistent(
     assert downloaded == original
     assert sha256(downloaded).hexdigest() == issued.pdf_content_checksum
 
-    client.logout()
-    response = client.get(f"/api/v1/documents/instances/{issued.id}/pdf/")
+    response = Client().get(f"/api/v1/documents/instances/{issued.id}/pdf/")
     assert response.status_code in {401, 403}
     response.close()
