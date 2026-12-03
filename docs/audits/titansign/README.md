@@ -12,10 +12,13 @@ Statut : plan approuvé dans la conversation du 3 décembre 2026 ; documentation
 6. [Suivi opérationnel](05_STATUS.md) — seule vue de progression TitanSign ; à tenir à jour avec les PR et preuves.
 7. [Sources et décisions](06_REFERENCES_ADR.md) — liens officiels et décisions proposées.
 
+8. [Complément d'audit et protocole TS-000](07_TS000_AUDIT_CONTINUATION.md) — baseline post-fusion et exécution restante.
+9. [Modèle de menaces TS-003](08_TS003_THREAT_MODEL_DRAFT.md) — exigences et revue juridique à réaliser.
+
 ## Démarrage Codex
 
 Lire d'abord [AGENTS.md](../../../AGENTS.md), [index orchestration](../../ai-agents/AI_ORCHESTRATION_INDEX.md), [file officielle](../../ai-agents/orchestrator-task-queue.md) et [runbook](../../ai-agents/agent-command-runbook.md). Ce dossier est un sous-chantier de la roadmap ERP, pas une nouvelle gouvernance. L'autorisation utilisateur porte sur le chantier TitanSign ; ne pas remplacer le Lot 8 matériel ni la recette commerciale existante. L'orchestrateur coordonne les priorités et la séparation des worktrees.
 
-Première tâche : **TS-000**, audit dynamique en WSL/Codex, après acceptation de cette PR. TS-001 doit faire approuver les ADR et politiques métier. TS-002 et TS-003 peuvent avancer sur leurs périmètres indépendants. Aucune collecte de biométrie réelle, aucun déploiement, aucune donnée personnelle ni licence dans Git.
+Première tâche : **TS-000**, audit dynamique en WSL/Codex, après validation de la PR documentaire #945 (fusion effectuée, CI main documentaire verte). TS-001 doit faire approuver les ADR et politiques métier. TS-002 et TS-003 peuvent avancer sur leurs périmètres indépendants. Aucune collecte de biométrie réelle, aucun déploiement, aucune donnée personnelle ni licence dans Git.
 
 Le chemin docs/audits/titansign est choisi pour rester dans le périmètre agent-docs autorisé par AGENTS.md ; ne pas disperser les spécifications dans plusieurs dossiers concurrents. Après chaque lot : preuve, statut, prochain lot, gates, PR et CI exact-SHA. La fusion appartient au responsable humain.
