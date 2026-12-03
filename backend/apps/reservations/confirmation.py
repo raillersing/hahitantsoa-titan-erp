@@ -521,6 +521,19 @@ def mark_reservation_draft_required_deposit_received(
                 ),
                 code=REQUIRED_DEPOSIT_PAYMENT_TRUTH_MISSING,
             )
+        if not _is_required_deposit_received(reservation_draft=locked_reservation_draft):
+            contract_docs = _lock_contract_truth_documents(
+                reservation_draft=locked_reservation_draft
+            )
+            if (
+                contract_docs
+                and contract_docs[-1].valid_until is not None
+                and contract_docs[-1].valid_until < timezone.now()
+            ):
+                raise ReservationLifecyclePrerequisiteError(
+                    "Le délai de validité du contrat est expiré.",
+                    code="contract_expired",
+                )
         marked_draft = _persist_required_deposit_received_marker(
             reservation_draft=locked_reservation_draft,
             attribution=attribution,

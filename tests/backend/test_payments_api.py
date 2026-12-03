@@ -324,6 +324,75 @@ def test_pending_reservation_payment_cannot_be_confirmed_after_contract_expires(
     assert draft.status == "draft"
 
 
+@pytest.mark.parametrize("dated_signed_dossier", ["titan", "hahitantsoa"], indirect=True)
+@pytest.mark.parametrize("expired", [False, True])
+def test_required_deposit_marker_rechecks_contract_without_reversing_payment(
+    sensitive_client, sensitive_user, dated_signed_dossier, expired
+) -> None:
+    from apps.hahitantsoa.services import mark_hahitantsoa_event_draft_required_deposit_received
+    from apps.reservations.confirmation import (
+        ReservationLifecyclePrerequisiteError,
+        mark_reservation_draft_required_deposit_received,
+    )
+
+    draft, draft_field, contract = dated_signed_dossier
+    contract.valid_until = timezone.now() + timedelta(days=1)
+    contract.save(update_fields=["valid_until"])
+    created = sensitive_client.post(
+        PAYMENT_LIST_URL,
+        data={
+            draft_field: str(draft.id),
+            "payment_kind": "deposit",
+            "payment_method": "cash",
+            "payment_status": "pending",
+            "amount": str(max(draft.required_deposit_amount, Decimal("500000.00"))),
+        },
+        content_type="application/json",
+    )
+    assert created.status_code == 201
+    payment = Payment.objects.get(pk=created.json()["id"])
+    confirmed = sensitive_client.post(
+        f"{PAYMENT_LIST_URL}{payment.id}/confirm/",
+        data={},
+        content_type="application/json",
+    )
+    assert confirmed.status_code == 200
+    payment.refresh_from_db()
+    receipt_id = payment.receipt_document_id
+    assert receipt_id is not None
+    journal_before = FinancialJournalEntry.objects.count()
+    documents_before = DocumentInstance.objects.count()
+
+    def mark_deposit():
+        if draft_field == "reservation_draft":
+            return mark_reservation_draft_required_deposit_received(
+                reservation_draft=draft, actor=sensitive_user
+            )
+        return mark_hahitantsoa_event_draft_required_deposit_received(
+            event_draft=draft, actor=sensitive_user
+        )
+
+    if expired:
+        contract.valid_until = timezone.now() - timedelta(days=1)
+        contract.save(update_fields=["valid_until"])
+        with pytest.raises(ReservationLifecyclePrerequisiteError) as error:
+            mark_deposit()
+        assert error.value.code == "contract_expired"
+    else:
+        marked = mark_deposit()
+        assert marked.required_deposit_received_at is not None
+
+    draft.refresh_from_db()
+    assert (draft.required_deposit_received_at is None) == expired
+    assert draft.status == "draft"
+    payment.refresh_from_db()
+    assert payment.payment_status == PaymentStatus.CONFIRMED
+    assert payment.receipt_document_id == receipt_id
+    assert Payment.objects.filter(**{draft_field: draft}).count() == 1
+    assert DocumentInstance.objects.count() == documents_before
+    assert FinancialJournalEntry.objects.count() == journal_before
+
+
 def test_sensitive_user_can_create_confirm_and_authenticated_user_can_list_payment(
     sensitive_client,
     authenticated_client,
