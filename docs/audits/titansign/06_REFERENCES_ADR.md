@@ -32,3 +32,18 @@
 | TS-015 | API partenaire après stabilité | API publique prématurée : dette | G7 |
 
 Les ADR acceptés doivent rejoindre le registre canonique docs/adr via tâche autorisée ; ce tableau est une proposition et ne remplace pas les décisions existantes.
+
+## Alignement normatif TS-001 — revue statique du 3 décembre 2026
+
+Les décisions existantes prévalent sur toute proposition TitanSign. L'approbation du plan par le responsable ne remplace pas les revues indépendantes ni l'acceptation canonique des ADR nouveaux. Aucun changement de décision existante dans ce lot.
+
+| Référence canonique | Application TitanSign | Condition d'acceptation |
+|---|---|---|
+| [ADR-002](../../adr/ADR-002-modular-django-monolith.md) | Monolithe modulaire conservé ; pas de nouveau service distribué par défaut | Transactions métier maintenues |
+| [ADR-007](../../adr/ADR-007-private-sensitive-documents.md) | Preuves et PDF privés, stockage et téléchargements autorisés côté serveur | Aucune URL publique permanente, accès audités |
+| [ADR-009](../../adr/ADR-009-django-sessions-and-backend-permissions.md) | Identité Django existante ; sessions et permissions serveur | Aucune autorisation déduite du frontend |
+| [ADR-011](../../adr/ADR-011-rbac-policy.md) et amendement accepté 2026-11-06 | Dossiers partagés entre employés autorisés de la même entreprise ; attribution ≠ propriété ; owner_manager ≠ staff/superuser plateforme ; révocation effective | TS-004C doit préserver les capacités existantes dans un tenant et refuser le cross-tenant ; aucun réassignement massif sans plan validé |
+| [DEC-005](../../decisions/DEC-005-reservation-confirmation-domain-contract.md), [DEC-006](../../decisions/DEC-006-reservation-sensitive-permissions-attribution-audit.md), [DEC-009](../../decisions/DEC-009-reservation-contract-sequencing-and-access-rules.md) | Contrat admissible non expiré signé avant versement ; confirmation seulement après paiement requis, revalidation de disponibilité et audit | Tests existants et nouveaux tests preuve électronique/papier, expiration, concurrence ; jamais assouplir ces invariants |
+| [DEC-008](../../decisions/DEC-008-dossier-and-document-numbering-standards.md) | Préserver références existantes et règles de numérotation ; révision TitanSign distincte d'une renumérotation | Comparaison avant/après migration et validation métier |
+
+Preuves de couverture existantes au SHA c187ec0f732637667080dcfd42d0f43614812012 : [test_payments_services.py](https://github.com/raillersing/hahitantsoa-titan-erp/blob/c187ec0f732637667080dcfd42d0f43614812012/tests/backend/test_payments_services.py) (rejets contrats non signés Titan/Hahitantsoa et expirés), [test_reservations_confirmation.py](https://github.com/raillersing/hahitantsoa-titan-erp/blob/c187ec0f732637667080dcfd42d0f43614812012/tests/backend/test_reservations_confirmation.py) (marqueurs, vérité documentaire, paiement et concurrence), [test_hahitantsoa_confirmation.py](https://github.com/raillersing/hahitantsoa-titan-erp/blob/c187ec0f732637667080dcfd42d0f43614812012/tests/backend/test_hahitantsoa_confirmation.py) (vérité et marqueurs, disponibilité et rollback). Ces tests ne prouvent pas la validité d'une future preuve TitanSign ; ajouter les scénarios lors de TS-017/018. La CI backend main [47079528731](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/47079528731) est verte, sans recette navigateur. Les nouveaux ADR restent à formaliser dans le registre canonique par le profil autorisé après G0.

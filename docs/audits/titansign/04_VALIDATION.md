@@ -14,7 +14,8 @@ Suivre AGENTS.md et runbook officiel ; profil, task-start et scope guard requis.
 | Bridge origin/host hostile, DNS rebinding, challenge replay | Refus ; pas d'accès commandes arbitraires | 014 |
 | Licence expirée, entitlement retiré, changement provider | Refus et audit ; historique accessible selon droits | 015,021,028 |
 | Webhook faux, dupliqué, hors ordre, compte fournisseur erroné | Auth, dedup et réconciliation serveur | 022 |
-| Contrat signé + acompte + disponibilité | Garde transactionnelle métier inchangée | 017,018 |
+| Contrat signé avant versement + validité + disponibilité | DEC-009 : contrat non expiré, paiement refusé avant signature, versement reçu avant confirmation ; garde transactionnelle inchangée | 017,018 |
+| Capture seule, exception logistique ou callback non validé | Aucun marqueur de contrat ni paiement de réservation débloqué | 007,010,017–019 |
 | Papier déclaré, passation EXCEPTION, avenant | Pas de requalification biométrique ; original préservé | 017–020 |
 | Scellement, TSA, chaîne invalide, fichier final modifié | Rapport indépendant, non vérifiable distinct de valide | 023 |
 | Remote expiration/révocation, offline coupure/horloge/duplicate | Pas de confirmation avant validation ; reprise contrôlée | 024,025 |
