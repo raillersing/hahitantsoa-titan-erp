@@ -33,7 +33,7 @@ Monolithe modulaire Django/DRF + React/TS/Vite. Workers isolés pour PDF/biomét
 | V1.0 SaaS | Isolation complète, abonnements, logistique, scellement, support, portail, connecteurs approuvés | G0–G5 et G7 ; G6 obligatoire seulement si biométrie de comparaison activée |
 | V2.0 Trust & AI | Vérification dynamique validée, API/SDK partenaire, extension hardware | G6 et G7 réévalués |
 
-Aucune signature papier historique n'est convertie en signature biométrique. Le parcours papier déclaré reste distingué. Aucun changement des règles de confirmation (contrat admissible, acompte, revalidation transactionnelle disponibilité, autorisation, audit) ni de la frontière Titan/Hahitantsoa. Les zones et signataires doivent respecter Documents A/B et les écrans validés.
+Aucune signature papier historique n'est convertie en signature biométrique. Le parcours papier déclaré reste distingué. Aucun changement des règles de [DEC-009](../../decisions/DEC-009-reservation-contract-sequencing-and-access-rules.md) : contrat admissible et non expiré signé avant tout versement de réservation, versement contractuel reçu avant confirmation, revalidation transactionnelle de la disponibilité, autorisation et audit. Conserver la frontière Titan/Hahitantsoa et le libellé métier Hahitantsoa « versement contractuel ». Les zones et signataires doivent respecter Documents A/B et les écrans validés.
 
 ## 4. Ordre des travaux
 
@@ -47,7 +47,7 @@ G0 = TS-000 + TS-001 ; lancer TS-002 (licence) et TS-003 (juridique) indépendam
 | G1 | Isolation DB/ORM/API/cache/fichiers/queues, rôle app réel, migration réversible testée |
 | G2 | Révisions gelées, policy/session/preuves, rendu sécurisé, concurrence et rejeu testés |
 | G3 | Native et Wacom commercial testés sur matériel/licence approuvés ; matrice OS/navigateur/SDK |
-| G4 | Régression contrat, acompte, disponibilité, logistique, avenant et papier ; UI validée conservée |
+| G4 | Régression contrat signé avant paiement, expiration, versement contractuel, disponibilité, logistique, avenant et papier ; UI validée conservée |
 | G5 | PDF/scellement/validation indépendante, sécurité et restauration des preuves |
 | G6 | Base juridique, données autorisées, benchmark indépendant avec incertitude, contrôle humain |
 | G7 | Pilote, audit sécurité, exploitation, sauvegarde/restauration, entitlement et acceptation humaine |

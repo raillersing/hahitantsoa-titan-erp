@@ -163,8 +163,8 @@ Avant : profil explicite, worktree et scope autorisés, task-start via wrapper, 
 
 - **Priorité :** P0. **Dépendances :** 010,011.
 - **Périmètre candidat :** reservations/confirmation.py, views, tests; FE séparée.
-- **Travaux :** Intégrer policy satisfaite, projection marqueurs, papier déclaré, acompte/revalidation inchangés.
-- **Critères d'acceptation / tests :** E2E contrat/confirmation/paiement, marqueur forgé rejeté, ancien papier distingué.
+- **Travaux :** Intégrer policy satisfaite, projection marqueurs et papier déclaré. Respecter DEC-009 : signature du contrat exact et non expiré avant versement, puis versement confirmé et revalidation transactionnelle de disponibilité.
+- **Critères d'acceptation / tests :** E2E contrat/confirmation/paiement : rejet du contrat expiré, paiement avant signature interdit, preuve ou marqueur forgé rejeté, ancien papier distingué.
 - **Retour arrière :** Flag par tenant; pas de suppression preuves.
 - **Preuves :** diff borné, rapport de validation, PR/CI exact-SHA et décision d'activation si applicable ; mettre à jour 05_STATUS.md.
 
@@ -172,7 +172,7 @@ Avant : profil explicite, worktree et scope autorisés, task-start via wrapper, 
 
 - **Priorité :** P0. **Dépendances :** 010,011.
 - **Périmètre candidat :** hahitantsoa/services.py, lifecycle, tests; FE séparée.
-- **Travaux :** Même contrat preuve distinct; protéger périmètre événement et acompte.
+- **Travaux :** Même contrat et preuve distincte ; préserver DEC-009, validité contractuelle, séquence signature → versement contractuel → confirmation, frontière événement et libellés approuvés.
 - **Critères d'acceptation / tests :** E2E Hahitantsoa, disponibilités, annulation, droits et non-régression.
 - **Retour arrière :** Flag par tenant; historique intact.
 - **Preuves :** diff borné, rapport de validation, PR/CI exact-SHA et décision d'activation si applicable ; mettre à jour 05_STATUS.md.

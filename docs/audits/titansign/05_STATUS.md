@@ -8,7 +8,7 @@ Dernière mise à jour : 2026-12-03. Baseline main 43c8bf8062e50a089483dbc53029c
 
 | Lot | Statut | Preuve / dépendance immédiate |
 |---|---|---|
-| TS-000 Baseline dynamique | IN_PROGRESS | Inventaire et audit statique initiaux ; audit dynamique restant |
+| TS-000 Baseline dynamique | IN_PROGRESS | Audit statique et deux tests PDF réels validés sur main ([run 47079528731](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/47079528731)) ; inventaire DB et suite logistique en PR #950, autres contrôles et revue restants |
 | TS-001 PRD et ADR | REVIEW | Plan initial en revue ; ADR définitifs après TS-000 |
 | TS-002 Licence et matériel Wacom | BLOCKED | Produit/contrat/matériel client à identifier |
 | TS-003 Menaces et conformité | IN_PROGRESS | [Modèle de menaces initial](08_TS003_THREAT_MODEL_DRAFT.md) ; revue technique et juridique à effectuer après TS-000 |
@@ -41,7 +41,7 @@ Dernière mise à jour : 2026-12-03. Baseline main 43c8bf8062e50a089483dbc53029c
 | TS-030 API/SDK partenaires | TODO | 023,024,028,029 |
 | TS-031 Pilote et SaaS readiness | TODO | 016,020,021,023,028,029 (+022/024/025 si proposés; 027 si biométrie active; 030 si API publique) |
 
-G0–G7 : NON VALIDÉS ; aucune preuve de recette TitanSign encore produite. La CI du commit de référence est une preuve de baseline GitHub, non une preuve de fonctionnement TitanSign.
+G0–G7 : NON VALIDÉS ; preuves partielles de baseline backend/PDF disponibles, pas de recette du moteur TitanSign. La CI du commit de référence est une preuve de baseline GitHub, non une preuve de fonctionnement TitanSign.
 
 ## Blockers et décisions attendues
 - Client : référence de licence et modèle exact du matériel Wacom, droit d'usage ERP et redistribution ; transmettre uniquement documentation expurgée, pas de clés.
@@ -58,5 +58,7 @@ G0–G7 : NON VALIDÉS ; aucune preuve de recette TitanSign encore produite. La 
 | 2026-12-03 | PR #945 fusionnée et main CI documentaire verte ; audit statique complémentaire et modèle de menaces proposé | 4e624f2e08d2047042e74150b985999352b68114 ; run 47056275496 ; #946 | TS-000 dynamique non exécuté ; TS-003 revue à préparer |
 
 | 2026-12-03 | CI main #947 success ; preuves historiques backend/frontend comparées ; inventaire modèles et stratégie TS-004 | f402798b381af2bd126203e093022886691dd9c7 ; run 47056882134 ; #948 tests PDF en validation | Audit dynamique et gates restent ouverts |
+
+| 2026-12-03 | #948 fusionnée, #949 fusionnée, CI main backend 4/4 verte ; #950 inventaire DB et suite logistique en validation | c187ec0f732637667080dcfd42d0f43614812012 ; run 47079528731 ; #946 | G0 ouvert ; WSL, recette et revue restantes |
 
 Ajouter une ligne après chaque lot/PR. Mettre les preuves à jour au SHA réellement fusionné. Ne jamais cocher un gate sans rapport et approbation. Si un lot est bloqué, indiquer propriétaire de la décision, raison et prochain lot indépendant.
