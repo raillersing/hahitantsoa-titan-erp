@@ -32,9 +32,7 @@ def test_titansign_schema_inventory(capsys):
                     "table": meta.db_table,
                     "auto_created": bool(meta.auto_created),
                     "fields": [field.name for field in meta.concrete_fields],
-                    "unique_fields": [
-                        field.name for field in meta.concrete_fields if field.unique
-                    ],
+                    "unique_fields": [field.name for field in meta.concrete_fields if field.unique],
                     "relations": [
                         {
                             "field": field.name,
