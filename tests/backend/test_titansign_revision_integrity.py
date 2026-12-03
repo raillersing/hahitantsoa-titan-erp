@@ -17,9 +17,7 @@ PAYLOAD = b"%PDF-1.7\nSynthetic byte sequence\n%%EOF\n"
 def test_fingerprint_matches_exact_bytes_and_size():
     expected = ArtifactFingerprint(sha256(PAYLOAD).hexdigest(), len(PAYLOAD))
     assert fingerprint_artifact(BytesIO(PAYLOAD), max_bytes=len(PAYLOAD)) == expected
-    assert verify_artifact(
-        BytesIO(PAYLOAD), expected=expected, max_bytes=len(PAYLOAD)
-    ) == expected
+    assert verify_artifact(BytesIO(PAYLOAD), expected=expected, max_bytes=len(PAYLOAD)) == expected
 
 
 @pytest.mark.parametrize("changed", [PAYLOAD.replace(b"Synthetic", b"Different"), PAYLOAD + b"x"])
