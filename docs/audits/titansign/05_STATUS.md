@@ -68,4 +68,6 @@ G0–G7 : NON VALIDÉS ; preuves partielles de baseline backend/PDF disponibles,
 
 | 2026-12-03 | Responsable confirme Ergon = unique entreprise actuelle ; Titan et Hahitantsoa = activités ; #962 adapté à la résolution sans sélecteur | 95c6931373977d65ed60a9a5180a4a61b15e3d23 ; 14 scénarios écrits ; CI exacte à confirmer | [Politique V1 proposée](09_TS004_TENANT_MODEL_INVENTORY.md), aucune migration ni attribution automatique, G0 et revues ouverts |
 
+| 2026-12-03 | Responsable confirme finalisation ERP Ergon avant clonage vers SaaS générique location/événementiel ; CI révisée #962 verte | [CI 47186232606](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/47186232606), SHA 95c6931373977d65ed60a9a5180a4a61b15e3d23 ; [stratégie](00_MASTER_PLAN.md) | G0 ouvert ; revue ADR pour répartition des lots ; aucun clone ni activation |
+
 Ajouter une ligne après chaque lot/PR. Mettre les preuves à jour au SHA réellement fusionné. Ne jamais cocher un gate sans rapport et approbation. Si un lot est bloqué, indiquer propriétaire de la décision, raison et prochain lot indépendant.

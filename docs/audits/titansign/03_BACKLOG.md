@@ -293,3 +293,7 @@ Avant : profil explicite, worktree et scope autorisés, task-start via wrapper, 
 - **Critères d'acceptation / tests :** G0–G5/G7 + G6 si biométrie; acceptation humaine, exact-SHA CI et rollback test.
 - **Retour arrière :** Couper flags/tenant onboarding; restauration contrôlée et conservation preuve.
 - **Preuves :** diff borné, rapport de validation, PR/CI exact-SHA et décision d'activation si applicable ; mettre à jour 05_STATUS.md.
+
+## Répartition produit à formaliser lors de TS-001
+
+Le responsable confirme : ERP Ergon complet et validé d'abord, clone commercial SaaS ensuite. TS-004 et les composants communs restent préparés ; les tâches exclusivement commerciales (onboarding multi-entreprise, offre/abonnements/quotas et distribution générique) seront affectées au produit dérivé lors de la revue du chemin critique. Voir [stratégie produit](00_MASTER_PLAN.md). Les dépendances et gates existants restent en vigueur jusqu'à décision ADR explicite. Ne pas créer le clone ni activer SaaS partagé à ce stade.
