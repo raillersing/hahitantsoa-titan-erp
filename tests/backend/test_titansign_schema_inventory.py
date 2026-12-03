@@ -76,6 +76,7 @@ def test_titansign_schema_inventory(capsys):
         for entry in report:
             print("TITANSIGN_SCHEMA_MODEL " + json.dumps(entry, sort_keys=True))
 
+
 @pytest.mark.django_db
 def test_titansign_postgresql_security_catalog(capsys):
     """Capture actual SQL definitions and RLS state in the synthetic test database."""
@@ -167,4 +168,3 @@ def test_titansign_postgresql_security_catalog(capsys):
         ):
             for entry in entries:
                 print(f"TITANSIGN_PG_{prefix} " + json.dumps(entry))
-
