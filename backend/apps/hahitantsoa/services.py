@@ -1075,6 +1075,16 @@ def mark_hahitantsoa_event_draft_required_deposit_received(
             )
         if _is_required_deposit_received(event_draft=locked_event_draft):
             return locked_event_draft
+        contract_docs = _lock_contract_truth_documents(event_draft=locked_event_draft)
+        if (
+            contract_docs
+            and contract_docs[-1].valid_until is not None
+            and contract_docs[-1].valid_until < timezone.now()
+        ):
+            raise ReservationLifecyclePrerequisiteError(
+                "Le délai de validité du contrat est expiré.",
+                code="contract_expired",
+            )
         now = timezone.now()
         locked_event_draft.required_deposit_received_at = now
         locked_event_draft.required_deposit_received_by_id = actor.pk
