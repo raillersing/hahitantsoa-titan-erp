@@ -14,7 +14,7 @@ from django.utils import timezone
 
 from apps.audit.services import record_audit_event_on_commit
 from apps.billing.models import BillingRefundObligation, BillingRefundObligationStatus
-from apps.documents.models import DocumentInstance
+from apps.documents.models import DocumentInstance, DocumentInstanceStatus
 from apps.documents.payment_receipts import (
     PAYMENT_RECEIPT_TEMPLATE_KEY as SHARED_PAYMENT_RECEIPT_TEMPLATE_KEY,
 )
@@ -490,6 +490,37 @@ def build_refund_receipt_document_instance_kwargs(
     }
 
 
+def _assert_new_reservation_payment_contract(
+    *, draft: ReservationDraft | HahitantsoaEventDraft, template_key: str
+) -> None:
+    """Validate the latest contract while the caller holds the dossier row lock."""
+    if draft.status == "draft" and draft.contract_signed_at is None:
+        raise PaymentLifecycleError(
+            "Le contrat doit être signé avant tout enregistrement de paiement.",
+            code="contract_signature_required_before_payment",
+        )
+    latest_contract = (
+        draft.document_instances.select_for_update()
+        .filter(
+            template_key=template_key,
+            status__in=(DocumentInstanceStatus.GENERATED, DocumentInstanceStatus.ISSUED),
+        )
+        .order_by("-created_at", "-id")
+        .first()
+    )
+    # Preserve historical marker-only and undated records in this expiry-only
+    # correction. Strict revision binding requires a separate migration/review.
+    if (
+        latest_contract is not None
+        and latest_contract.valid_until is not None
+        and latest_contract.valid_until < timezone.now()
+    ):
+        raise PaymentLifecycleError(
+            "Le délai de validité du contrat est expiré.",
+            code="contract_expired",
+        )
+
+
 @transaction.atomic
 def create_payment(
     *,
@@ -511,24 +542,22 @@ def create_payment(
 
     payment_kind = validated_data.get("payment_kind")
     if payment_kind in (PaymentKind.DEPOSIT, PaymentKind.DATE_RESERVATION):
-        from apps.hahitantsoa.models import HahitantsoaEventDraft
-        from apps.reservations.models import ReservationDraft
+        from apps.hahitantsoa.services import HAHITANTSOA_CONTRACT_TEMPLATE_KEY
+        from apps.reservations.confirmation import RESERVATION_CONTRACT_TEMPLATE_KEY
 
         if res_id:
             draft_id = getattr(res_id, "pk", res_id)
-            r_draft = ReservationDraft.objects.filter(pk=draft_id).first()
-            if r_draft and r_draft.status == "draft" and r_draft.contract_signed_at is None:
-                raise PaymentLifecycleError(
-                    "Le contrat doit être signé avant tout enregistrement de paiement.",
-                    code="contract_signature_required_before_payment",
+            r_draft = ReservationDraft.objects.select_for_update().filter(pk=draft_id).first()
+            if r_draft is not None:
+                _assert_new_reservation_payment_contract(
+                    draft=r_draft, template_key=RESERVATION_CONTRACT_TEMPLATE_KEY
                 )
         if evt_id:
             draft_id = getattr(evt_id, "pk", evt_id)
-            e_draft = HahitantsoaEventDraft.objects.filter(pk=draft_id).first()
-            if e_draft and e_draft.status == "draft" and e_draft.contract_signed_at is None:
-                raise PaymentLifecycleError(
-                    "Le contrat doit être signé avant tout enregistrement de paiement.",
-                    code="contract_signature_required_before_payment",
+            e_draft = HahitantsoaEventDraft.objects.select_for_update().filter(pk=draft_id).first()
+            if e_draft is not None:
+                _assert_new_reservation_payment_contract(
+                    draft=e_draft, template_key=HAHITANTSOA_CONTRACT_TEMPLATE_KEY
                 )
 
     actor_id = getattr(actor, "pk", None)

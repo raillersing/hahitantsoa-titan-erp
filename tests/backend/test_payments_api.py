@@ -6,7 +6,8 @@ from django.utils import timezone
 from tests.backend.test_payments_refund import _pending_refund_obligation
 
 from apps.customers.models import Customer
-from apps.documents.models import DocumentInstanceStatus
+from apps.documents.models import DocumentInstance, DocumentInstanceStatus
+from apps.finance.models import FinancialJournalEntry
 from apps.hahitantsoa.models import HahitantsoaEventDraft
 from apps.payments.models import Payment, PaymentStatus
 from apps.reservations.models import ReservationDraft
@@ -175,6 +176,94 @@ def test_deposit_recording_rejects_unsigned_contract(
     assert draft.contract_signed_at is None
     assert draft.required_deposit_received_at is None
     assert draft.status == "draft"
+
+
+@pytest.fixture
+def dated_signed_dossier(request, sensitive_user):
+    domain = request.param
+    now = timezone.now()
+    if domain == "titan":
+        draft = ReservationDraft.objects.create(
+            customer=Customer.objects.create(display_name="Dated contract customer"),
+            start_at=now + timedelta(days=10),
+            end_at=now + timedelta(days=10, hours=4),
+        )
+        draft_field = "reservation_draft"
+        template_key = "titan.material_contract.v1"
+    else:
+        draft = _hahitantsoa_event_draft(user=sensitive_user, contract_signed=False)
+        draft_field = "hahitantsoa_event_draft"
+        template_key = "hahitantsoa.contract.v1"
+
+    draft.contract_signed_at = now - timedelta(days=2)
+    draft.contract_signed_by = sensitive_user
+    draft.save(update_fields=["contract_signed_at", "contract_signed_by"])
+    contract = DocumentInstance.objects.create(
+        **{draft_field: draft},
+        customer=draft.customer,
+        template_key=template_key,
+        status=DocumentInstanceStatus.GENERATED,
+        prepared_at=now - timedelta(days=3),
+        valid_until=now - timedelta(days=1),
+    )
+    return draft, draft_field, contract
+
+
+@pytest.mark.parametrize("dated_signed_dossier", ["titan", "hahitantsoa"], indirect=True)
+@pytest.mark.parametrize("payment_kind", ["deposit", "date_reservation"])
+@pytest.mark.parametrize("endpoint", [PAYMENT_LIST_URL, PAYMENT_DEPOSIT_RECORD_URL])
+def test_expired_signed_contract_rejects_new_reservation_payment(
+    sensitive_client, dated_signed_dossier, payment_kind, endpoint
+) -> None:
+    draft, draft_field, contract = dated_signed_dossier
+    documents_before = DocumentInstance.objects.count()
+    journal_before = FinancialJournalEntry.objects.count()
+    payload = {
+        draft_field: str(draft.id),
+        "payment_kind": payment_kind,
+        "payment_method": "cash",
+        "amount": "125000.00",
+    }
+    if endpoint == PAYMENT_DEPOSIT_RECORD_URL:
+        payload["idempotency_key"] = "expired-contract-payment"
+    else:
+        payload["payment_status"] = "pending"
+
+    response = sensitive_client.post(endpoint, data=payload, content_type="application/json")
+
+    assert response.status_code == 400
+    assert response.json()["code"] == "contract_expired"
+    assert not Payment.objects.filter(**{draft_field: draft}).exists()
+    assert DocumentInstance.objects.count() == documents_before
+    assert FinancialJournalEntry.objects.count() == journal_before
+    draft.refresh_from_db()
+    assert draft.contract_signed_at < contract.valid_until
+    assert draft.required_deposit_received_at is None
+    assert draft.status == "draft"
+
+
+@pytest.mark.parametrize("dated_signed_dossier", ["titan", "hahitantsoa"], indirect=True)
+@pytest.mark.parametrize("payment_kind", ["deposit", "date_reservation"])
+def test_valid_signed_contract_allows_pending_reservation_payment(
+    sensitive_client, dated_signed_dossier, payment_kind
+) -> None:
+    draft, draft_field, contract = dated_signed_dossier
+    contract.valid_until = timezone.now() + timedelta(days=1)
+    contract.save(update_fields=["valid_until"])
+    response = sensitive_client.post(
+        PAYMENT_LIST_URL,
+        data={
+            draft_field: str(draft.id),
+            "payment_kind": payment_kind,
+            "payment_method": "cash",
+            "payment_status": "pending",
+            "amount": "125000.00",
+        },
+        content_type="application/json",
+    )
+
+    assert response.status_code == 201
+    assert Payment.objects.filter(**{draft_field: draft}, payment_status="pending").count() == 1
 
 
 def test_sensitive_user_can_create_confirm_and_authenticated_user_can_list_payment(
