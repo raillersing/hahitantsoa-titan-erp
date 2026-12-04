@@ -5,7 +5,7 @@ trusted server services. Persistence, authorization, evidence verification and
 atomic compare-and-set are mandatory before exposing these rules to callers.
 """
 
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import StrEnum
 
 
@@ -105,8 +105,14 @@ def require_session_transition(
     if target not in _SESSION_TRANSITIONS.get(current, frozenset()):
         raise SignatureLifecycleError("signature_session_transition_invalid")
 
-    if now >= expires_at and target != SessionState.EXPIRED:
+    # Compare absolute instants, including repeated local times during DST changes.
+    try:
+        expired = now.astimezone(UTC) >= expires_at.astimezone(UTC)
+    except (OverflowError, ValueError) as exc:
+        raise SignatureLifecycleError("signature_session_clock_invalid") from exc
+
+    if expired and target != SessionState.EXPIRED:
         raise SignatureLifecycleError("signature_session_expired")
-    if now < expires_at and target == SessionState.EXPIRED:
+    if not expired and target == SessionState.EXPIRED:
         raise SignatureLifecycleError("signature_session_not_expired")
     return target

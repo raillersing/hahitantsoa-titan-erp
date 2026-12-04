@@ -1,5 +1,6 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from itertools import product
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -108,3 +109,46 @@ def test_raw_request_state_is_rejected():
 def test_raw_session_state_is_rejected():
     with pytest.raises(SignatureLifecycleError, match="signature_session_transition_invalid"):
         require_session_transition("active", SessionState.CONSUMED, now=NOW, expires_at=DEADLINE)
+
+
+def test_later_instant_during_fall_back_cannot_consume():
+    zone = ZoneInfo("Europe/Paris")
+    now = datetime(2026, 10, 25, 2, 15, tzinfo=zone, fold=1)
+    deadline = datetime(2026, 10, 25, 2, 45, tzinfo=zone, fold=0)
+    with pytest.raises(SignatureLifecycleError, match="signature_session_expired"):
+        require_session_transition(
+            SessionState.ACTIVE, SessionState.CONSUMED, now=now, expires_at=deadline
+        )
+
+
+def test_earlier_instant_during_fall_back_can_consume():
+    zone = ZoneInfo("Europe/Paris")
+    now = datetime(2026, 10, 25, 2, 45, tzinfo=zone, fold=0)
+    deadline = datetime(2026, 10, 25, 2, 15, tzinfo=zone, fold=1)
+    assert (
+        require_session_transition(
+            SessionState.ACTIVE, SessionState.CONSUMED, now=now, expires_at=deadline
+        )
+        is SessionState.CONSUMED
+    )
+
+
+def test_same_wall_clock_first_fold_is_before_second_fold():
+    zone = ZoneInfo("Europe/Paris")
+    now = datetime(2026, 10, 25, 2, 30, tzinfo=zone, fold=0)
+    deadline = now.replace(fold=1)
+    assert (
+        require_session_transition(
+            SessionState.ACTIVE, SessionState.CONSUMED, now=now, expires_at=deadline
+        )
+        is SessionState.CONSUMED
+    )
+
+
+def test_same_instant_in_different_zones_is_expired():
+    now = datetime(2026, 12, 4, 6, tzinfo=UTC)
+    deadline = now.astimezone(timezone(timedelta(hours=3)))
+    with pytest.raises(SignatureLifecycleError, match="signature_session_expired"):
+        require_session_transition(
+            SessionState.ACTIVE, SessionState.CONSUMED, now=now, expires_at=deadline
+        )
