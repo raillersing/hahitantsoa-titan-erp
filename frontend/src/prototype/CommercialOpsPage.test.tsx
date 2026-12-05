@@ -261,6 +261,17 @@ describe("CommercialOpsPage", () => {
     expect(screen.getByText("TITAN-2026-0089")).toBeInTheDocument();
   });
 
+  it("excludes confirmed refunds from gross receipts and displays net cash received", async () => {
+    vi.mocked(api.getPayments).mockResolvedValue([
+      ...MOCK_PAYMENTS,
+      { ...MOCK_PAYMENTS[0], id: "refund-1", payment_kind: "refund", amount: "200000.00", payment_status: "reconciled" },
+      { ...MOCK_PAYMENTS[0], id: "refund-2", payment_kind: "refund", amount: "500000.00", payment_status: "pending" },
+    ]);
+    render(<CommercialOpsPage onNavigate={mockNavigate} />);
+    expect(await screen.findByText(/\+2 500 000/)).toBeInTheDocument();
+    expect(screen.getByText(/Remboursements : 200 000 Ar · Net : 2 300 000 Ar/)).toBeInTheDocument();
+  });
+
   it("filters invoices by domain (Hahitantsoa vs Titan)", async () => {
     render(<CommercialOpsPage onNavigate={mockNavigate} />);
     await screen.findByText("Opérations Commerciales & Facturation");
