@@ -10,6 +10,7 @@ from apps.audit.services import record_audit_event_on_commit
 from apps.billing.models import BillingInvoice, BillingInvoiceSourceKind, BillingInvoiceStatus
 from apps.documents.authorization import FINAL_INVOICE_KEYS
 from apps.documents.models import DocumentInstance
+from apps.identity.authorization import is_financial_operation_actor
 
 
 class InvoiceReconciliationError(ValueError):
@@ -25,6 +26,8 @@ def reconcile_reviewed_invoice(
     The caller must compare the amount with the immutable issued PDF, not the
     current dossier price. This never creates invoices, settlements or payments.
     """
+    if not is_financial_operation_actor(actor=actor):
+        raise InvoiceReconciliationError("The audit actor lacks financial access.")
     document = DocumentInstance.objects.select_for_update().get(pk=document_id)
     invoice = BillingInvoice.objects.select_for_update().get(pk=invoice_id)
     if (
