@@ -8,12 +8,14 @@ from apps.common.dossier_lifecycle import commercial_status
 NOW = datetime(2026, 12, 5, 12, tzinfo=UTC)
 
 
-def document(kind="proforma", status="issued", validity=1, age=1):
+def document(kind="proforma", status="issued", validity=1, age=1, pdf=False):
     return SimpleNamespace(
         pk=kind + str(age),
         document_type=kind,
         status=status,
-        issued_at=NOW - timedelta(days=age),
+        issued_at=NOW - timedelta(days=age) if status == "issued" else None,
+        pdf_generated_at=NOW - timedelta(days=age) if pdf else None,
+        created_at=NOW - timedelta(days=age),
         valid_until=NOW + timedelta(days=validity),
     )
 
@@ -38,6 +40,19 @@ def dossier(status="draft", documents=(), signed=False, paid=False, confirmed=Fa
         (dossier(documents=[document(validity=-1)]), "proforma_expired"),
         (dossier(documents=[document(validity=0)]), "proforma_issued"),
         (dossier(documents=[document("contract")]), "contract_issued"),
+        (dossier(documents=[document("material_contract")]), "contract_issued"),
+        (
+            dossier(documents=[document("material_contract", status="generated", pdf=True)]),
+            "contract_issued",
+        ),
+        (
+            dossier(documents=[document("material_contract", status="generated")], signed=True),
+            "contract_signed",
+        ),
+        (
+            dossier(documents=[document("material_contract", status="generated")]),
+            "draft",
+        ),
         (dossier(documents=[document("contract")], signed=True), "contract_signed"),
         (
             dossier(documents=[document("contract")], signed=True, paid=True),
