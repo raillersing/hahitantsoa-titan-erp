@@ -4,6 +4,8 @@ from datetime import datetime, timedelta
 import pytest
 from django.utils import timezone
 
+from document_gate_fixtures import prepare_paid_dossier
+
 from apps.customers.models import Customer
 from apps.documents.models import DocumentInstance, DocumentInstanceStatus
 from apps.inventory.models import InventoryItem, InventoryStockMovement, InventoryStockMovementType
@@ -219,6 +221,7 @@ def test_delivery_note_issuance_creates_one_outbound_movement_and_updates_stock(
     User = get_user_model()
     actor = User.objects.create_user(username="staff_dispatch", password="p", is_staff=True)
     draft = _reservation_draft()
+    prepare_paid_dossier(draft, actor=actor, invoice=True)
     item = InventoryItem.objects.create(
         name="Chaise",
         kind="material",
@@ -264,6 +267,7 @@ def test_delivery_note_issuance_rejects_insufficient_stock_without_movement():
     User = get_user_model()
     actor = User.objects.create_user(username="staff_no_stock", password="p", is_staff=True)
     draft = _reservation_draft()
+    prepare_paid_dossier(draft, actor=actor, invoice=True)
     item = InventoryItem.objects.create(
         name="Table",
         kind="material",
@@ -590,6 +594,7 @@ def completed_handover_event():
     User = get_user_model()
     actor = User.objects.create_user(username="staff_ho", password="p", is_staff=True)
     draft = _reservation_draft()
+    prepare_paid_dossier(draft, actor=actor, invoice=True)
     event = create_logistics_event(
         actor=actor,
         reservation_draft=draft,
