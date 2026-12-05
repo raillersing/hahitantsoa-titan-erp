@@ -861,12 +861,12 @@ export default function ReservationDetailPage({
 
   const proformaInstance =
     proformaHistory.currentOfficialVersion?.instance ||
-    proformaHistory.latestVersion?.instance ||
+    proformaHistory.latestUsableVersion?.instance ||
     documentInstances.find(
       (di) =>
         (di.document_type?.toLowerCase() === "proforma" ||
           di.template_key?.toLowerCase().includes("proforma")) &&
-        di.status !== "voided",
+        (di.status === "generated" || di.status === "issued"),
     );
 
   const handleCreateProformaRevision = async () => {
