@@ -1,4 +1,5 @@
 """Read-only commercial lifecycle projection shared by Titan and Hahitantsoa."""
+
 from django.utils import timezone
 
 
