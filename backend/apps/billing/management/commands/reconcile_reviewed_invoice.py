@@ -9,7 +9,7 @@ from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.core.management.base import BaseCommand, CommandError
 
 from apps.billing.reconciliation import InvoiceReconciliationError, reconcile_reviewed_invoice
-from apps.identity.permissions import is_reservation_sensitive_actor
+from apps.identity.authorization import is_financial_operation_actor
 
 
 class Command(BaseCommand):
@@ -26,8 +26,8 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         try:
             actor = get_user_model().objects.get(username=options["actor"], is_active=True)
-            if not is_reservation_sensitive_actor(actor=actor):
-                raise CommandError("The audit actor lacks sensitive access.")
+            if not is_financial_operation_actor(actor=actor):
+                raise CommandError("The audit actor lacks financial access.")
             result = reconcile_reviewed_invoice(
                 document_id=options["document_id"],
                 invoice_id=options["invoice_id"],
