@@ -1,3 +1,4 @@
+import { DossierAttachmentsPanel } from "../components/DossierAttachmentsPanel";
 import { useLiveRefresh, optionalLiveRead } from "../useLiveRefresh";
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { AppScope } from "../App";
@@ -2624,6 +2625,7 @@ export default function ReservationDetailPage({
                   <span>Documents & Pièces contractuelles</span>
                   <span className="text-xs text-slate-500 font-normal">Aperçus et documents générés</span>
                 </h4>
+                <DossierAttachmentsPanel key={draft.id} domain="titan" dossierId={draft.id} customerId={draft.customer_id} canWrite={canSensitiveWrite} />
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                   {/* 1. Proforma */}
                   <div className="border border-slate-200 rounded-xl p-4 bg-slate-50/60 flex flex-col justify-between">
