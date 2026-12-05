@@ -61,7 +61,12 @@ def post_final_invoice(*, document, actor):
         or not document.document_reference
         or amount is None
         or amount <= 0
+        or amount >= Decimal("10000000000")
         or amount != dossier.total_amount
+        or dossier.status != "confirmed"
+        or not dossier.contract_signed_at
+        or not dossier.required_deposit_received_at
+        or not dossier.confirmed_at
         or not getattr(actor, "pk", None)
     ):
         return defer("missing_or_inconsistent_issuance_snapshot")
