@@ -4963,7 +4963,16 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                         min="1"
                         step="1"
                         value={amendmentGuestCount}
-                        onChange={(e) => setAmendmentGuestCount(Math.max(1, Math.trunc(Number(e.target.value) || 1)))}
+                        onChange={(e) => {
+                          const next = Math.max(1, Math.trunc(Number(e.target.value) || 1));
+                          if (commercialTerms) {
+                            const included = Number(commercialTerms.included_guest_count);
+                            const rate = Number(commercialTerms.excess_guest_amount);
+                            const delta = (Math.max(next - included, 0) - Math.max(amendmentGuestCount - included, 0)) * rate;
+                            setAmendmentVenuePrice((price) => Math.max(0, price + delta));
+                          }
+                          setAmendmentGuestCount(next);
+                        }}
                         className="w-full rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-sm font-bold text-slate-600"
                       />
                       <span className="text-[11px] text-slate-500 mt-1 block">
