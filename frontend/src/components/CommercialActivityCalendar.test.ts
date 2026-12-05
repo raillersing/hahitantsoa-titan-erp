@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activityDate, aggregateActivity } from "./CommercialActivityCalendar";
+import { activityDate, aggregateActivity, summarizeActivity } from "./CommercialActivityCalendar";
 import type { DocumentInstanceListItem, Payment } from "../types";
 
 const doc = (overrides: Partial<DocumentInstanceListItem> = {}) => ({
@@ -34,5 +34,23 @@ describe("commercial activity calendar", () => {
       payment({ id: "p5", paid_at: null }),
     ], "titan");
     expect(rows.get("2026-12-06")).toEqual({ proformas: 1, transactions: 2, received: 12345, refunds: 1025 });
+  });
+});
+
+
+it("includes both ends of custom ranges spanning calendar months", () => {
+  const days = aggregateActivity([
+    doc({ id: "a", issued_at: "2026-11-30T10:00:00Z" }),
+    doc({ id: "b", issued_at: "2026-12-01T10:00:00Z" }),
+    doc({ id: "c", issued_at: "2026-12-02T10:00:00Z" }),
+  ], [
+    payment({ id: "a", paid_at: "2026-11-30T10:00:00Z" }),
+    payment({ id: "b", paid_at: "2026-12-01T10:00:00Z", payment_kind: "refund" }),
+  ], "all");
+  expect(summarizeActivity(days, "2026-11-30", "2026-12-01")).toEqual({
+    proformas: 2, transactions: 2, received: 12345, refunds: 12345,
+  });
+  expect(summarizeActivity(days, "2026-12-01", "2026-12-01")).toEqual({
+    proformas: 1, transactions: 1, received: 0, refunds: 12345,
   });
 });
