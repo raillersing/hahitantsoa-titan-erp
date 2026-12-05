@@ -1204,6 +1204,20 @@ def generate_document_instance_pdf(
     locked_instance = _get_locked_document_instance(document_instance_id=document_instance.id)
 
     if (
+        locked_instance.template_key in {"titan.invoice.v1", "hahitantsoa.invoice.v1"}
+        and locked_instance.invoice_amount_snapshot is not None
+        and locked_instance.pdf_generated_at is not None
+        and locked_instance.pdf_storage_path
+        and locked_instance.pdf_content_checksum
+    ):
+        if not default_storage.exists(locked_instance.pdf_storage_path):
+            raise DocumentPDFGenerationError(
+                "The issued invoice PDF is missing; restore the original artifact.",
+                code="issued_invoice_artifact_missing",
+            )
+        return locked_instance
+
+    if (
         locked_instance.document_type == "proforma"
         and locked_instance.issued_at is not None
         and locked_instance.valid_until is not None
