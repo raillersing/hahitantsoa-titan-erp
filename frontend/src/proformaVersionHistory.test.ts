@@ -207,7 +207,7 @@ describe("proformaVersionHistory", () => {
 
   it("keeps the previous readable proforma when a new amendment revision is unfinished", () => {
     const original = makeProformaDoc({ id: "original", status: "issued", created_at: "2026-06-01T09:00:00Z" });
-    const unfinished = makeProformaDoc({ id: "unfinished", status: "prepared", created_at: "2026-06-15T11:00:00Z", amendment_sequence: 1, storage_path: null });
+    const unfinished = makeProformaDoc({ id: "unfinished", status: "prepared", created_at: "2026-06-15T11:00:00Z", amendment_sequence: 1, storage_path: undefined });
     const history = buildProformaVersionHistory({
       documentInstances: [original, unfinished],
       isConfirmed: true,
