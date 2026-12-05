@@ -1202,6 +1202,7 @@ def generate_document_instance_pdf(
     from django.core.files.storage import default_storage
 
     locked_instance = _get_locked_document_instance(document_instance_id=document_instance.id)
+    already_had_pdf = bool(locked_instance.pdf_generated_at or locked_instance.pdf_storage_path)
 
     if (
         locked_instance.template_key in {"titan.invoice.v1", "hahitantsoa.invoice.v1"}
@@ -1305,7 +1306,10 @@ def generate_document_instance_pdf(
         update_fields.extend(["issued_at", "valid_until", "status"])
     locked_instance.save(update_fields=update_fields)
 
-    if locked_instance.template_key in {"titan.invoice.v1", "hahitantsoa.invoice.v1"}:
+    if not already_had_pdf and locked_instance.template_key in {
+        "titan.invoice.v1",
+        "hahitantsoa.invoice.v1",
+    }:
         from apps.billing.final_invoice import post_final_invoice
 
         post_final_invoice(document=locked_instance, actor=actor)
