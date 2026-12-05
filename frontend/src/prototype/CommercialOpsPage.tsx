@@ -104,9 +104,19 @@ function paymentMethodLabel(method: string): string {
     case "mobile_money":
       return "Mobile Money";
     case "bank_transfer":
+    case "virement":
       return "Virement bancaire";
     case "check":
+    case "cheque":
       return "Chèque";
+    case "mvola":
+      return "MVola";
+    case "orange_money":
+      return "Orange Money";
+    case "taptap_send":
+      return "TapTap Send";
+    case "versement":
+      return "Versement";
     case "card":
       return "Carte Bancaire";
     default:
@@ -253,7 +263,7 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
     );
 
     const totalCollected = payments
-      .filter((p) => p.payment_status === "confirmed")
+      .filter((p) => p.payment_status === "confirmed" || p.payment_status === "reconciled")
       .reduce((acc, p) => acc + (Number.parseFloat(String(p.amount)) || 0), 0);
 
     const settledInvoicesCount = invoices.filter((i) => i.invoice_status === "settled").length;
@@ -460,7 +470,12 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
 
   const filteredPayments = useMemo(() => {
     return payments.filter((p) => {
-      if (paymentMethodFilter !== "all" && p.payment_method !== paymentMethodFilter) {
+      const methodGroup: Record<string, string[]> = {
+        mobile_money: ["mobile_money", "mvola", "orange_money"],
+        bank_transfer: ["bank_transfer", "virement"],
+        cheque: ["cheque", "check"],
+      };
+      if (paymentMethodFilter !== "all" && !(methodGroup[paymentMethodFilter] ?? [paymentMethodFilter]).includes(p.payment_method)) {
         return false;
       }
       const q = searchQuery.toLowerCase().trim();
@@ -1311,7 +1326,10 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
                 { id: "cash", label: "Espèces (Caisse)" },
                 { id: "mobile_money", label: "Mobile Money" },
                 { id: "bank_transfer", label: "Virement" },
-                { id: "check", label: "Chèque" },
+                { id: "cheque", label: "Chèque" },
+                { id: "taptap_send", label: "TapTap Send" },
+                { id: "versement", label: "Versement" },
+                { id: "other", label: "Autre" },
               ].map((m) => (
                 <button
                   key={m.id}
@@ -1398,12 +1416,12 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
                           <td className="py-3.5 px-4 text-center">
                             <span
                               className={`px-2.5 py-0.5 rounded-full font-bold text-[10px] ${
-                                p.payment_status === "confirmed"
+                                (p.payment_status === "confirmed" || p.payment_status === "reconciled")
                                   ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
                                   : "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
                               }`}
                             >
-                              {p.payment_status === "confirmed" ? "Confirmé" : "En cours"}
+                              {({ confirmed: "Confirmé", reconciled: "Rapproché", pending: "En cours", failed: "Échoué", cancelled: "Annulé" } as Record<string, string>)[p.payment_status] ?? p.payment_status}
                             </span>
                           </td>
                         </tr>
