@@ -955,8 +955,10 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
           .then((draft) => {
             if (requestId !== routeRequestRef.current) return;
             draftInitializingRef.current = false;
-            if (draft.status === 'confirmed' || draft.contract_signed_at) {
-              const errMsg = "Ce dossier Titan est déjà confirmé et son contrat est validé. Les modifications directes sont interdites : veuillez utiliser un avenant officiel.";
+            if (draft.status !== 'draft' || draft.contract_signed_at !== null) {
+              const errMsg = draft.status === 'confirmed'
+                ? "Ce dossier Titan est déjà confirmé. Les modifications directes sont interdites : veuillez utiliser un avenant officiel."
+                : "Ce dossier Titan est signé, non modifiable ou son état de signature n’a pas pu être vérifié. Consultez le dossier enregistré.";
               setEditingDraftContext(prev => ({ ...prev, loading: false, error: errMsg }));
               showToastMsg(errMsg, 'error');
               return;
@@ -1417,7 +1419,7 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
           ? !("prerequisite_status" in persistedSnapshot &&
               persistedSnapshot.prerequisite_status?.contract?.marker_present === false &&
               persistedSnapshot.prerequisite_status?.contract?.truth_present === false)
-          : ("contract_signed_at" in persistedSnapshot && Boolean(persistedSnapshot.contract_signed_at)))
+          : !("contract_signed_at" in persistedSnapshot && persistedSnapshot.contract_signed_at === null))
       );
       if (persistedDraftLocked) throw new Error("Ce dossier n’est plus modifiable directement ou son état de signature n’a pas pu être vérifié. Ouvrez son dossier pour consulter les actions autorisées.");
       const files = server ? serverFiles : await readDraftFiles(draftKey).catch(() => { setDraftWarning("Les champs sont conservés. Les fichiers devront être sélectionnés à nouveau."); return {} as Record<string, File>; });

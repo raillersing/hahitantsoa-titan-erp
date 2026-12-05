@@ -1695,6 +1695,7 @@ describe('ReservationNewPage', () => {
       customer_id: 'CUST-001',
       public_reference: 'T-100/2026',
       status: 'draft',
+      contract_signed_at: null,
       start_at: '2026-08-10T08:00:00Z',
       end_at: '2026-08-12T20:00:00Z',
       notes: 'Usage standard - Destination 1',
@@ -1859,6 +1860,38 @@ describe('ReservationNewPage', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/état de signature|plus modifiable/i);
     expect(localStorage.getItem('prototypeReservationDraft:operator')).toBe(local);
     expect(getHahitantsoaEventDraftPayments).not.toHaveBeenCalled();
+    expect(updateWizardSession).not.toHaveBeenCalled();
+    expect(recordConfirmedDeposit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { status: 'cancelled', contract_signed_at: null },
+    { status: 'draft', contract_signed_at: '2026-08-01T10:00:00Z' },
+    { status: 'draft' },
+  ])('refuse la modification Titan lorsque le dossier est verrouillé ou non vérifiable (%j)', async (serverState) => {
+    vi.mocked(getReservationDraft).mockResolvedValue({ id: 'TITAN-LOCKED', ...serverState } as never);
+    render(<ReservationNewPage onNavigate={mockNavigate} param="edit-titan/TITAN-LOCKED" />);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/non modifiable|état de signature/i);
+    expect(screen.queryByRole('button', { name: /Émettre la nouvelle révision/i })).not.toBeInTheDocument();
+    expect(updateReservationDraft).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { status: 'cancelled', contract_signed_at: null },
+    { status: 'draft', contract_signed_at: '2026-08-01T10:00:00Z' },
+    { status: 'draft' },
+  ])('préserve le secours local si le dossier Titan est verrouillé ou non vérifiable (%j)', async (serverState) => {
+    const local = JSON.stringify({ step: 1, path: 'client_first', clientMode: 'new', newClient: { name: 'Saisie Titan préservée' } });
+    localStorage.setItem('prototypeReservationDraft:operator', local);
+    const session = { id: 'titan-locked', client_key: 'remote-key', version: 3, step: 9, domain: 'titan', status: 'active', updated_at: '2026-11-07T10:00:00Z', state: { step: 9, domain: 'titan', selectedClientId: 'CUST-002', prospectProformaEmission: { domain: 'titan', draftId: 'TITAN-LOCKED', htmlGenerated: true } }, files: [] };
+    vi.mocked(getWizardSessions).mockResolvedValue([session] as never);
+    vi.mocked(getWizardSession).mockResolvedValue(session as never);
+    vi.mocked(getReservationDraft).mockResolvedValue({ id: 'TITAN-LOCKED', ...serverState } as never);
+    render(<ReservationNewPage currentUserId="operator" onNavigate={mockNavigate} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Reprendre cette version serveur' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/plus modifiable|état de signature/i);
+    expect(localStorage.getItem('prototypeReservationDraft:operator')).toBe(local);
+    expect(getPayments).not.toHaveBeenCalled();
     expect(updateWizardSession).not.toHaveBeenCalled();
     expect(recordConfirmedDeposit).not.toHaveBeenCalled();
   });
@@ -2149,6 +2182,7 @@ describe('ReservationNewPage', () => {
       customer_id: 'CUST-001',
       public_reference: 'T-100/2026',
       status: 'draft',
+      contract_signed_at: null,
       start_at: '2026-08-10T08:00:00Z',
       end_at: '2026-08-12T20:00:00Z',
       delivery_fee: '50000.00',
