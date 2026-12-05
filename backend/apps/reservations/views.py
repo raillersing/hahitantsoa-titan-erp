@@ -533,6 +533,14 @@ class ReservationDraftDocumentPreviewAPIView(APIView):
             )
 
         draft = get_object_or_404(active_reservation_drafts(), pk=pk)
+        from apps.documents.authorization import DOCUMENT_BLOCKER_MESSAGES, document_action_blocker
+
+        blocker = document_action_blocker(draft, template_key)
+        if blocker:
+            return Response(
+                {"detail": DOCUMENT_BLOCKER_MESSAGES[blocker], "code": blocker},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         try:
             html_content = preview_reservation_draft_document_html(
                 reservation_draft=draft,
@@ -543,4 +551,8 @@ class ReservationDraftDocumentPreviewAPIView(APIView):
                 {"detail": str(error), "code": error.code},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        return HttpResponse(html_content, content_type="text/html; charset=utf-8")
+        return HttpResponse(
+            html_content,
+            content_type="text/html; charset=utf-8",
+            headers={"Cache-Control": "private, no-store, no-transform"},
+        )
