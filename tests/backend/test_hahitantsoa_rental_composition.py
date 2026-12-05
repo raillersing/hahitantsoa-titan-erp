@@ -4,6 +4,8 @@ from html import unescape
 import pytest
 from django.utils import timezone
 
+from document_gate_fixtures import prepare_paid_dossier
+
 from apps.customers.models import Customer
 from apps.documents.runtime import (
     generate_document_instance_html,
@@ -89,6 +91,8 @@ def test_terms_defaults_and_event_copy_are_isolated(draft):
     ["hahitantsoa.proforma.v1", "hahitantsoa.invoice.v1", "hahitantsoa.delivery_note.v1"],
 )
 def test_composition_document_preview_and_first_generation_snapshot(draft, template_key):
+    if template_key != "hahitantsoa.proforma.v1":
+        prepare_paid_dossier(draft, invoice=template_key == "hahitantsoa.delivery_note.v1")
     document = create_document_instance_from_hahitantsoa_event_draft(
         event_draft=draft, template_key=template_key
     )
