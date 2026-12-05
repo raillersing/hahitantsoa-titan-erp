@@ -48,10 +48,20 @@ export function aggregateActivity(documents: DocumentInstanceListItem[], payment
 const money = (cents: number) => (cents / 100).toLocaleString("fr-FR", { maximumFractionDigits: 2 }) + " Ar";
 const blank: Activity = { proformas: 0, transactions: 0, received: 0, refunds: 0 };
 
+export function summarizeActivity(days: Map<string, Activity>, start: string, end: string): Activity {
+  return [...days.entries()].filter(([key]) => key >= start && key <= end).reduce((sum, [, row]) => ({
+    proformas: sum.proformas + row.proformas, transactions: sum.transactions + row.transactions,
+    received: sum.received + row.received, refunds: sum.refunds + row.refunds,
+  }), { ...blank });
+}
+
 export default function CommercialActivityCalendar() {
   const [open, setOpen] = useState(false);
   const [month, setMonth] = useState(() => activityDate(new Date().toISOString())!.slice(0, 7));
   const [domain, setDomain] = useState<Domain>("all");
+  const [rangeMode, setRangeMode] = useState<"month" | "custom">("month");
+  const [fromDate, setFromDate] = useState(() => activityDate(new Date().toISOString())!);
+  const [toDate, setToDate] = useState(() => activityDate(new Date().toISOString())!);
   const [selected, setSelected] = useState<string | null>(null);
   const [docs, setDocs] = useState<DocumentInstanceListItem[] | null>(null);
   const [payments, setPayments] = useState<Payment[] | null>(null);
@@ -79,10 +89,12 @@ export default function CommercialActivityCalendar() {
   const [year, monthNumber] = month.split("-").map(Number);
   const count = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
   const offset = (new Date(Date.UTC(year, monthNumber - 1, 1)).getUTCDay() + 6) % 7;
-  const totals = [...days.entries()].filter(([key]) => key.startsWith(month + "-")).reduce((sum, [, row]) => ({
-    proformas: sum.proformas + row.proformas, transactions: sum.transactions + row.transactions,
-    received: sum.received + row.received, refunds: sum.refunds + row.refunds,
-  }), { ...blank });
+  const rangeStart = rangeMode === "month" ? `${month}-01` : fromDate;
+  const rangeEnd = rangeMode === "month" ? `${month}-${String(count).padStart(2, "0")}` : toDate;
+  const validRange = Boolean(rangeStart && rangeEnd && rangeStart <= rangeEnd);
+  const totals = validRange ? summarizeActivity(days, rangeStart, rangeEnd) : blank;
+  const reportDocs = docs !== null && validRange;
+  const reportPayments = payments !== null && validRange;
 
   return <section className="mb-6 rounded-2xl border border-slate-200 bg-white p-5">
     <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="w-full text-left font-bold text-slate-800">
@@ -90,18 +102,26 @@ export default function CommercialActivityCalendar() {
     </button>
     {open && <div className="mt-4 space-y-4">
       <div className="flex flex-wrap gap-3">
-        <label className="text-sm">Mois <input aria-label="Mois du calendrier" type="month" value={month} onChange={(e) => { if (e.target.value) { setMonth(e.target.value); setSelected(null); } }} className="rounded border p-2" /></label>
+        <label className="text-sm">Période <select aria-label="Période statistique" value={rangeMode} onChange={(e) => { setRangeMode(e.target.value as "month" | "custom"); setSelected(null); }} className="rounded border p-2"><option value="month">Mois du calendrier</option><option value="custom">Personnalisée</option></select></label>
+        {rangeMode === "custom" && <>
+          <label className="text-sm">Du <input aria-label="Début de période" type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} className="rounded border p-2" /></label>
+          <label className="text-sm">Au <input aria-label="Fin de période" type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} className="rounded border p-2" /></label>
+        </>}
+        <label className="text-sm">Mois affiché <input aria-label="Mois du calendrier" type="month" value={month} onChange={(e) => { if (e.target.value) { setMonth(e.target.value); setSelected(null); } }} className="rounded border p-2" /></label>
         <label className="text-sm">Volet <select value={domain} onChange={(e) => setDomain(e.target.value as Domain)} className="rounded border p-2"><option value="all">Tous</option><option value="titan">Titan</option><option value="hahitantsoa">Hahitantsoa</option></select></label>
         <button type="button" className="text-sm text-indigo-700 underline" onClick={() => setRetry((n) => n + 1)}>Actualiser</button>
       </div>
       {loading ? <p className="text-sm">Chargement du calendrier…</p> : <>
         {(!docs || !payments) && <p className="text-sm text-amber-700" role="alert">Certaines données sont indisponibles. Les indicateurs concernés ne sont pas calculés.</p>}
+        {!validRange && <p role="alert" className="text-sm text-rose-700">Choisissez une période valide : la date de début doit précéder ou égaler la date de fin.</p>}
+        {validRange && <p className="text-sm font-medium">Statistiques du {rangeStart} au {rangeEnd} inclus.</p>}
         <div className="grid grid-cols-2 gap-2 text-sm md:grid-cols-4">
-          <div>Proformas émis <strong className="block">{docs ? totals.proformas : "—"}</strong></div>
-          <div>Transactions validées <strong className="block">{payments ? totals.transactions : "—"}</strong></div>
-          <div>Encaissements bruts <strong className="block">{payments ? money(totals.received) : "—"}</strong></div>
-          <div>Remboursements <strong className="block">{payments ? money(totals.refunds) : "—"}</strong></div>
+          <div>Proformas émis <strong className="block">{reportDocs ? totals.proformas : "—"}</strong></div>
+          <div>Transactions validées <strong className="block">{reportPayments ? totals.transactions : "—"}</strong></div>
+          <div>Encaissements bruts <strong className="block">{reportPayments ? money(totals.received) : "—"}</strong></div>
+          <div>Remboursements <strong className="block">{reportPayments ? money(totals.refunds) : "—"}</strong></div>
         </div>
+        <p className="text-xs text-slate-500">Détail journalier du mois affiché (indépendant de la période statistique personnalisée).</p>
         <div className="grid grid-cols-7 gap-1">
           {["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"].map((label) => <span key={label} className="text-center text-xs text-slate-500">{label}</span>)}
           {Array.from({ length: offset }, (_, i) => <span key={`offset-${i}`} />)}
