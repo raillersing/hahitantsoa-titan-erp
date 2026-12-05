@@ -161,7 +161,7 @@ class ReservationDraftListCreateAPIView(generics.ListCreateAPIView):
     serializer_class = ReservationDraftSerializer
 
     def get_queryset(self):
-        qs = active_reservation_drafts()
+        qs = active_reservation_drafts().prefetch_related("document_instances")
         status_param = self.request.query_params.get("status")
         if status_param:
             qs = qs.filter(status=status_param)
