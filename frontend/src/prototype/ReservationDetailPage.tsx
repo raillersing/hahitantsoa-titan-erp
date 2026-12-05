@@ -910,9 +910,9 @@ export default function ReservationDetailPage({
     (draft?.status === "confirmed" || Boolean(draft?.contract_signed_at) || Boolean(titanContractInstance)) &&
     !titanInvoiceInstance;
 
+  const hasIssuedTitanInvoice = Boolean(titanInvoiceInstance && (titanInvoiceInstance.status === "issued" || (titanInvoiceInstance.status === "generated" && titanInvoiceInstance.pdf_generated_at && titanInvoiceInstance.pdf_storage_path)));
   const canGenerateDeliveryNote =
-    (draft?.status === "confirmed" || Boolean(draft?.contract_signed_at) || Boolean(titanContractInstance)) &&
-    !titanDeliveryNoteInstance;
+    (draft?.commercial_status ?? draft?.status) === "confirmed" && hasIssuedTitanInvoice && !titanDeliveryNoteInstance;
 
   const handleGenerateInvoice = async () => {
     if (!draft) return;
@@ -951,6 +951,10 @@ export default function ReservationDetailPage({
 
   const handleGenerateDeliveryNote = async () => {
     if (!draft) return;
+    if (!hasIssuedTitanInvoice || remainingAmount > 0 || (draft.commercial_status ?? draft.status) !== "confirmed") {
+      showToast("Le bon de livraison nécessite une réservation confirmée, intégralement soldée et une facture émise.", "warning");
+      return;
+    }
     setActionLoading("generate-delivery-note");
     try {
       let instance = titanDeliveryNoteInstance;
@@ -1416,7 +1420,7 @@ export default function ReservationDetailPage({
 
   // Total paid for rent only (excluding caution!)
   const paidAmount = payments
-    .filter((p) => p.payment_kind !== "caution")
+    .filter((p) => ["deposit", "date_reservation", "balance", "night_security"].includes(p.payment_kind ?? ""))
     .reduce((total, payment) => total + payment.amount, 0);
 
   const confirmedDepositAmount =
@@ -2888,7 +2892,8 @@ export default function ReservationDetailPage({
                             })
                           }
                           className="p-2 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors cursor-pointer"
-                          title="Aperçu de la facture"
+                          disabled={remainingAmount > 0 && !hasIssuedTitanInvoice}
+                          title={remainingAmount > 0 && !hasIssuedTitanInvoice ? "Paiement intégral requis" : "Aperçu de la facture"}
                         >
                           <i className="fa-solid fa-eye text-base"></i>
                         </button>
@@ -3023,7 +3028,8 @@ export default function ReservationDetailPage({
                             })
                           }
                           className="p-2 text-slate-400 hover:text-cyan-600 hover:bg-cyan-50 rounded-lg transition-colors cursor-pointer"
-                          title="Aperçu du bon de livraison"
+                          disabled={!hasIssuedTitanInvoice && !titanDeliveryNoteInstance}
+                          title={!hasIssuedTitanInvoice && !titanDeliveryNoteInstance ? "Facture émise requise" : "Aperçu du bon de livraison"}
                         >
                           <i className="fa-solid fa-eye text-base"></i>
                         </button>
@@ -3064,7 +3070,7 @@ export default function ReservationDetailPage({
                             <button
                               type="button"
                               onClick={() => void handleGenerateDeliveryNote()}
-                              disabled={actionLoading === "generate-delivery-note"}
+                              disabled={actionLoading === "generate-delivery-note" || remainingAmount > 0}
                               className="px-3 py-1.5 bg-cyan-600 hover:bg-cyan-700 text-white rounded-lg text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer"
                             >
                               <i className={`fa-solid ${actionLoading === "generate-delivery-note" ? "fa-spinner fa-spin" : "fa-file-lines"}`}></i>
@@ -3383,7 +3389,7 @@ export default function ReservationDetailPage({
                           <button
                             type="button"
                             onClick={() => void handleGenerateDeliveryNote()}
-                            disabled={actionLoading === "generate-delivery-note"}
+                            disabled={actionLoading === "generate-delivery-note" || remainingAmount > 0}
                             className="px-3 py-1.5 bg-cyan-600 hover:bg-cyan-700 text-white rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs"
                           >
                             <i className={`fa-solid ${actionLoading === "generate-delivery-note" ? "fa-spinner fa-spin" : "fa-file-lines"}`}></i>
