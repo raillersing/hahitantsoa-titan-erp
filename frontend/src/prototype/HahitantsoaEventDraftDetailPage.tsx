@@ -1,3 +1,4 @@
+import { DossierAttachmentsPanel } from "../components/DossierAttachmentsPanel";
 import { useLiveRefresh, optionalLiveRead } from "../useLiveRefresh";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -3043,6 +3044,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                 <span className="text-xs font-bold text-slate-600">{documents.length} document(s) enregistré(s)</span>
               </div>
 
+                <DossierAttachmentsPanel key={draft.id} domain="hahitantsoa" dossierId={draft.id} customerId={draft.customer_id} canWrite={canSensitiveWrite} />
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 {/* Proforma */}
                 <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 flex flex-col justify-between">
