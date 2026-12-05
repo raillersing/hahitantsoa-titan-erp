@@ -1,7 +1,9 @@
 """Explicit reconciliation of a reviewed final PDF with an existing billing invoice."""
 
 from decimal import Decimal
+from hashlib import sha256
 
+from django.core.files.storage import default_storage
 from django.db import transaction
 
 from apps.audit.services import record_audit_event_on_commit
@@ -36,6 +38,15 @@ def reconcile_reviewed_invoice(
         raise InvoiceReconciliationError("A generated final invoice PDF is required.")
     if document.pdf_content_checksum != reviewed_checksum:
         raise InvoiceReconciliationError("The reviewed PDF checksum does not match.")
+    digest = sha256()
+    try:
+        with default_storage.open(document.pdf_storage_path, "rb") as artifact:
+            for chunk in iter(lambda: artifact.read(65536), b""):
+                digest.update(chunk)
+    except (OSError, ValueError) as exc:
+        raise InvoiceReconciliationError("The issued PDF is unavailable.") from exc
+    if digest.hexdigest() != reviewed_checksum:
+        raise InvoiceReconciliationError("The stored PDF content does not match its checksum.")
     if (
         invoice.source_kind != BillingInvoiceSourceKind.COMMERCIAL_CLOSEOUT
         or invoice.invoice_status == BillingInvoiceStatus.CANCELLED
