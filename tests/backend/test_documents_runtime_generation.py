@@ -12,6 +12,8 @@ from test_documents_document_instance_foundation import (
 )
 
 import apps.documents.runtime as runtime_module
+from document_gate_fixtures import prepare_paid_dossier
+
 from apps.documents.models import DocumentInstanceStatus
 from apps.documents.runtime import (
     DocumentRuntimeGenerationError,
@@ -80,6 +82,7 @@ def test_invoice_period_snapshot_survives_event_changes(option):
     draft = _hahitantsoa_event_draft_with_line()
     draft.duration_option = option
     draft.save(update_fields=["duration_option"])
+    prepare_paid_dossier(draft)
     instance = create_document_instance_from_hahitantsoa_event_draft(
         event_draft=draft, template_key="hahitantsoa.invoice.v1"
     )
@@ -97,6 +100,7 @@ def test_invoice_period_snapshot_survives_event_changes(option):
 
 def test_unrendered_legacy_invoice_captures_period_only_on_first_generation():
     draft = _hahitantsoa_event_draft_with_line()
+    prepare_paid_dossier(draft)
     instance = create_document_instance_from_hahitantsoa_event_draft(
         event_draft=draft, template_key="hahitantsoa.invoice.v1"
     )
@@ -115,6 +119,7 @@ def test_unrendered_legacy_invoice_captures_period_only_on_first_generation():
 
 def test_rendered_legacy_invoice_does_not_fabricate_historical_period():
     draft = _hahitantsoa_event_draft_with_line()
+    prepare_paid_dossier(draft)
     instance = create_document_instance_from_hahitantsoa_event_draft(
         event_draft=draft, template_key="hahitantsoa.invoice.v1"
     )
@@ -139,6 +144,7 @@ def test_rendered_legacy_invoice_does_not_fabricate_historical_period():
 )
 def test_malformed_invoice_period_returns_controlled_generation_error(snapshot):
     draft = _hahitantsoa_event_draft_with_line()
+    prepare_paid_dossier(draft)
     instance = create_document_instance_from_hahitantsoa_event_draft(
         event_draft=draft, template_key="hahitantsoa.invoice.v1"
     )
