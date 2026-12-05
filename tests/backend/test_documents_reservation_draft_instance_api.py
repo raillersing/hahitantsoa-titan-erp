@@ -94,6 +94,18 @@ def _draft_with_line() -> ReservationDraft:
     return draft
 
 
+@pytest.mark.parametrize("template_key", ["titan.invoice.v1", "titan.delivery_note.v1"])
+def test_final_document_preview_rejects_unconfirmed_dossier(sensitive_client, template_key):
+    draft = _draft_with_line()
+    response = sensitive_client.get(
+        f"/api/v1/reservations/drafts/{draft.id}/document-preview/",
+        {"template_key": template_key},
+    )
+    assert response.status_code == 400
+    assert response.json()["code"] == "document_requires_confirmed_reservation"
+    assert not draft.document_instances.exists()
+
+
 def _list_url(draft_id) -> str:
     return f"/api/v1/documents/reservation-drafts/{draft_id}/instances/"
 
