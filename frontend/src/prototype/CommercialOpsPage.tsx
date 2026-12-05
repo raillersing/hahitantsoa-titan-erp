@@ -263,8 +263,10 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
       0,
     );
 
-    const totalCollected = payments
-      .filter((p) => p.payment_status === "confirmed" || p.payment_status === "reconciled")
+    const validatedPayments = payments.filter((p) => p.payment_status === "confirmed" || p.payment_status === "reconciled");
+    const totalCollected = validatedPayments.filter((p) => p.payment_kind !== "refund")
+      .reduce((acc, p) => acc + (Number.parseFloat(String(p.amount)) || 0), 0);
+    const totalRefunded = validatedPayments.filter((p) => p.payment_kind === "refund")
       .reduce((acc, p) => acc + (Number.parseFloat(String(p.amount)) || 0), 0);
 
     const settledInvoicesCount = invoices.filter((i) => i.invoice_status === "settled").length;
@@ -313,7 +315,9 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
 
     return {
       totalInvoiced,
+      activeInvoiceCount: activeInvoices.length,
       totalCollected,
+      totalRefunded,
       totalOutstanding,
       settledInvoicesCount,
       openInvoicesCount,
@@ -699,7 +703,7 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
               <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
                 {invoicesUnavailable
                   ? "Données de facturation indisponibles"
-                  : `${invoices.length} document(s) émis · toutes périodes`}
+                  : `${kpis.activeInvoiceCount} facture(s) non annulée(s) · toutes périodes`}
               </p>
             </div>
           </div>
@@ -747,11 +751,12 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
                   </span>
                 ) : (
                   <span>
-                    Taux de recouvrement : <strong>{kpis.recoveryRate}%</strong> (paiements confirmés / factures émises · toutes périodes)
+                    Taux de recouvrement : <strong>{kpis.recoveryRate}%</strong> (montants imputés aux factures non annulées · toutes périodes)
                   </span>
                 )}
               </p>
             </div>
+            {!paymentsUnavailable && <p className="mt-2 text-xs text-slate-600 dark:text-slate-400">Remboursements : {formatAmount(kpis.totalRefunded)} Ar · Net : {formatAmount(kpis.totalCollected - kpis.totalRefunded)} Ar</p>}
           </div>
           <button
             type="button"
