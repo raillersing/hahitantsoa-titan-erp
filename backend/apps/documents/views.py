@@ -667,7 +667,8 @@ class DocumentInstancePrivateArtifactAPIView(APIView):
             document_action_blocker,
         )
 
-        if instance.template_key in FINAL_INVOICE_KEYS | DELIVERY_NOTE_KEYS:
+        is_final_document = instance.template_key in FINAL_INVOICE_KEYS | DELIVERY_NOTE_KEYS
+        if is_final_document:
             # Preserve access to already-issued historical PDFs, but never turn a GET
             # into an unauthorized new invoice or delivery-note generation.
             has_issued_pdf = bool(
@@ -693,6 +694,8 @@ class DocumentInstancePrivateArtifactAPIView(APIView):
             raise Http404("Document instance is not generated.")
 
         if not instance.storage_path or not default_storage.exists(instance.storage_path):
+            if is_final_document and has_issued_pdf:
+                raise Http404("Historical HTML artifact is missing; use the issued PDF.")
             from apps.documents.runtime import generate_document_instance_html
 
             try:
