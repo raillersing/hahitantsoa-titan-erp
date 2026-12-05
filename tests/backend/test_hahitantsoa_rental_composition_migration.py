@@ -4,7 +4,6 @@ import pytest
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
 from django.utils import timezone
-
 from document_gate_fixtures import prepare_paid_dossier
 
 from apps.customers.models import Customer
