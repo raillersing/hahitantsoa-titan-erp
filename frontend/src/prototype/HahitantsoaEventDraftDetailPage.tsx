@@ -1318,6 +1318,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
           notes: fullNotes,
           changed_event_type: changedEventType,
           changed_rental_type: backendRentalType,
+          ...(amendmentGuestCount !== (draft.guest_count ?? 1) ? { changed_guest_count: amendmentGuestCount } : {}),
           ...(amendmentDurationOption !== currentHahitantsoaDurationOption(draft)
             ? { changed_duration_option: amendmentDurationOption }
             : {}),
@@ -1345,6 +1346,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
         // Unconfirmed draft (brouillon / devis): direct draft update
         await updateHahitantsoaEventDraft(param, {
           rental_type: backendRentalType,
+          ...(amendmentGuestCount !== (draft.guest_count ?? 1) ? { guest_count: amendmentGuestCount } : {}),
           duration_option: amendmentDurationOption,
           space_rental_amount: amendmentVenuePrice,
           venue_name: amendmentVenueName.trim(),
@@ -1405,7 +1407,12 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
   const docMap = useMemo(() => {
     const map = new Map<string, DocumentInstance>();
     for (const doc of documents) {
-      map.set(doc.template_key, doc);
+      if (doc.status === "voided") continue;
+      const previous = map.get(doc.template_key);
+      const rank = (d: DocumentInstance) => d.status === "issued" || d.pdf_storage_path ? 2 : d.status === "generated" ? 1 : 0;
+      if (!previous || rank(doc) > rank(previous) || (rank(doc) === rank(previous) && new Date(doc.created_at).getTime() >= new Date(previous.created_at).getTime())) {
+        map.set(doc.template_key, doc);
+      }
     }
     return map;
   }, [documents]);
@@ -4468,7 +4475,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                           <div>
                             <span className="text-[10px] font-bold text-slate-400 uppercase block">Convives Révisés</span>
                             <span className="font-bold text-slate-800">
-                              {am.changed_guest_count ? `${am.changed_guest_count} invités` : "Inchangé"}
+                              {am.changed_guest_count != null ? `${am.changed_guest_count} invités` : "Inchangé"}
                             </span>
                           </div>
                           <div>
@@ -4954,14 +4961,13 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                       <input
                         type="number"
                         min="1"
-                        step="10"
+                        step="1"
                         value={amendmentGuestCount}
-                        readOnly
-                        aria-readonly="true"
+                        onChange={(e) => setAmendmentGuestCount(Math.max(1, Math.trunc(Number(e.target.value) || 1)))}
                         className="w-full rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-sm font-bold text-slate-600"
                       />
                       <span className="text-[11px] text-slate-500 mt-1 block">
-                        Valeur du dossier, non modifiable par avenant. Les montants sont recalculés par le serveur après application.
+                        Nombre de convives modifiable. Vérifiez le tarif de location négocié avant validation.
                       </span>
                     </div>
                   </div>
