@@ -56,6 +56,8 @@ def post_final_invoice(*, document, actor):
     amount = document.invoice_amount_snapshot
     if (
         document.status != "generated"
+        or document.document_type != "invoice"
+        or dossier.is_deleted
         or not document.pdf_generated_at
         or not document.pdf_storage_path
         or not document.pdf_content_checksum
@@ -71,9 +73,10 @@ def post_final_invoice(*, document, actor):
         or not is_financial_operation_actor(actor=actor)
     ):
         return defer("missing_or_inconsistent_issuance_snapshot")
-    if BillingInvoice.objects.filter(
+    existing = BillingInvoice.objects.filter(
         **scope, source_kind=BillingInvoiceSourceKind.COMMERCIAL_CLOSEOUT
-    ).exclude(invoice_status=BillingInvoiceStatus.CANCELLED).exists():
+    ).exclude(invoice_status=BillingInvoiceStatus.CANCELLED)
+    if existing.exists():
         return defer("existing_commercial_invoice")
     if BillingInvoice.objects.filter(number=document.document_reference).exists():
         return defer("invoice_number_already_used")
