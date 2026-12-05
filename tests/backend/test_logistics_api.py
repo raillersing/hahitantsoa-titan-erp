@@ -4,7 +4,6 @@ import pytest
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.utils import timezone
-
 from document_gate_fixtures import prepare_paid_dossier
 
 from apps.identity.roles import IdentityRole
