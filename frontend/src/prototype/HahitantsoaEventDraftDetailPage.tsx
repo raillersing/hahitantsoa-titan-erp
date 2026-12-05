@@ -797,6 +797,10 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
       setError("La facture définitive ne peut être émise tant que le dossier n'est pas intégralement soldé.");
       return;
     }
+    if (templateKey === "hahitantsoa.delivery_note.v1" && (!hasIssuedInvoice || remainingTotalAmount > 0 || (draft?.commercial_status ?? draft?.status) !== "confirmed")) {
+      setError("Le bon de livraison nécessite une réservation confirmée, intégralement soldée et une facture émise.");
+      return;
+    }
     setBusy(`generate-${templateKey}`);
     setError(null);
     setActionNotice(null);
@@ -918,8 +922,8 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
     const fromPayments = payments
       .filter(
         (p) =>
-          p.payment_kind !== "caution" &&
-          (p.payment_status === "confirmed" || p.payment_status === "reconciled" || !p.payment_status),
+          ["deposit", "date_reservation", "balance", "night_security"].includes(p.payment_kind) &&
+          (p.payment_status === "confirmed" || p.payment_status === "reconciled"),
       )
       .reduce((sum, p) => sum + Number(p.amount || 0), 0);
     return fromPayments > 0 ? fromPayments : 0;
@@ -1425,6 +1429,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
   const refundReceiptDoc = docMap.get("shared.payment_refund_receipt.v1");
   const amendmentDoc = docMap.get("hahitantsoa.contract_amendment.v1");
   const invoiceDoc = docMap.get("hahitantsoa.invoice.v1");
+  const hasIssuedInvoice = Boolean(invoiceDoc && (invoiceDoc.status === "issued" || (invoiceDoc.status === "generated" && invoiceDoc.pdf_generated_at && invoiceDoc.pdf_storage_path)));
 
   const standardCautionAmount = cautionAmount;
   const cautionPayment = useMemo(() => {
@@ -3267,6 +3272,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                   <div className="mt-4 pt-3 border-t border-slate-200 flex items-center gap-2">
                     <button
                       type="button"
+                      disabled={remainingTotalAmount > 0 && !hasIssuedInvoice}
                       onClick={() => setPreviewModal({
                         title: "Facture Officielle Hahitantsoa",
                         documentInstanceId: invoiceDoc?.id,
@@ -3416,6 +3422,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                   <div className="mt-4 pt-3 border-t border-slate-200 flex items-center gap-2">
                     <button
                       type="button"
+                      disabled={!hasIssuedInvoice && !deliveryNoteDoc}
                       onClick={() => setPreviewModal({
                         title: "Bon de Livraison Hahitantsoa",
                         documentInstanceId: deliveryNoteDoc?.id,
@@ -3430,7 +3437,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                       <button
                         type="button"
                         onClick={() => void generateDocument("hahitantsoa.delivery_note.v1", "Bon de livraison")}
-                        disabled={busy !== null}
+                        disabled={busy !== null || !hasIssuedInvoice || remainingTotalAmount > 0}
                         className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
                       >
                         Générer
@@ -3654,6 +3661,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
+                    disabled={!hasIssuedInvoice && !deliveryNoteDoc}
                     onClick={() => setPreviewModal({
                       title: "Bon de Livraison / Sortie Hahitantsoa",
                       documentInstanceId: deliveryNoteDoc?.id,
@@ -3667,7 +3675,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                   {!deliveryNoteDoc && (
                     <button
                       type="button"
-                      disabled={busy !== null}
+                      disabled={busy !== null || !hasIssuedInvoice || remainingTotalAmount > 0}
                       onClick={() => void generateDocument("hahitantsoa.delivery_note.v1", "Bon de livraison")}
                       className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 font-bold text-white hover:bg-emerald-700 disabled:opacity-50 text-xs shadow-sm transition-colors"
                     >
