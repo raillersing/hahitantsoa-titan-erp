@@ -426,7 +426,7 @@ export default function PlanningPage({ onNavigate }: PlanningPageProps) {
           raw: draft,
         });
 
-        if (draft.required_deposit_amount && !draft.required_deposit_received_at && draft.status !== "cancelled") {
+        if (draft.contract_signed_at && Number(draft.required_deposit_amount) > 0 && !draft.required_deposit_received_at && draft.status === "draft") {
           events.push({
             id: `pay-deposit-${draft.id}`,
             category: "payment_due",
@@ -450,6 +450,7 @@ export default function PlanningPage({ onNavigate }: PlanningPageProps) {
       const confirmedHahitantsoa = eventDrafts.filter((d) => d.status === "confirmed");
 
       for (const draft of eventDrafts) {
+        if (draft.status === "archived") continue;
         const startAt = new Date(draft.start_at);
         const endAt = new Date(draft.end_at);
         let statusLabel = hahitantsoaPlanningStatus(draft.status);
@@ -506,12 +507,12 @@ export default function PlanningPage({ onNavigate }: PlanningPageProps) {
           raw: draft,
         });
 
-        if (draft.payment_schedule?.first_installment_due_on) {
+        if (draft.status === "confirmed" && draft.payment_schedule?.first_installment_due_on) {
           events.push({
             id: `pay-hah-dep-${draft.id}`,
             category: "payment_due",
-            title: `Acompte — ${draft.public_reference}`,
-            subtitle: `Acompte 50% attendu pour ${draft.event_name}`,
+            title: `Versement contractuel — ${draft.public_reference}`,
+            subtitle: `Versement contractuel pour ${draft.event_name}`,
             customerName: draft.customer_display_name,
             customerId: draft.customer_id,
             startAt: new Date(draft.payment_schedule.first_installment_due_on),
@@ -525,7 +526,7 @@ export default function PlanningPage({ onNavigate }: PlanningPageProps) {
             raw: draft,
           });
         }
-        if (draft.payment_schedule?.second_installment_due_on) {
+        if (draft.status === "confirmed" && draft.payment_schedule?.second_installment_due_on) {
           events.push({
             id: `pay-hah-bal-${draft.id}`,
             category: "payment_due",
