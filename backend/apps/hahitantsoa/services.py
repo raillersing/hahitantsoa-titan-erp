@@ -381,7 +381,10 @@ def apply_hahitantsoa_event_draft_amendment_request(
         # F09: If duration option changed, recalculate space_rental_amount
         # only if no explicit space_rental_amount was provided.
         if (
-            (locked_request.changed_duration_option or locked_request.changed_guest_count is not None)
+            (
+                locked_request.changed_duration_option
+                or locked_request.changed_guest_count is not None
+            )
             and locked_request.changed_space_rental_amount is None
         ):
             locked_event_draft.space_rental_amount = calculate_space_rental_amount(
