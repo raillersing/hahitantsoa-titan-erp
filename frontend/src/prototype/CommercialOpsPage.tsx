@@ -257,7 +257,8 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
   /* -------------------------------------------------------------------------- */
 
   const kpis = useMemo(() => {
-    const totalInvoiced = invoices.reduce(
+    const activeInvoices = invoices.filter((invoice) => invoice.invoice_status !== "cancelled");
+    const totalInvoiced = activeInvoices.reduce(
       (acc, inv) => acc + (Number.parseFloat(String(inv.amount)) || 0),
       0,
     );
@@ -290,7 +291,7 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
           ? p.reservation_draft === d.id
           : p.hahitantsoa_event_draft === d.id,
       );
-      const paid = pays.reduce((sum, p) => sum + (Number.parseFloat(String(p.amount)) || 0), 0);
+      const paid = pays.filter((p) => (p.payment_status === "confirmed" || p.payment_status === "reconciled") && ["deposit", "date_reservation", "balance", "night_security"].includes(p.payment_kind)).reduce((sum, p) => sum + (Number.parseFloat(String(p.amount)) || 0), 0);
       totalDossiersPaid += paid;
 
       const remaining = Math.max(0, tot - paid);
@@ -303,9 +304,12 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
       }
     });
 
-    const totalOutstanding = Math.max(0, totalInvoiced - totalCollected);
+    const totalOutstanding = activeInvoices.reduce((sum, invoice) => {
+      if (invoice.invoice_status === "settled") return sum;
+      return sum + Math.max(0, Number(invoice.remaining_balance ?? invoice.amount) || 0);
+    }, 0);
     const recoveryRate: number | null =
-      totalInvoiced > 0 ? Math.min(100, Math.round((totalCollected / totalInvoiced) * 100)) : null;
+      totalInvoiced > 0 ? Math.max(0, Math.min(100, Math.round(((totalInvoiced - totalOutstanding) / totalInvoiced) * 100))) : null;
 
     return {
       totalInvoiced,
@@ -389,17 +393,18 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
     const now = new Date();
 
     const processDossier = (d: any, domain: "titan" | "hahitantsoa") => {
+      if (!["confirmed", "contract_signed", "confirmation_pending"].includes(d.commercial_status ?? d.status)) return;
       const tot = Number.parseFloat(String(d.total_amount || d.space_rental_amount || "0"));
       if (tot <= 0) return;
 
       const pays = payments.filter((p) =>
         domain === "titan" ? p.reservation_draft === d.id : p.hahitantsoa_event_draft === d.id,
       );
-      const paid = pays.reduce((sum, p) => sum + (Number.parseFloat(String(p.amount)) || 0), 0);
+      const paid = pays.filter((p) => (p.payment_status === "confirmed" || p.payment_status === "reconciled") && ["deposit", "date_reservation", "balance", "night_security"].includes(p.payment_kind)).reduce((sum, p) => sum + (Number.parseFloat(String(p.amount)) || 0), 0);
       const remaining = Math.max(0, tot - paid);
 
       const requiredDep =
-        Number.parseFloat(String(d.required_deposit_amount || "0")) || Math.round(tot * 0.5);
+        Number.parseFloat(String(d.required_deposit_amount ?? "0")) || 0;
 
       const eventDate = d.start_at ? new Date(d.start_at) : null;
       const daysRemaining = eventDate
