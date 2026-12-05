@@ -136,8 +136,11 @@ def setup_automatic_posting(reviewed_invoice, amounts):
         total_amount=Decimal("1250.00"),
         status="confirmed",
         contract_signed_at=now,
+        contract_signed_by=actor,
         required_deposit_received_at=now,
+        required_deposit_received_by=actor,
         confirmed_at=now,
+        confirmed_by=actor,
     )
     document.invoice_amount_snapshot = Decimal("1250.00")
     document.save(update_fields=["invoice_amount_snapshot"])
@@ -182,8 +185,37 @@ def test_automatic_posting_defers_non_exact_payment_totals(reviewed_invoice):
 
 
 def test_automatic_posting_defers_existing_commercial_invoice(reviewed_invoice):
-    document, existing, actor = reviewed_invoice
-    document.invoice_amount_snapshot = existing.amount
-    document.save(update_fields=["invoice_amount_snapshot"])
+    document, actor = setup_automatic_posting(reviewed_invoice, ("1250.00",))
+    BillingInvoice.objects.create(
+        reservation_draft_id=document.reservation_draft_id,
+        hahitantsoa_event_draft_id=document.hahitantsoa_event_draft_id,
+        source_kind="commercial_closeout",
+        amount=Decimal("1250.00"),
+        issued_at=document.pdf_generated_at,
+    )
     assert post_final_invoice(document=document, actor=actor) is None
+    assert BillingInvoice.objects.count() == 1
+
+
+def test_manual_closeout_cannot_duplicate_posted_final_invoice(reviewed_invoice):
+    from apps.billing.services import (
+        BillingLifecycleError,
+        issue_billing_invoice_for_commercial_closeout,
+        issue_billing_invoice_for_hahitantsoa_closeout,
+    )
+
+    document, actor = setup_automatic_posting(reviewed_invoice, ("1250.00",))
+    post_final_invoice(document=document, actor=actor)
+    with pytest.raises(BillingLifecycleError) as error:
+        if document.reservation_draft_id:
+            issue_billing_invoice_for_commercial_closeout(
+                reservation_draft=document.reservation_draft, amount=Decimal("1250"), actor=actor
+            )
+        else:
+            issue_billing_invoice_for_hahitantsoa_closeout(
+                hahitantsoa_event_draft=document.hahitantsoa_event_draft,
+                amount=Decimal("1250"),
+                actor=actor,
+            )
+    assert error.value.code == "billing_invoice_already_exists"
     assert BillingInvoice.objects.count() == 1
