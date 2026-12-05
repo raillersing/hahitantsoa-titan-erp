@@ -1503,6 +1503,22 @@ export function getDossierAttachments(
   return getAuthenticatedJson(`/api/v1/documents/attachments/?${key}=${encodeURIComponent(id)}`, signal);
 }
 
+export type LibraryAttachment = UploadedAttachment & {
+  customer_name: string;
+  dossier_reference: string;
+};
+
+export function getAttachmentLibrary(
+  filters: { scope: string; search: string; category: string; offset: number },
+  signal?: AbortSignal,
+): Promise<{ count: number; results: LibraryAttachment[] }> {
+  const query = new URLSearchParams({
+    scope: filters.scope, search: filters.search, category: filters.category,
+    offset: String(filters.offset), limit: "25",
+  });
+  return getAuthenticatedJson(`/api/v1/documents/attachments/library/?${query}`, signal);
+}
+
 export async function downloadAttachment(
   id: string,
   signal?: AbortSignal,
