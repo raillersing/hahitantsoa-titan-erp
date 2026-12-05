@@ -684,6 +684,23 @@ def issue_billing_invoice_for_commercial_closeout(
             code="dossier_already_closed",
         )
 
+    reservation_draft = type(reservation_draft).objects.select_for_update().get(
+        pk=reservation_draft.pk
+    )
+    if (
+        BillingInvoice.objects.filter(
+            reservation_draft=reservation_draft,
+            source_kind=BillingInvoiceSourceKind.COMMERCIAL_CLOSEOUT,
+            document_instance__template_key__in=("titan.invoice.v1", "hahitantsoa.invoice.v1"),
+        )
+        .exclude(invoice_status=BillingInvoiceStatus.CANCELLED)
+        .exists()
+    ):
+        raise BillingLifecycleError(
+            "Une facture finale est déjà comptabilisée pour ce dossier.",
+            code=BILLING_INVOICE_ALREADY_EXISTS,
+        )
+
     actor_id = getattr(actor, "pk", None)
     invoice = BillingInvoice.objects.create(
         excess_receivable=None,
@@ -735,6 +752,23 @@ def issue_billing_invoice_for_hahitantsoa_closeout(
         raise BillingLifecycleError(
             "Cet événement est clôturé. Aucune facture ne peut être émise post-clôture.",
             code="dossier_already_closed",
+        )
+
+    hahitantsoa_event_draft = type(hahitantsoa_event_draft).objects.select_for_update().get(
+        pk=hahitantsoa_event_draft.pk
+    )
+    if (
+        BillingInvoice.objects.filter(
+            hahitantsoa_event_draft=hahitantsoa_event_draft,
+            source_kind=BillingInvoiceSourceKind.COMMERCIAL_CLOSEOUT,
+            document_instance__template_key__in=("titan.invoice.v1", "hahitantsoa.invoice.v1"),
+        )
+        .exclude(invoice_status=BillingInvoiceStatus.CANCELLED)
+        .exists()
+    ):
+        raise BillingLifecycleError(
+            "Une facture finale est déjà comptabilisée pour ce dossier.",
+            code=BILLING_INVOICE_ALREADY_EXISTS,
         )
 
     actor_id = getattr(actor, "pk", None)
