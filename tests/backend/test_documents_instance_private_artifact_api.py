@@ -229,6 +229,7 @@ def test_private_artifact_api_success(
     assert response.status_code == 200
     assert response.content.decode("utf-8") == html_content
     assert response.headers["Content-Type"] == "text/html; charset=utf-8"
+    assert response.headers["Cache-Control"] == "private, no-store, no-transform"
 
     # Verify audit event was recorded
     audit_event = AuditEvent.objects.filter(
