@@ -264,7 +264,13 @@ function isEventOnDay(event: UnifiedPlanningEvent, day: Date): boolean {
   return evStart <= dayEnd && evEnd >= dayStart;
 }
 
+function commercialPlanningLabel(status: string | undefined): string | undefined {
+  return ({ proforma_issued: "Proforma émis", contract_issued: "Contrat émis", contract_signed: "Contrat signé — versement attendu", contract_expired: "Contrat expiré", confirmation_pending: "Confirmation en attente", confirmation_incomplete: "À vérifier", draft: "Demande de proforma", confirmed: "Confirmé", cancelled: "Annulé" } as Record<string, string>)[status ?? ""];
+}
+
 function planningStatusLabel(draft: ReservationDraft): string {
+  const label = commercialPlanningLabel(draft.commercial_status);
+  if (label) return label;
   if (draft.status === "cancelled") return "Annulé";
   if (draft.confirmed_at) return "Confirmé";
   if (draft.required_deposit_received_at) return "Dépôt reçu";
@@ -359,6 +365,7 @@ function getMonthChipStyle(event: UnifiedPlanningEvent): { chipBg: string; chipT
 export default function PlanningPage({ onNavigate }: PlanningPageProps) {
   const [currentDate, setCurrentDate] = useState<Date>(() => new Date());
   const [viewMode, setViewMode] = useState<ViewMode>("week");
+  const [planningMode, setPlanningMode] = useState<"operational" | "commercial" | "financial">("operational");
   const [categoryFilter, setCategoryFilter] = useState<PlanningCategory | "all">("all");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [hahitantsoaDurationFilter, setHahitantsoaDurationFilter] = useState<HahitantsoaDurationFilter>("all");
@@ -401,6 +408,7 @@ export default function PlanningPage({ onNavigate }: PlanningPageProps) {
       const events: UnifiedPlanningEvent[] = [];
 
       for (const draft of reservationDrafts) {
+        if (["archived", "proforma_expired", "cancelled"].includes(draft.commercial_status ?? draft.status)) continue;
         const startAt = new Date(draft.start_at);
         const endAt = new Date(draft.end_at);
         const statusLabel = planningStatusLabel(draft);
@@ -415,7 +423,7 @@ export default function PlanningPage({ onNavigate }: PlanningPageProps) {
           startAt,
           endAt,
           status: statusLabel,
-          statusKind: draft.status === "cancelled" ? "cancelled" : draft.confirmed_at ? "confirmed" : "draft",
+          statusKind: (draft.commercial_status ?? draft.status) === "confirmed" ? "confirmed" : "draft",
           location: "Enlèvement magasin / Dépôt",
           resourceCount: draft.lines?.length ?? 0,
           reference: draft.public_reference,
@@ -447,19 +455,20 @@ export default function PlanningPage({ onNavigate }: PlanningPageProps) {
         }
       }
 
-      const confirmedHahitantsoa = eventDrafts.filter((d) => d.status === "confirmed");
+      const confirmedHahitantsoa = eventDrafts.filter((d) => (d.commercial_status ?? d.status) === "confirmed");
 
       for (const draft of eventDrafts) {
-        if (draft.status === "archived") continue;
+        if (["archived", "proforma_expired", "cancelled"].includes(draft.commercial_status ?? draft.status)) continue;
+        const isConfirmed = (draft.commercial_status ?? draft.status) === "confirmed";
         const startAt = new Date(draft.start_at);
         const endAt = new Date(draft.end_at);
         let statusLabel = hahitantsoaPlanningStatus(draft.status);
-        let statusKind: UnifiedPlanningEvent["statusKind"] = draft.status === "confirmed" ? "confirmed" : "draft";
+        let statusKind: UnifiedPlanningEvent["statusKind"] = isConfirmed ? "confirmed" : "draft";
         let isConflicted = false;
         let conflictingWith: string | undefined = undefined;
         let conflictingWithEventName: string | undefined = undefined;
 
-        if (draft.status !== "confirmed") {
+        if (!isConfirmed) {
           const draftVenue = (draft.venue_name || "Salle principale").trim().toLowerCase();
           const overlap = confirmedHahitantsoa.find((conf) => {
             if (conf.id === draft.id) return false;
@@ -476,7 +485,7 @@ export default function PlanningPage({ onNavigate }: PlanningPageProps) {
             conflictingWith = overlap.public_reference;
             conflictingWithEventName = overlap.event_name;
           } else {
-            statusLabel = "Option / Devis";
+            statusLabel = commercialPlanningLabel(draft.commercial_status) ?? "Option / Devis";
           }
         } else {
           statusLabel = "✓ Confirmé (Ferme)";
@@ -507,7 +516,7 @@ export default function PlanningPage({ onNavigate }: PlanningPageProps) {
           raw: draft,
         });
 
-        if (draft.status === "confirmed" && draft.payment_schedule?.first_installment_due_on) {
+        if (isConfirmed && draft.payment_schedule?.first_installment_due_on) {
           events.push({
             id: `pay-hah-dep-${draft.id}`,
             category: "payment_due",
@@ -526,7 +535,7 @@ export default function PlanningPage({ onNavigate }: PlanningPageProps) {
             raw: draft,
           });
         }
-        if (draft.status === "confirmed" && draft.payment_schedule?.second_installment_due_on) {
+        if (isConfirmed && draft.payment_schedule?.second_installment_due_on) {
           events.push({
             id: `pay-hah-bal-${draft.id}`,
             category: "payment_due",
@@ -644,8 +653,13 @@ export default function PlanningPage({ onNavigate }: PlanningPageProps) {
   useLiveRefresh(loadData, monday.toISOString());
 
   const allEvents = useMemo(
-    () => (itemsState.status === "loaded" ? itemsState.events : []),
-    [itemsState],
+    () => itemsState.status === "loaded" ? itemsState.events.filter((event) => {
+      const isDossier = event.category === "titan" || event.category === "hahitantsoa";
+      if (planningMode === "financial") return event.category === "payment_due";
+      if (planningMode === "commercial") return event.category === "visit" || (isDossier && event.statusKind !== "confirmed");
+      return event.category === "closed_day" || event.category === "logistics" || (isDossier && event.statusKind === "confirmed");
+    }) : [],
+    [itemsState, planningMode],
   );
 
   const filteredEvents = useMemo(() => {
@@ -977,6 +991,13 @@ export default function PlanningPage({ onNavigate }: PlanningPageProps) {
           </div>
         </div>
 
+        <div className="flex flex-wrap gap-2 pt-3" aria-label="Type de planning">
+          {(["operational", "commercial", "financial"] as const).map((mode) => (
+            <button key={mode} type="button" aria-pressed={planningMode === mode} onClick={() => { setPlanningMode(mode); setCategoryFilter("all"); setStatusFilter("all"); }} className={`px-3 py-1.5 rounded-lg text-xs font-bold ${planningMode === mode ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-700"}`}>
+              {{ operational: "Planning opérationnel", commercial: "Planning commercial", financial: "Planning financier" }[mode]}
+            </button>
+          ))}
+        </div>
         {/* Status Filter Bar (Confirmés vs Devis vs Conflits) */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
           <div className="flex flex-wrap items-center gap-1.5">
