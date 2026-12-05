@@ -23,11 +23,7 @@ def prepare_paid_dossier(draft, *, actor=None, invoice=False):
     draft.confirmed_by = actor
     draft.save()
     domain = "titan" if draft._meta.model_name == "reservationdraft" else "hahitantsoa"
-    scope = (
-        {"reservation_draft": draft}
-        if domain == "titan"
-        else {"hahitantsoa_event_draft": draft}
-    )
+    scope = {"reservation_draft": draft} if domain == "titan" else {"hahitantsoa_event_draft": draft}
     amount = draft.total_amount or Decimal("0.00")
     if amount > 0:
         Payment.objects.create(
