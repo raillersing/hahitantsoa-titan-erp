@@ -910,30 +910,38 @@ class HahitantsoaEventDraftDocumentInstanceListCreateAPIView(generics.ListCreate
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         event_draft = self.get_event_draft()
-        with transaction.atomic():
-            instance = create_document_instance_from_hahitantsoa_event_draft(
-                event_draft=event_draft,
-                template_key=serializer.validated_data["template_key"],
-                actor=request.user,
-                notes=serializer.validated_data.get("notes", ""),
-                proforma_validity_days=serializer.validated_data.get("proforma_validity_days"),
-                bank_profile=serializer.validated_data.get("bank_profile"),
-                document_date=serializer.validated_data.get("document_date"),
-            )
-            if serializer.validated_data["template_key"] == "hahitantsoa.delivery_note.v1":
-                checklist_exists = DocumentInstance.objects.filter(
-                    hahitantsoa_event_draft=event_draft,
-                    template_key="hahitantsoa.preparation_sheet.v1",
-                    status__in=("prepared", "generated", "issued"),
-                ).exists()
-                if not checklist_exists:
-                    create_document_instance_from_hahitantsoa_event_draft(
-                        event_draft=event_draft,
+        from apps.documents.commercial import CommercialDocumentContextError
+
+        try:
+            with transaction.atomic():
+                instance = create_document_instance_from_hahitantsoa_event_draft(
+                    event_draft=event_draft,
+                    template_key=serializer.validated_data["template_key"],
+                    actor=request.user,
+                    notes=serializer.validated_data.get("notes", ""),
+                    proforma_validity_days=serializer.validated_data.get("proforma_validity_days"),
+                    bank_profile=serializer.validated_data.get("bank_profile"),
+                    document_date=serializer.validated_data.get("document_date"),
+                )
+                if serializer.validated_data["template_key"] == "hahitantsoa.delivery_note.v1":
+                    checklist_exists = DocumentInstance.objects.filter(
+                        hahitantsoa_event_draft=event_draft,
                         template_key="hahitantsoa.preparation_sheet.v1",
-                        actor=request.user,
-                        notes="Checklist manuelle Hahitantsoa associée au bon de livraison.",
-                        bank_profile=serializer.validated_data.get("bank_profile"),
-                    )
+                        status__in=("prepared", "generated", "issued"),
+                    ).exists()
+                    if not checklist_exists:
+                        create_document_instance_from_hahitantsoa_event_draft(
+                            event_draft=event_draft,
+                            template_key="hahitantsoa.preparation_sheet.v1",
+                            actor=request.user,
+                            notes="Checklist manuelle Hahitantsoa associée au bon de livraison.",
+                            bank_profile=serializer.validated_data.get("bank_profile"),
+                        )
+        except CommercialDocumentContextError as error:
+            return Response(
+                {"detail": str(error), "code": error.code},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         return Response(
             HahitantsoaEventDraftDocumentInstanceSerializer(instance).data,
             status=status.HTTP_201_CREATED,
