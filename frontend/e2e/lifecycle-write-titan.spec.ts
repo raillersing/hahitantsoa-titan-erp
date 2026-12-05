@@ -185,3 +185,77 @@ test('Titan : l’assistant émet le contrat, signe avant le versement et persis
     expect.objectContaining({ template_key: 'titan.delivery_note.v1' }),
   ]));
 });
+
+test('Hahitantsoa : contrat et décharge générés sans paiement avant signature', async ({ page }) => {
+  await login(page);
+  const prematurePayments: string[] = [];
+  page.on('request', request => {
+    const pathname = new URL(request.url()).pathname;
+    if (request.method() === 'POST' && (
+      pathname === '/api/v1/payments/'
+      || pathname === '/api/v1/payments/deposits/record/'
+    )) {
+      prematurePayments.push(pathname);
+    }
+  });
+
+  await page.getByText('Commencer par le client', { exact: true }).click();
+  await page.locator('[data-testid^="client-select-"]').first().click();
+  await page.getByRole('button', { name: 'Continuer' }).click();
+  await page.getByRole('heading', { name: 'Hahitantsoa', exact: true }).click();
+  await page.getByRole('button', { name: 'Continuer' }).click();
+  await expect(page.getByRole('heading', { name: 'Détails Événement (Hahitantsoa)' })).toBeVisible();
+  const eventType = page.getByRole('combobox').filter({ has: page.getByRole('option', { name: 'Autre', exact: true }) });
+  await eventType.selectOption('Autre');
+  await page.getByPlaceholder("Préciser le type d'événement").fill('Événement de recette DEC-009');
+  const date = new Date();
+  date.setDate(date.getDate() + 21);
+  const day = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  await page.getByLabel('Date début événement').fill(day);
+  await expect(page.getByLabel('Date fin événement')).toHaveValue(day);
+  await page.getByRole('button', { name: 'Suivant (Services)', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Services Hahitantsoa' })).toBeVisible();
+
+  const persisted = page.waitForResponse(response =>
+    response.request().method() === 'POST'
+    && /^\/api\/v1\/reservations\/wizard-sessions\/[^/]+\/draft\/$/.test(new URL(response.url()).pathname)
+    && response.status() === 201,
+  );
+  await page.getByRole('button', { name: 'Vérifier le résumé' }).click();
+  const { draft } = await (await persisted).json() as { draft: { id: string; status: string } };
+  expect(draft.id).toBeTruthy();
+  expect(draft.status).toBe('draft');
+  const paymentListUrl = `/api/v1/payments/?hahitantsoa_event_draft_id=${encodeURIComponent(draft.id)}`;
+  const expectNoPayments = async () => {
+    const response = await page.request.get(paymentListUrl);
+    expect(response.ok()).toBe(true);
+    expect(await response.json()).toEqual([]);
+    expect(prematurePayments).toEqual([]);
+  };
+
+  await page.getByRole('button', { name: 'Générer Devis/Proforma' }).click();
+  await expect(page.getByRole('heading', { name: 'Aperçu Proforma' })).toBeVisible();
+  await page.getByRole('button', { name: 'Consulter les conditions financières' }).click();
+  await expect(page.getByRole('heading', { name: 'Conditions financières' })).toBeVisible();
+  await expectNoPayments();
+  await page.getByRole('button', { name: 'Passer à l’aperçu du contrat' }).click();
+  await expect(page.getByRole('heading', { name: 'Aperçu Contrat' })).toBeVisible();
+  await expectNoPayments();
+  await page.getByRole('button', { name: 'Générer le contrat et ouvrir le dossier' }).click();
+  await expect.poll(() => decodeURIComponent(new URL(page.url()).hash)).toBe(
+    `#reservation-detail/hahitantsoa:${draft.id}`,
+  );
+  await expectNoPayments();
+  await page.reload();
+  await expect.poll(() => decodeURIComponent(new URL(page.url()).hash)).toBe(
+    `#reservation-detail/hahitantsoa:${draft.id}`,
+  );
+  const documents = await page.request.get(`/api/v1/hahitantsoa/event-drafts/${draft.id}/documents/`);
+  expect(documents.ok()).toBe(true);
+  expect(await documents.json()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ template_key: 'hahitantsoa.proforma.v1' }),
+    expect.objectContaining({ template_key: 'hahitantsoa.contract.v1' }),
+    expect.objectContaining({ template_key: 'hahitantsoa.liability_release.v1' }),
+  ]));
+  await expectNoPayments();
+});
