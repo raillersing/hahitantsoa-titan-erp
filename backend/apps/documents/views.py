@@ -548,7 +548,11 @@ class DocumentTemplatePreviewAPIView(APIView):
             },
         )
 
-        return HttpResponse(html_content, content_type="text/html; charset=utf-8")
+        return HttpResponse(
+            html_content,
+            content_type="text/html; charset=utf-8",
+            headers={"Cache-Control": "private, no-store, no-transform"},
+        )
 
 
 class DocumentTemplatePreviewPDFAPIView(APIView):
@@ -657,6 +661,25 @@ class DocumentInstancePrivateArtifactAPIView(APIView):
         if instance is None or instance.status == DocumentInstanceStatus.VOIDED:
             raise Http404("Document instance not found.")
 
+        from apps.documents.authorization import (
+            DELIVERY_NOTE_KEYS,
+            FINAL_INVOICE_KEYS,
+            document_action_blocker,
+        )
+
+        if instance.template_key in FINAL_INVOICE_KEYS | DELIVERY_NOTE_KEYS:
+            # Preserve access to already-issued historical PDFs, but never turn a GET
+            # into an unauthorized new invoice or delivery-note generation.
+            has_issued_pdf = bool(
+                instance.pdf_generated_at
+                and instance.pdf_storage_path
+                and instance.pdf_content_checksum
+            )
+            if not has_issued_pdf:
+                dossier = instance.reservation_draft or instance.hahitantsoa_event_draft
+                if dossier is None or document_action_blocker(dossier, instance.template_key):
+                    raise Http404("Document artifact is not authorized.")
+
         if instance.status == DocumentInstanceStatus.PREPARED:
             from apps.documents.runtime import generate_document_instance_html
 
@@ -703,7 +726,11 @@ class DocumentInstancePrivateArtifactAPIView(APIView):
             },
         )
 
-        return HttpResponse(content, content_type="text/html; charset=utf-8")
+        return HttpResponse(
+            content,
+            content_type="text/html; charset=utf-8",
+            headers={"Cache-Control": "private, no-store, no-transform"},
+        )
 
 
 def active_reservation_drafts_for_document_runtime():
@@ -915,6 +942,7 @@ class DocumentInstancePDFRetrieveAPIView(APIView):
 
         pdf_file = default_storage.open(instance.pdf_storage_path)
         response = FileResponse(pdf_file, content_type="application/pdf")
+        response["Cache-Control"] = "private, no-store, no-transform"
         response["Content-Disposition"] = f'inline; filename="{instance.template_key}-{id}.pdf"'
         return response
 
