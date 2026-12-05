@@ -684,9 +684,7 @@ def issue_billing_invoice_for_commercial_closeout(
             code="dossier_already_closed",
         )
 
-    reservation_draft = type(reservation_draft).objects.select_for_update().get(
-        pk=reservation_draft.pk
-    )
+    reservation_draft = type(reservation_draft).objects.select_for_update().get(pk=reservation_draft.pk)
     if (
         BillingInvoice.objects.filter(
             reservation_draft=reservation_draft,
