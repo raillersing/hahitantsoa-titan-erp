@@ -210,6 +210,7 @@ const MOCK_HAHITANTSOA_DRAFTS: HahitantsoaEventDraft[] = [
     id: "hahi-draft-1",
     public_reference: "H-012/2026",
     status: "draft",
+    commercial_status: "contract_signed",
     customer_id: "cust-2",
     customer_display_name: "Marie Rasoa",
     event_name: "Mariage Marie & Paul",
