@@ -556,7 +556,11 @@ export default function PlanningPage({ onNavigate }: PlanningPageProps) {
         }
       }
 
+      const confirmedTitanIds = new Set(reservationDrafts.filter((d) => (d.commercial_status ?? d.status) === "confirmed").map((d) => d.id));
+      const confirmedHahitantsoaIds = new Set(confirmedHahitantsoa.map((d) => d.id));
       for (const log of logistics) {
+        if (log.reservation_draft && !confirmedTitanIds.has(log.reservation_draft)) continue;
+        if (log.hahitantsoa_event_draft && !confirmedHahitantsoaIds.has(log.hahitantsoa_event_draft)) continue;
         const startAt = new Date(log.scheduled_at || log.created_at);
         const opLabel = log.operation === "outbound" ? "Sortie / Livraison" : "Retour / Réception";
         const typeLabel =
