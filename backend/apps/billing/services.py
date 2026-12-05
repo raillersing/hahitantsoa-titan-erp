@@ -684,7 +684,8 @@ def issue_billing_invoice_for_commercial_closeout(
             code="dossier_already_closed",
         )
 
-    reservation_draft = type(reservation_draft).objects.select_for_update().get(pk=reservation_draft.pk)
+    draft_model = type(reservation_draft)
+    reservation_draft = draft_model.objects.select_for_update().get(pk=reservation_draft.pk)
     if (
         BillingInvoice.objects.filter(
             reservation_draft=reservation_draft,
@@ -752,9 +753,8 @@ def issue_billing_invoice_for_hahitantsoa_closeout(
             code="dossier_already_closed",
         )
 
-    hahitantsoa_event_draft = type(hahitantsoa_event_draft).objects.select_for_update().get(
-        pk=hahitantsoa_event_draft.pk
-    )
+    draft_model = type(hahitantsoa_event_draft)
+    hahitantsoa_event_draft = draft_model.objects.select_for_update().get(pk=hahitantsoa_event_draft.pk)
     if (
         BillingInvoice.objects.filter(
             hahitantsoa_event_draft=hahitantsoa_event_draft,
