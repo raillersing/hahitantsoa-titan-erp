@@ -1745,6 +1745,7 @@ describe('ReservationNewPage', () => {
   it('26. charge un brouillon Hahitantsoa existant via edit-hahitantsoa/:id avec prestations, émet une révision et propose le retour au dossier', async () => {
     vi.mocked(getHahitantsoaEventDraft).mockResolvedValue({
       id: 'EVENT-HAH-200',
+      prerequisite_status: { contract: { marker_present: false, truth_present: false } },
       customer_id: 'CUST-001',
       public_reference: 'HAH-200/2026',
       status: 'draft',
@@ -1802,6 +1803,42 @@ describe('ReservationNewPage', () => {
     fireEvent.click(returnDossierBtn);
 
     expect(mockNavigate).toHaveBeenCalledWith('reservation-detail', 'hahitantsoa:EVENT-HAH-200');
+  });
+
+  it.each([
+    { contract: { marker_present: true, truth_present: true } },
+    { contract: { marker_present: true, truth_present: false } },
+    undefined,
+  ])('refuse la modification Hahitantsoa si la signature est présente ou non vérifiable (%j)', async (prerequisiteStatus) => {
+    vi.mocked(getHahitantsoaEventDraft).mockResolvedValue({
+      id: 'EVENT-LOCKED',
+      status: 'draft',
+      prerequisite_status: prerequisiteStatus,
+    } as never);
+    render(<ReservationNewPage onNavigate={mockNavigate} param="edit-hahitantsoa/EVENT-LOCKED" />);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/état de signature|déjà signé/i);
+    expect(screen.queryByRole('button', { name: /Émettre la nouvelle révision/i })).not.toBeInTheDocument();
+    expect(updateHahitantsoaEventDraft).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { contract: { marker_present: true, truth_present: true } },
+    { contract: { marker_present: true, truth_present: false } },
+    undefined,
+  ])('préserve le secours local si le contrat Hahitantsoa est signé ou non vérifiable (%j)', async (prerequisiteStatus) => {
+    const local = JSON.stringify({ step: 1, path: 'client_first', clientMode: 'new', newClient: { name: 'Saisie préservée' } });
+    localStorage.setItem('prototypeReservationDraft:operator', local);
+    const session = { id: 'hahi-locked', client_key: 'remote-key', version: 3, step: 9, domain: 'hahitantsoa', status: 'active', updated_at: '2026-11-07T10:00:00Z', state: { step: 9, domain: 'hahitantsoa', selectedClientId: 'CUST-002', prospectProformaEmission: { domain: 'hahitantsoa', draftId: 'EVENT-LOCKED', htmlGenerated: true } }, files: [] };
+    vi.mocked(getWizardSessions).mockResolvedValue([session] as never);
+    vi.mocked(getWizardSession).mockResolvedValue(session as never);
+    vi.mocked(getHahitantsoaEventDraft).mockResolvedValue({ id: 'EVENT-LOCKED', status: 'draft', prerequisite_status: prerequisiteStatus } as never);
+    render(<ReservationNewPage currentUserId="operator" onNavigate={mockNavigate} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Reprendre cette version serveur' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/état de signature|plus modifiable/i);
+    expect(localStorage.getItem('prototypeReservationDraft:operator')).toBe(local);
+    expect(getHahitantsoaEventDraftPayments).not.toHaveBeenCalled();
+    expect(updateWizardSession).not.toHaveBeenCalled();
+    expect(recordConfirmedDeposit).not.toHaveBeenCalled();
   });
 
   it('27. refuse la modification d\'un brouillon Titan déjà confirmé', async () => {

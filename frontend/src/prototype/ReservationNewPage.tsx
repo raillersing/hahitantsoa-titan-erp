@@ -1027,8 +1027,8 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
           .then((draft) => {
             if (requestId !== routeRequestRef.current) return;
             draftInitializingRef.current = false;
-            if (draft.status === 'confirmed') {
-              const errMsg = "Cet événement Hahitantsoa est déjà confirmé et validé. Les modifications directes sont interdites : veuillez utiliser un avenant officiel.";
+            if (draft.status !== 'draft' || draft.prerequisite_status?.contract?.marker_present !== false || draft.prerequisite_status?.contract?.truth_present !== false) {
+              const errMsg = "Ce dossier Hahitantsoa est déjà signé, non modifiable ou son état de signature n’a pas pu être vérifié. Consultez le dossier et utilisez un avenant officiel si nécessaire.";
               setEditingDraftContext(prev => ({ ...prev, loading: false, error: errMsg }));
               showToastMsg(errMsg, 'error');
               return;
@@ -1399,7 +1399,15 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
       const savedDomain = data.editingDraftContext?.domain || data.domain;
       const persistedSnapshot = savedDraftId ? (savedDomain === "titan" ? await getReservationDraft(savedDraftId) : await getHahitantsoaEventDraft(savedDraftId)) : null;
       if (requestId !== routeRequestRef.current) return;
-      if (persistedSnapshot && (persistedSnapshot.status !== "draft" || ("contract_signed_at" in persistedSnapshot && persistedSnapshot.contract_signed_at))) throw new Error("Ce dossier n’est plus modifiable directement. Ouvrez son dossier pour consulter les actions autorisées.");
+      const persistedDraftLocked = persistedSnapshot && (
+        persistedSnapshot.status !== "draft" ||
+        (savedDomain === "hahitantsoa"
+          ? !("prerequisite_status" in persistedSnapshot &&
+              persistedSnapshot.prerequisite_status?.contract?.marker_present === false &&
+              persistedSnapshot.prerequisite_status?.contract?.truth_present === false)
+          : ("contract_signed_at" in persistedSnapshot && Boolean(persistedSnapshot.contract_signed_at)))
+      );
+      if (persistedDraftLocked) throw new Error("Ce dossier n’est plus modifiable directement ou son état de signature n’a pas pu être vérifié. Ouvrez son dossier pour consulter les actions autorisées.");
       const files = server ? serverFiles : await readDraftFiles(draftKey).catch(() => { setDraftWarning("Les champs sont conservés. Les fichiers devront être sélectionnés à nouveau."); return {} as Record<string, File>; });
       if (requestId !== routeRequestRef.current) return;
       const resumedStep = Number.isInteger(data.step) ? Math.max(0, Math.min(9, data.step)) : 0;
@@ -1410,7 +1418,7 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
           ? await getHahitantsoaEventDraftPayments(data.prospectProformaEmission.draftId)
           : await getPayments(data.prospectProformaEmission.draftId);
         if (requestId !== routeRequestRef.current) return;
-        if (!persistedSnapshot || persistedSnapshot.status !== "draft" || ("contract_signed_at" in persistedSnapshot && persistedSnapshot.contract_signed_at)) throw new Error("Ce dossier est déjà signé ou n’est plus un brouillon. Consultez le dossier enregistré.");
+        if (!persistedSnapshot || persistedDraftLocked) throw new Error("Ce dossier est déjà signé ou n’est plus un brouillon. Consultez le dossier enregistré.");
         const confirmed = rows.filter(row => row.payment_status === "confirmed" || row.payment_status === "reconciled");
         restoredPayments = confirmed.map(row => ({ id: row.id, amount: Number(row.amount), method: row.payment_method, receiptDocumentId: row.receipt_document?.id }));
         depositCovered = restoredPayments.reduce((sum, row) => sum + row.amount, 0) >= Number(persistedSnapshot.required_deposit_amount ?? Number.POSITIVE_INFINITY);
