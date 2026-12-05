@@ -7,6 +7,7 @@ from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
 from django.utils import timezone
 
+from apps.billing.final_invoice import post_final_invoice
 from apps.billing.models import BillingInvoice
 from apps.billing.reconciliation import InvoiceReconciliationError, reconcile_reviewed_invoice
 from apps.customers.models import Customer
@@ -124,3 +125,65 @@ def test_reconciliation_requires_financial_access(reviewed_invoice, django_user_
         review(document, invoice, user, apply=True)
     invoice.refresh_from_db()
     assert invoice.document_instance_id is None
+
+
+def setup_automatic_posting(reviewed_invoice, amounts):
+    document, previous, actor = reviewed_invoice
+    previous.delete()
+    dossier = document.reservation_draft or document.hahitantsoa_event_draft
+    now = document.pdf_generated_at
+    type(dossier).objects.filter(pk=dossier.pk).update(
+        total_amount=Decimal("1250.00"),
+        status="confirmed",
+        contract_signed_at=now,
+        required_deposit_received_at=now,
+        confirmed_at=now,
+    )
+    document.invoice_amount_snapshot = Decimal("1250.00")
+    document.save(update_fields=["invoice_amount_snapshot"])
+    for index, amount in enumerate(amounts):
+        Payment.objects.create(
+            reservation_draft_id=document.reservation_draft_id,
+            hahitantsoa_event_draft_id=document.hahitantsoa_event_draft_id,
+            payment_kind="deposit" if index == 0 else "balance",
+            payment_method="cash",
+            payment_status="confirmed",
+            amount=Decimal(amount),
+            paid_at=now,
+            confirmed_at=now,
+            confirmed_by=actor,
+        )
+    return document, actor
+
+
+@pytest.mark.parametrize("amounts", [("1250.00",), ("500.00", "750.00")])
+def test_automatic_posting_reuses_existing_payments_once(reviewed_invoice, amounts):
+    document, actor = setup_automatic_posting(reviewed_invoice, amounts)
+    invoice = post_final_invoice(document=document, actor=actor)
+    assert invoice.amount == Decimal("1250.00")
+    assert invoice.number == document.document_reference
+    assert invoice.invoice_status == "settled"
+    assert post_final_invoice(document=document, actor=actor).pk == invoice.pk
+    assert BillingInvoice.objects.count() == 1
+    assert Payment.objects.count() == len(amounts)
+    if len(amounts) == 1:
+        assert invoice.settlement.amount == invoice.amount
+    else:
+        installment = invoice.installments.get()
+        assert installment.paid_amount == invoice.amount
+        assert installment.allocations.count() == len(amounts)
+
+
+def test_automatic_posting_defers_non_exact_payment_totals(reviewed_invoice):
+    document, actor = setup_automatic_posting(reviewed_invoice, ("1300.00",))
+    assert post_final_invoice(document=document, actor=actor) is None
+    assert BillingInvoice.objects.count() == 0
+    assert Payment.objects.count() == 1
+
+
+def test_automatic_posting_defers_existing_commercial_invoice(reviewed_invoice):
+    document, existing, actor = reviewed_invoice
+    document.invoice_amount_snapshot = existing.amount
+    document.save(update_fields=["invoice_amount_snapshot"])
+    assert post_final_invoice(document=document, actor=actor) is None
+    assert BillingInvoice.objects.count() == 1
