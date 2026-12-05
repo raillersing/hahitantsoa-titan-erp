@@ -259,7 +259,7 @@ class HahitantsoaEventDraftListCreateAPIView(generics.ListCreateAPIView):
     serializer_class = HahitantsoaEventDraftSerializer
 
     def get_queryset(self):
-        qs = visible_hahitantsoa_event_drafts(user=self.request.user)
+        qs = visible_hahitantsoa_event_drafts(user=self.request.user).prefetch_related("document_instances")
         status_param = self.request.query_params.get("status")
         if status_param:
             qs = qs.filter(status=status_param)
