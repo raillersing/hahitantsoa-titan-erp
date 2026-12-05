@@ -13,7 +13,8 @@ from drf_spectacular.utils import (
     inline_serializer,
 )
 from rest_framework import serializers, status
-from rest_framework.generics import ListCreateAPIView, RetrieveAPIView
+from rest_framework.generics import ListAPIView, ListCreateAPIView, RetrieveAPIView
+from rest_framework.pagination import LimitOffsetPagination
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -43,6 +44,7 @@ from apps.documents.serializers import (
     DocumentInstanceSerializer,
     DocumentTemplateDefinitionSerializer,
     TitanProformaDraftPreviewSerializer,
+    UploadedAttachmentLibrarySerializer,
     UploadedAttachmentSerializer,
 )
 from apps.documents.services import (
@@ -131,6 +133,66 @@ class UploadedAttachmentListCreateAPIView(APIView):
         )
 
 
+class AttachmentLibraryPagination(LimitOffsetPagination):
+    default_limit = 25
+    max_limit = 100
+
+
+class UploadedAttachmentLibraryAPIView(ListAPIView):
+    """Paginated private cross-dossier library; never expose raw storage paths."""
+
+    http_method_names = ["get", "head", "options"]
+    permission_classes = [HasReservationSensitiveAccess]
+    serializer_class = UploadedAttachmentLibrarySerializer
+    pagination_class = AttachmentLibraryPagination
+
+    def get_queryset(self):
+        qs = (
+            UploadedAttachment.objects.filter(is_deleted=False)
+            .select_related(
+                "customer",
+                "reservation_draft__customer",
+                "hahitantsoa_event_draft__customer",
+            )
+            .order_by("-created_at", "id")
+        )
+        scope = self.request.query_params.get("scope", "all")
+        if scope == "titan":
+            qs = qs.filter(reservation_draft__isnull=False)
+        elif scope == "hahitantsoa":
+            qs = qs.filter(hahitantsoa_event_draft__isnull=False)
+        elif scope == "customer":
+            qs = qs.filter(
+                reservation_draft__isnull=True,
+                hahitantsoa_event_draft__isnull=True,
+                customer__isnull=False,
+            )
+        elif scope != "all":
+            return qs.none()
+        category = self.request.query_params.get("category", "").strip()
+        if category:
+            qs = qs.filter(category=category)
+        search = self.request.query_params.get("search", "").strip()[:160]
+        if search:
+            qs = qs.filter(
+                Q(original_name__icontains=search)
+                | Q(label__icontains=search)
+                | Q(category__icontains=search)
+                | Q(customer__display_name__icontains=search)
+                | Q(customer__public_reference__icontains=search)
+                | Q(reservation_draft__public_reference__icontains=search)
+                | Q(reservation_draft__customer__display_name__icontains=search)
+                | Q(hahitantsoa_event_draft__public_reference__icontains=search)
+                | Q(hahitantsoa_event_draft__customer__display_name__icontains=search)
+            )
+        return qs
+
+    def list(self, request, *args, **kwargs):
+        response = super().list(request, *args, **kwargs)
+        response["Cache-Control"] = "private, no-store"
+        return response
+
+
 class UploadedAttachmentDetailAPIView(APIView):
     http_method_names = ["delete", "get", "head", "options"]
     permission_classes = [HasReservationSensitiveAccess]
@@ -179,13 +241,11 @@ class UploadedAttachmentDownloadAPIView(APIView):
         response = FileResponse(
             attachment.file,
             content_type=attachment.content_type,
+            as_attachment=True,
+            filename=attachment.original_name,
         )
-        from urllib.parse import quote
-
-        encoded_name = quote(attachment.original_name)
-        response["Content-Disposition"] = (
-            f"attachment; filename=\"attachment\"; filename*=UTF-8''{encoded_name}"
-        )
+        response["Cache-Control"] = "private, no-store, no-transform"
+        response["X-Content-Type-Options"] = "nosniff"
         return response
 
 
