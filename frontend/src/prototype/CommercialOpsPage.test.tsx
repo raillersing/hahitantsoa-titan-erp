@@ -306,11 +306,20 @@ describe("CommercialOpsPage", () => {
     expect(await screen.findByText("Relance Règlement Client")).toBeInTheDocument();
     expect(screen.getByText("Message de relance suggéré (prêt à être copié / envoyé) :")).toBeInTheDocument();
 
-    // Click "Copier le message"
-    const copyBtn = screen.getByRole("button", { name: /Copier le message/i });
-    fireEvent.click(copyBtn);
-
-    expect(screen.queryByText("Relance Règlement Client")).not.toBeInTheDocument();
+    // Keep the message visible even after a successful copy.
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    try {
+      const copyBtn = screen.getByRole("button", { name: /Copier le message/i });
+      fireEvent.click(copyBtn);
+      await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+      expect(await screen.findByText(/Message de relance copié/)).toBeInTheDocument();
+      expect(screen.getByText("Relance Règlement Client")).toBeInTheDocument();
+    } finally {
+      if (original) Object.defineProperty(navigator, "clipboard", original);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
   });
 
   it("switches to Journal des Règlements tab and displays payments with method badges", async () => {
