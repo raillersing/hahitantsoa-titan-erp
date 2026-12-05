@@ -1748,8 +1748,8 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
 
   const proformaInstance =
     proformaHistory.currentOfficialVersion?.instance ||
-    proformaHistory.latestVersion?.instance ||
-    proformaDoc;
+    proformaHistory.latestUsableVersion?.instance ||
+    (proformaDoc?.status === "generated" || proformaDoc?.status === "issued" ? proformaDoc : undefined);
 
   const handleCreateProformaRevision = async () => {
     if (!param || !draft) return;
