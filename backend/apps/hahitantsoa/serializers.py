@@ -632,10 +632,6 @@ class HahitantsoaEventDraftAmendmentRequestCreateSerializer(serializers.Serializ
             raise serializers.ValidationError(
                 {"date": "Les dates du dossier ne peuvent pas être modifiées par avenant."}
             )
-        if attrs.get("changed_guest_count") is not None:
-            raise serializers.ValidationError(
-                {"guest_count": "Le nombre de convives ne peut pas être modifié par avenant."}
-            )
         return attrs
 
     def create(self, validated_data):
@@ -684,10 +680,6 @@ class HahitantsoaEventDraftAmendmentRequestUpdateSerializer(serializers.ModelSer
     def validate(self, attrs):
         if self.instance.status != "draft":
             raise serializers.ValidationError("An applied amendment request is immutable.")
-        if attrs.get("changed_guest_count") is not None:
-            raise serializers.ValidationError(
-                {"guest_count": "Le nombre de convives ne peut pas être modifié par avenant."}
-            )
         if (
             attrs.get("changed_rental_type") == "bare"
             and self.instance.lines.filter(is_deleted=False).exists()
