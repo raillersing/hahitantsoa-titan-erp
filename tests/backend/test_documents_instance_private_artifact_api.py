@@ -118,6 +118,7 @@ def test_private_artifact_api_not_generated(
     fake_instance = SimpleNamespace(
         id=instance_id,
         status=DocumentInstanceStatus.PREPARED,
+        template_key="test-template",
         storage_path=None,
     )
     monkeypatch.setattr(
@@ -146,6 +147,7 @@ def test_private_artifact_api_missing_storage_path(
     fake_instance = SimpleNamespace(
         id=instance_id,
         status=DocumentInstanceStatus.GENERATED,
+        template_key="test-template",
         storage_path=None,
     )
     monkeypatch.setattr(
@@ -174,6 +176,7 @@ def test_private_artifact_api_file_not_found_in_storage(
     fake_instance = SimpleNamespace(
         id=instance_id,
         status=DocumentInstanceStatus.GENERATED,
+        template_key="test-template",
         storage_path="documents/nonexistent/checksum.html",
     )
     monkeypatch.setattr(
