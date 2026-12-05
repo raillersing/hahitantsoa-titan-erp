@@ -23,6 +23,7 @@ import { LoadingSpinner } from "../components";
 import { PaymentRegistrationModal } from "./PaymentRegistrationModal";
 import { useOptionalAuth } from "../AuthContext";
 import { capabilitiesForUser } from "../capabilities";
+import { whatsappLink } from "../whatsapp";
 
 interface CommercialOpsPageProps {
   onNavigate: (scope: any, param?: string) => void;
@@ -181,6 +182,19 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
     remainingAmount: number;
     domainLabel: string;
   } | null>(null);
+
+  const relanceMessage = relanceTarget ? `Bonjour ${relanceTarget.clientName},
+
+Nous vous rappelons que le solde restant dû de ${formatAmount(relanceTarget.remainingAmount)} Ar pour votre dossier ${relanceTarget.dossierRef} (Événement prévu le ${relanceTarget.eventDate}) est à régler prochainement.
+
+Modes de paiement acceptés :
+• Espèces à notre bureau
+• MVola / Mobile Money
+• Virement bancaire
+
+Merci pour votre confiance,
+L'équipe ${relanceTarget.domainLabel}.` : "";
+  const relanceWhatsApp = whatsappLink(relanceTarget?.clientPhone, relanceMessage);
 
   const [creditNoteInvoice, setCreditNoteInvoice] = useState<BillingInvoice | null>(null);
   const [creditNoteAmount, setCreditNoteAmount] = useState("");
@@ -1548,17 +1562,7 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
                 <textarea
                   readOnly
                   rows={5}
-                  value={`Bonjour ${relanceTarget.clientName},
-
-Nous vous rappelons que le solde restant dû de ${formatAmount(relanceTarget.remainingAmount)} Ar pour votre dossier ${relanceTarget.dossierRef} (Événement prévu le ${relanceTarget.eventDate}) est à régler prochainement.
-
-Modes de paiement acceptés :
-• Espèces à notre bureau
-• MVola / Mobile Money
-• Virement bancaire
-
-Merci pour votre confiance,
-L'équipe ${relanceTarget.domainLabel}.`}
+                  value={relanceMessage}
                   className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 font-sans text-xs focus:outline-hidden"
                 />
               </div>
@@ -1573,16 +1577,21 @@ L'équipe ${relanceTarget.domainLabel}.`}
                     Appeler {relanceTarget.clientPhone}
                   </a>
                 ) : <span />}
+                {relanceWhatsApp && (
+                  <a href={relanceWhatsApp} target="_blank" rel="noopener noreferrer" className="px-4 py-2.5 rounded-xl bg-emerald-600 text-white font-bold text-xs">
+                    Ouvrir WhatsApp
+                  </a>
+                )}
 
                 <button
                   type="button"
-                  onClick={() => {
-                    const text = `Bonjour ${relanceTarget.clientName},\n\nNous vous rappelons que le solde restant dû de ${formatAmount(relanceTarget.remainingAmount)} Ar pour votre dossier ${relanceTarget.dossierRef} est à régler.\n\nMerci,\nL'équipe ${relanceTarget.domainLabel}.`;
-                    if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-                      navigator.clipboard.writeText(text).catch(() => {});
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(relanceMessage);
+                      setSuccessToast("Message de relance copié dans le presse-papier !");
+                    } catch {
+                      setError("Copie impossible. Sélectionnez et copiez le message manuellement.");
                     }
-                    setSuccessToast("Message de relance copié dans le presse-papier !");
-                    setRelanceTarget(null);
                   }}
                   className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold flex items-center gap-2 text-xs shadow-xs cursor-pointer"
                 >
