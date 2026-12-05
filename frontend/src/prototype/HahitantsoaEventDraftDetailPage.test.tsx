@@ -1574,11 +1574,9 @@ describe("HahitantsoaEventDraftDetailPage", () => {
 
       const invoiceCard = screen.getByText("Facture Officielle").closest("div.rounded-xl")!;
       const previewBtn = invoiceCard.querySelector("button")!;
+      expect(previewBtn).toBeDisabled();
       fireEvent.click(previewBtn);
-
-      expect(await screen.findByText(/Aperçu verrouillé : ce dossier présente un solde restant/i)).toBeInTheDocument();
-      const printBtn = screen.getByTestId("preview-modal-print-button");
-      expect(printBtn).toBeDisabled();
+      expect(screen.queryByTestId("preview-modal-print-button")).not.toBeInTheDocument();
     });
 
     it("Lot 5: synchronise automatiquement les anomalies du retour dans Casse & Pertes avec les prix catalogue breakage_price", async () => {
