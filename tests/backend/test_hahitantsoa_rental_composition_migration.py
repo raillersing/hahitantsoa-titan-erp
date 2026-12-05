@@ -5,6 +5,8 @@ from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
 from django.utils import timezone
 
+from document_gate_fixtures import prepare_paid_dossier
+
 from apps.customers.models import Customer
 from apps.documents.models import DocumentInstance
 from apps.documents.services import create_document_instance_from_hahitantsoa_event_draft
@@ -24,6 +26,7 @@ def test_migration_keeps_existing_composition_and_generated_artifact_untouched()
     emitted = create_document_instance_from_hahitantsoa_event_draft(
         event_draft=draft, template_key="hahitantsoa.proforma.v1"
     )
+    prepare_paid_dossier(draft, invoice=True)
     prepared = create_document_instance_from_hahitantsoa_event_draft(
         event_draft=draft, template_key="hahitantsoa.delivery_note.v1"
     )
