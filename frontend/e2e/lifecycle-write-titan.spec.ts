@@ -267,7 +267,7 @@ test('Hahitantsoa : contrat et décharge, signature avant versement et confirmat
     return await response.json();
   };
   const unsignedDraft = await readDraft();
-  expect(unsignedDraft.contract_signed_at).toBeNull();
+  expect(unsignedDraft.prerequisite_status.contract.truth_present).toBe(false);
   expect(unsignedDraft.status).toBe('draft');
   const requiredAmount = String(unsignedDraft.required_deposit_amount);
   expect(Number(requiredAmount)).toBeGreaterThan(0);
@@ -283,7 +283,7 @@ test('Hahitantsoa : contrat et décharge, signature avant versement et confirmat
   await signedResponse;
   signatureAccepted = true;
   expect(prematurePayments).toEqual([]);
-  await expect.poll(async () => Boolean((await readDraft()).contract_signed_at)).toBe(true);
+  await expect.poll(async () => (await readDraft()).prerequisite_status.contract.truth_present).toBe(true);
   await expectNoPayments();
 
   const depositInput = page.getByRole('spinbutton', { name: 'Montant du versement contractuel (Ar)', exact: true });
@@ -305,8 +305,9 @@ test('Hahitantsoa : contrat et décharge, signature avant versement et confirmat
   await expect(page.locator('#hahi-action-sign-contract')).toHaveCount(0);
   const confirmedDraft = await readDraft();
   expect(confirmedDraft.status).toBe('confirmed');
-  expect(confirmedDraft.contract_signed_at).toBeTruthy();
-  expect(confirmedDraft.required_deposit_received_at).toBeTruthy();
+  expect(confirmedDraft.prerequisite_status.contract.truth_present).toBe(true);
+  expect(confirmedDraft.prerequisite_status.deposit.truth_present).toBe(true);
+  expect(confirmedDraft.prerequisite_status.deposit.marker_present).toBe(true);
   const recordedPayments = await page.request.get(paymentListUrl);
   expect(recordedPayments.ok()).toBe(true);
   const payments = await recordedPayments.json();
