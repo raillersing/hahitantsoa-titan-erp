@@ -175,7 +175,7 @@ describe("PlanningPage (Modern Enterprise Agenda)", () => {
     render(<PlanningPage />);
 
     expect(await screen.findByText("T-TITAN-ITEM")).toBeInTheDocument();
-    expect(screen.getByText("Visiteur Prospect")).toBeInTheDocument();
+    expect(screen.queryByText("Visiteur Prospect")).not.toBeInTheDocument();
 
     // Filter by Titan only
     const titanPill = screen.getByRole("button", { name: /📦 Titan/i });
@@ -184,7 +184,8 @@ describe("PlanningPage (Modern Enterprise Agenda)", () => {
     expect(screen.getByText("T-TITAN-ITEM")).toBeInTheDocument();
     expect(screen.queryByText("Visiteur Prospect")).not.toBeInTheDocument();
 
-    // Filter by Visits only
+    // Visits belong to the commercial planning.
+    fireEvent.click(screen.getByRole("button", { name: "Planning commercial" }));
     const visitPill = screen.getByRole("button", { name: /🤝 Visites/i });
     fireEvent.click(visitPill);
 
@@ -295,6 +296,7 @@ describe("PlanningPage (Modern Enterprise Agenda)", () => {
 
     render(<PlanningPage />);
 
+    fireEvent.click(screen.getByRole("button", { name: "Planning commercial" }));
     // In week view or agenda, find the visit card and click it to open drawer
     const visitCards = await screen.findAllByText("Prospect Martin");
     expect(visitCards.length).toBeGreaterThan(0);
@@ -327,6 +329,7 @@ describe("PlanningPage (Modern Enterprise Agenda)", () => {
 
     render(<PlanningPage />);
 
+    fireEvent.click(screen.getByRole("button", { name: "Planning commercial" }));
     const visitCards = await screen.findAllByText("Prospect Dupont");
     expect(visitCards.length).toBeGreaterThan(0);
     fireEvent.click(visitCards[0]);
@@ -372,8 +375,9 @@ describe("PlanningPage (Modern Enterprise Agenda)", () => {
 
     render(<PlanningPage />);
 
-    // Should display both
     expect(await screen.findByText(/Mariage Ramila Confirme/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Devis Conflit Faly/i)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Planning commercial" }));
     expect(await screen.findByText(/Devis Conflit Faly/i)).toBeInTheDocument();
 
     // Should show conflict indicator and badge
@@ -423,7 +427,7 @@ describe("PlanningPage (Modern Enterprise Agenda)", () => {
     render(<PlanningPage />);
 
     expect(await screen.findByText(/Evt Confirme/i)).toBeInTheDocument();
-    expect(await screen.findByText(/Evt Libre Devis/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Evt Libre Devis/i)).not.toBeInTheDocument();
 
     // Filter by Confirmed only
     const confirmedFilterBtn = screen.getByRole("button", { name: /Confirmés fermes/i });
@@ -432,7 +436,8 @@ describe("PlanningPage (Modern Enterprise Agenda)", () => {
     expect(screen.getByText(/Evt Confirme/i)).toBeInTheDocument();
     expect(screen.queryByText(/Evt Libre Devis/i)).not.toBeInTheDocument();
 
-    // Filter by Devis & Options only
+    // Filter by Devis & Options only in the commercial view
+    fireEvent.click(screen.getByRole("button", { name: "Planning commercial" }));
     const draftFilterBtn = screen.getByRole("button", { name: /Devis \/ Options/i });
     fireEvent.click(draftFilterBtn);
 
