@@ -1494,6 +1494,15 @@ export function getCustomerAttachments(
   );
 }
 
+export function getDossierAttachments(
+  domain: "titan" | "hahitantsoa",
+  id: string,
+  signal?: AbortSignal,
+): Promise<UploadedAttachment[]> {
+  const key = domain === "titan" ? "reservation_draft_id" : "hahitantsoa_event_draft_id";
+  return getAuthenticatedJson(`/api/v1/documents/attachments/?${key}=${encodeURIComponent(id)}`, signal);
+}
+
 export async function downloadAttachment(
   id: string,
   signal?: AbortSignal,
