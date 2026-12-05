@@ -14,6 +14,7 @@ from apps.customers.models import Customer
 from apps.documents.models import DocumentInstance
 from apps.hahitantsoa.models import HahitantsoaEventDraft
 from apps.payments.models import Payment
+from apps.payments.services import confirm_payment
 from apps.reservations.models import ReservationDraft
 
 pytestmark = pytest.mark.django_db
@@ -145,17 +146,17 @@ def setup_automatic_posting(reviewed_invoice, amounts):
     document.invoice_amount_snapshot = Decimal("1250.00")
     document.save(update_fields=["invoice_amount_snapshot"])
     for index, amount in enumerate(amounts):
-        Payment.objects.create(
+        payment = Payment.objects.create(
             reservation_draft_id=document.reservation_draft_id,
             hahitantsoa_event_draft_id=document.hahitantsoa_event_draft_id,
             payment_kind="deposit" if index == 0 else "balance",
             payment_method="cash",
-            payment_status="confirmed",
+            payment_status="pending",
             amount=Decimal(amount),
-            paid_at=now,
-            confirmed_at=now,
-            confirmed_by=actor,
         )
+        confirmed = confirm_payment(payment=payment, actor=actor, paid_at=now).payment
+        assert confirmed.receipt_document_id is not None
+        assert confirmed.payment_status == "confirmed"
     return document, actor
 
 
