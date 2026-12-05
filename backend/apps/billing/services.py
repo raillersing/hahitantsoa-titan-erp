@@ -754,7 +754,8 @@ def issue_billing_invoice_for_hahitantsoa_closeout(
         )
 
     draft_model = type(hahitantsoa_event_draft)
-    hahitantsoa_event_draft = draft_model.objects.select_for_update().get(pk=hahitantsoa_event_draft.pk)
+    locked_draft = draft_model.objects.select_for_update().get(pk=hahitantsoa_event_draft.pk)
+    hahitantsoa_event_draft = locked_draft
     if (
         BillingInvoice.objects.filter(
             hahitantsoa_event_draft=hahitantsoa_event_draft,
