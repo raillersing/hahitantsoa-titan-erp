@@ -11,30 +11,37 @@ from apps.billing.models import BillingInvoice
 from apps.billing.reconciliation import InvoiceReconciliationError, reconcile_reviewed_invoice
 from apps.customers.models import Customer
 from apps.documents.models import DocumentInstance
+from apps.hahitantsoa.models import HahitantsoaEventDraft
 from apps.payments.models import Payment
 from apps.reservations.models import ReservationDraft
 
 pytestmark = pytest.mark.django_db
 
 
-@pytest.fixture
-def reviewed_invoice(settings, tmp_path, django_user_model):
+@pytest.fixture(params=["titan", "hahitantsoa"])
+def reviewed_invoice(settings, tmp_path, django_user_model, request):
     settings.MEDIA_ROOT = tmp_path
     actor = django_user_model.objects.create_user(username="invoice-reviewer", is_staff=True)
     now = timezone.now()
-    draft = ReservationDraft.objects.create(
-        customer=Customer.objects.create(display_name="Reviewed customer"),
-        start_at=now + timedelta(days=1),
-        end_at=now + timedelta(days=2),
-    )
+    customer = Customer.objects.create(display_name="Reviewed customer")
+    period = {"start_at": now + timedelta(days=1), "end_at": now + timedelta(days=2)}
+    domain = request.param
+    if domain == "titan":
+        draft = ReservationDraft.objects.create(customer=customer, **period)
+        scope = {"reservation_draft": draft}
+    else:
+        draft = HahitantsoaEventDraft.objects.create(
+            customer=customer, event_name="Reviewed event", **period
+        )
+        scope = {"hahitantsoa_event_draft": draft}
     pdf = b"%PDF-1.7 reviewed test invoice"
     path = default_storage.save("reviewed/invoice.pdf", ContentFile(pdf))
     document = DocumentInstance.objects.create(
-        reservation_draft=draft,
+        **scope,
         customer=draft.customer,
-        template_key="titan.invoice.v1",
+        template_key=f"{domain}.invoice.v1",
         document_type="invoice",
-        business_scope="titan",
+        business_scope=domain,
         status="generated",
         document_reference="FA-REVIEW-001",
         reservation_public_reference=draft.public_reference,
@@ -44,7 +51,7 @@ def reviewed_invoice(settings, tmp_path, django_user_model):
         pdf_generated_at=now,
     )
     invoice = BillingInvoice.objects.create(
-        reservation_draft=draft,
+        **scope,
         source_kind="commercial_closeout",
         amount=Decimal("1250.00"),
         issued_at=now,
@@ -99,6 +106,7 @@ def test_reconciliation_refuses_a_second_revision_with_same_reference(reviewed_i
     document.save()
     other = BillingInvoice.objects.create(
         reservation_draft=invoice.reservation_draft,
+        hahitantsoa_event_draft=invoice.hahitantsoa_event_draft,
         source_kind="commercial_closeout",
         amount=invoice.amount,
         issued_at=invoice.issued_at,
@@ -107,3 +115,12 @@ def test_reconciliation_refuses_a_second_revision_with_same_reference(reviewed_i
         review(document, other, actor, apply=True)
     other.refresh_from_db()
     assert other.document_instance_id is None
+
+
+def test_reconciliation_requires_financial_access(reviewed_invoice, django_user_model):
+    document, invoice, _ = reviewed_invoice
+    user = django_user_model.objects.create_user(username="invoice-review-denied")
+    with pytest.raises(InvoiceReconciliationError, match="financial access"):
+        review(document, invoice, user, apply=True)
+    invoice.refresh_from_db()
+    assert invoice.document_instance_id is None
