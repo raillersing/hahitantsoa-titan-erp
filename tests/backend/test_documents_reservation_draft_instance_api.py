@@ -5,10 +5,9 @@ import pytest
 from django.contrib.auth.models import Group
 from django.core.files.storage import FileSystemStorage
 from django.utils import timezone
-
-import apps.documents.runtime as runtime_module
 from document_gate_fixtures import prepare_paid_dossier
 
+import apps.documents.runtime as runtime_module
 from apps.audit.models import AuditEvent
 from apps.customers.models import Customer
 from apps.documents.models import DocumentInstance, DocumentInstanceStatus
