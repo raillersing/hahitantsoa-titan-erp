@@ -1158,7 +1158,7 @@ def allocate_payment_to_installment(
     if locked_payment.payment_kind == PaymentKind.REFUND:
         raise BillingLifecycleError(
             "Un remboursement ne peut pas être imputé au règlement d'une facture.",
-            code=INVALID_BILLING_SETTLEMENT_PAYMENT,
+            code=INVALID_BILLING_INSTALLMENT_ALLOCATION,
         )
     if locked_payment.payment_kind == PaymentKind.CAUTION:
         raise BillingLifecycleError(
