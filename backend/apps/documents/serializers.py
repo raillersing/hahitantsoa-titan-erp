@@ -425,3 +425,23 @@ class DocumentTemplateVersionSerializer(serializers.ModelSerializer):
             "created_at",
         )
         read_only_fields = ("id", "created_at")
+
+
+class UploadedAttachmentLibrarySerializer(UploadedAttachmentSerializer):
+    customer_name = serializers.SerializerMethodField()
+    dossier_reference = serializers.SerializerMethodField()
+
+    def get_customer_name(self, obj):
+        customer = obj.customer
+        if customer is None and obj.reservation_draft_id:
+            customer = obj.reservation_draft.customer
+        if customer is None and obj.hahitantsoa_event_draft_id:
+            customer = obj.hahitantsoa_event_draft.customer
+        return customer.display_name if customer else ""
+
+    def get_dossier_reference(self, obj):
+        draft = obj.reservation_draft or obj.hahitantsoa_event_draft
+        return draft.public_reference if draft else ""
+
+    class Meta(UploadedAttachmentSerializer.Meta):
+        fields = UploadedAttachmentSerializer.Meta.fields + ("customer_name", "dossier_reference")
