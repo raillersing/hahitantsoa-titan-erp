@@ -147,12 +147,25 @@ def handover_event():
     )
 
 
+def _confirm_draft_for_preparation(draft, actor):
+    now = timezone.now()
+    draft.status = "confirmed"
+    draft.contract_signed_at = now
+    draft.contract_signed_by = actor
+    draft.required_deposit_received_at = now
+    draft.required_deposit_received_by = actor
+    draft.confirmed_at = now
+    draft.confirmed_by = actor
+    draft.save()
+
+
 def test_create_preparation_event_success():
     from django.contrib.auth import get_user_model
 
     User = get_user_model()
     actor = User.objects.create_user(username="staff_prep", password="p", is_staff=True)
     draft = _reservation_draft()
+    _confirm_draft_for_preparation(draft, actor)
     event = create_logistics_event(
         actor=actor,
         reservation_draft=draft,
@@ -160,6 +173,21 @@ def test_create_preparation_event_success():
     )
     assert event.event_type == LogisticsEventType.PREPARATION
     assert event.status == LogisticsEventStatus.PLANNED
+
+
+def test_preparation_rejects_unconfirmed_dossiers(django_user_model):
+    from apps.hahitantsoa.models import HahitantsoaEventDraft
+
+    actor = django_user_model.objects.create_user(username="prep-blocked", is_staff=True)
+    titan = _reservation_draft()
+    hahitantsoa = HahitantsoaEventDraft.objects.create(
+        customer=titan.customer, event_name="Proforma", start_at=titan.start_at, end_at=titan.end_at
+    )
+    for kwargs in ({"reservation_draft": titan}, {"hahitantsoa_event_draft": hahitantsoa}):
+        with pytest.raises(LogisticsServiceError) as error:
+            create_logistics_event(actor=actor, event_type=LogisticsEventType.PREPARATION, **kwargs)
+        assert error.value.code == "preparation_requires_confirmed_reservation"
+    assert not LogisticsEvent.objects.exists()
 
 
 def test_create_event_defaults_to_previous_working_day():
@@ -290,6 +318,7 @@ def test_preparation_full_lifecycle():
     User = get_user_model()
     actor = User.objects.create_user(username="staff_prep_lc", password="p", is_staff=True)
     draft = _reservation_draft()
+    _confirm_draft_for_preparation(draft, actor)
     event = create_logistics_event(
         actor=actor, reservation_draft=draft, event_type=LogisticsEventType.PREPARATION
     )
