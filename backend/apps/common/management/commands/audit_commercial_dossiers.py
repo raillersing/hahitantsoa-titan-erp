@@ -54,10 +54,68 @@ class Command(BaseCommand):
                 issues.append({"code": "invoice_reference_missing", "document_id": str(doc.pk)})
             else:
                 groups.setdefault(key, []).append(str(doc.pk))
-            if not BillingInvoice.objects.filter(document_instance_id=doc.pk).exists():
-                issues.append(
-                    {"code": "invoice_pdf_without_billing_record", "document_id": str(doc.pk)}
-                )
+            linked = BillingInvoice.objects.filter(document_instance_id=doc.pk).first()
+            dossier_id = doc.reservation_draft_id or doc.hahitantsoa_event_draft_id
+            domain = "titan" if doc.reservation_draft_id else "hahitantsoa"
+            if not dossier_id:
+                issues.append({"code": "invoice_without_dossier", "document_id": str(doc.pk)})
+                continue
+            scope = (
+                Q(reservation_draft_id=dossier_id)
+                if domain == "titan"
+                else Q(hahitantsoa_event_draft_id=dossier_id)
+            )
+            if linked:
+                if (
+                    linked.reservation_draft_id != doc.reservation_draft_id
+                    or linked.hahitantsoa_event_draft_id != doc.hahitantsoa_event_draft_id
+                ):
+                    issues.append(
+                        {
+                            "code": "invoice_link_wrong_dossier",
+                            "document_id": str(doc.pk),
+                            "billing_invoice_id": str(linked.pk),
+                        }
+                    )
+                if linked.invoice_status == "cancelled":
+                    issues.append(
+                        {
+                            "code": "active_pdf_linked_to_cancelled_invoice",
+                            "document_id": str(doc.pk),
+                            "billing_invoice_id": str(linked.pk),
+                        }
+                    )
+                continue
+            candidates = list(
+                BillingInvoice.objects.filter(scope, source_kind="commercial_closeout")
+                .exclude(invoice_status="cancelled")
+                .order_by("issued_at", "id")
+            )
+            issues.append(
+                {
+                    "code": "invoice_pdf_without_billing_record",
+                    "document_id": str(doc.pk),
+                    "domain": domain,
+                    "dossier_id": str(dossier_id),
+                    "reference": doc.document_reference,
+                    "candidate_billing_records": [
+                        {
+                            "id": str(invoice.pk),
+                            "number": invoice.number,
+                            "amount": str(invoice.amount),
+                            "status": invoice.invoice_status,
+                            "document_id": (
+                                str(invoice.document_instance_id)
+                                if invoice.document_instance_id
+                                else None
+                            ),
+                        }
+                        for invoice in candidates
+                    ],
+                    "candidate_total": str(sum(invoice.amount for invoice in candidates)),
+                    "requires_review": True,
+                }
+            )
         for (template_key, reference), ids in groups.items():
             if len(ids) > 1:
                 issues.append(
