@@ -186,12 +186,13 @@ test('Titan : l’assistant émet le contrat, signe avant le versement et persis
   ]));
 });
 
-test('Hahitantsoa : contrat et décharge générés sans paiement avant signature', async ({ page }) => {
+test('Hahitantsoa : contrat et décharge, signature avant versement et confirmation', async ({ page }) => {
   await login(page);
   const prematurePayments: string[] = [];
+  let signatureAccepted = false;
   page.on('request', request => {
     const pathname = new URL(request.url()).pathname;
-    if (request.method() === 'POST' && (
+    if (!signatureAccepted && request.method() === 'POST' && (
       pathname === '/api/v1/payments/'
       || pathname === '/api/v1/payments/deposits/record/'
     )) {
@@ -258,4 +259,62 @@ test('Hahitantsoa : contrat et décharge générés sans paiement avant signatur
     expect.objectContaining({ template_key: 'hahitantsoa.liability_release.v1' }),
   ]));
   await expectNoPayments();
+
+  const draftUrl = `/api/v1/hahitantsoa/event-drafts/${draft.id}/`;
+  const readDraft = async () => {
+    const response = await page.request.get(draftUrl);
+    expect(response.ok()).toBe(true);
+    return await response.json();
+  };
+  const unsignedDraft = await readDraft();
+  expect(unsignedDraft.contract_signed_at).toBeNull();
+  expect(unsignedDraft.status).toBe('draft');
+  const requiredAmount = String(unsignedDraft.required_deposit_amount);
+  expect(Number(requiredAmount)).toBeGreaterThan(0);
+
+  const signContract = page.locator('#hahi-action-sign-contract');
+  await expect(signContract).toBeEnabled();
+  const signedResponse = page.waitForResponse(response =>
+    response.request().method() === 'POST'
+    && new URL(response.url()).pathname === `${draftUrl}contract-signed/`
+    && response.ok(),
+  );
+  await signContract.click();
+  await signedResponse;
+  signatureAccepted = true;
+  expect(prematurePayments).toEqual([]);
+  await expect.poll(async () => Boolean((await readDraft()).contract_signed_at)).toBe(true);
+  await expectNoPayments();
+
+  const depositInput = page.getByRole('spinbutton', { name: 'Montant du versement contractuel (Ar)', exact: true });
+  await expect(depositInput).toBeVisible();
+  await depositInput.fill(requiredAmount);
+  const depositRecorded = page.waitForResponse(response =>
+    response.request().method() === 'POST'
+    && new URL(response.url()).pathname === '/api/v1/payments/deposits/record/'
+    && response.ok(),
+  );
+  await page.getByRole('button', { name: 'Enregistrer et confirmer le versement', exact: true }).click();
+  const { payment } = await (await depositRecorded).json();
+  expect(payment.id).toBeTruthy();
+  expect(payment.receipt_document?.id).toBeTruthy();
+  expect(prematurePayments).toEqual([]);
+
+  await expect.poll(async () => (await readDraft()).status).toBe('confirmed');
+  await page.reload();
+  await expect(page.locator('#hahi-action-sign-contract')).toHaveCount(0);
+  const confirmedDraft = await readDraft();
+  expect(confirmedDraft.status).toBe('confirmed');
+  expect(confirmedDraft.contract_signed_at).toBeTruthy();
+  expect(confirmedDraft.required_deposit_received_at).toBeTruthy();
+  const recordedPayments = await page.request.get(paymentListUrl);
+  expect(recordedPayments.ok()).toBe(true);
+  const payments = await recordedPayments.json();
+  expect(payments).toHaveLength(1);
+  expect(payments[0]).toMatchObject({
+    id: payment.id,
+    receipt_document: { id: payment.receipt_document.id },
+  });
+  expect(Number(payments[0].amount)).toBe(Number(requiredAmount));
+  expect(prematurePayments).toEqual([]);
 });
