@@ -8,6 +8,8 @@ from django.test import Client
 from django.utils import timezone
 
 import apps.documents.runtime as runtime_module
+from document_gate_fixtures import prepare_paid_dossier
+
 from apps.customers.models import Customer
 from apps.documents.models import DocumentInstanceStatus
 from apps.hahitantsoa.models import HahitantsoaEventDraft, HahitantsoaEventDraftLine
@@ -199,6 +201,7 @@ def test_hahitantsoa_delivery_pdf_emits_checklist_once(authenticated_client) -> 
     group, _ = Group.objects.get_or_create(name="reservation_sensitive_operator")
     authenticated_client.test_user.groups.add(group)
     draft = _event_draft(user=authenticated_client.test_user)
+    prepare_paid_dossier(draft, actor=authenticated_client.test_user, invoice=True)
     create_response = authenticated_client.post(
         _documents_url(draft.id),
         data={"template_key": "hahitantsoa.delivery_note.v1"},
