@@ -1381,6 +1381,18 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
       const data = server ? { ...server.state } : JSON.parse(saved!);
       if (server) {
         const linkedDraftId = server.reservation_draft_id || server.hahitantsoa_event_draft_id;
+        const linkedDomain = server.reservation_draft_id ? "titan" : server.hahitantsoa_event_draft_id ? "hahitantsoa" : null;
+        if (linkedDraftId && (
+          (server.reservation_draft_id && server.hahitantsoa_event_draft_id) ||
+          server.domain !== linkedDomain ||
+          data.domain !== linkedDomain ||
+          (data.prospectProformaEmission?.draftId && data.prospectProformaEmission.draftId !== linkedDraftId) ||
+          (data.prospectProformaEmission?.domain && data.prospectProformaEmission.domain !== linkedDomain) ||
+          (data.editingDraftContext?.draftId && data.editingDraftContext.draftId !== linkedDraftId) ||
+          (data.editingDraftContext?.domain && data.editingDraftContext.domain !== linkedDomain)
+        )) {
+          throw new Error("Le dossier lié au parcours serveur ne correspond pas aux données enregistrées. Vos saisies locales sont conservées.");
+        }
         if (server.customer_id) { data.selectedClientId = server.customer_id; data.clientMode = "existing"; }
         if (linkedDraftId && !data.prospectProformaEmission?.draftId) data.prospectProformaEmission = { domain: server.domain, draftId: linkedDraftId, htmlGenerated: false };
       }

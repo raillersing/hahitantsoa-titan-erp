@@ -389,6 +389,28 @@ describe('ReservationNewPage', () => {
     await waitFor(() => expect(JSON.parse(localStorage.getItem('prototypeReservationDraft:operator')!).prospectProformaEmission.draftId).toBe('COMMITTED-DRAFT'));
   });
 
+  it.each([
+    { prospectProformaEmission: { domain: 'titan', draftId: 'OTHER-DRAFT', htmlGenerated: true } },
+    { prospectProformaEmission: { domain: 'hahitantsoa', draftId: 'LINKED-DRAFT', htmlGenerated: true } },
+    { editingDraftContext: { isEditing: true, domain: 'titan', draftId: 'OTHER-DRAFT' } },
+    { domain: 'hahitantsoa' },
+  ])('rejects a snapshot inconsistent with its server-linked dossier (%j)', async conflictingState => {
+    const local = JSON.stringify({ step: 1, path: 'client_first', clientMode: 'new', newClient: { name: 'Saisie locale préservée' } });
+    localStorage.setItem('prototypeReservationDraft:operator', local);
+    const session = { id: 'linked-session', client_key: 'remote-key', version: 3, step: 9, domain: 'titan', reservation_draft_id: 'LINKED-DRAFT', status: 'active', updated_at: '2026-11-07T10:00:00Z', state: { step: 9, domain: 'titan', selectedClientId: 'CUST-001', ...conflictingState }, files: [] };
+    vi.mocked(getWizardSessions).mockResolvedValue([session] as never);
+    vi.mocked(getWizardSession).mockResolvedValue(session as never);
+    render(<ReservationNewPage currentUserId="operator" onNavigate={mockNavigate} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Reprendre cette version serveur' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Le dossier lié au parcours serveur ne correspond pas');
+    expect(localStorage.getItem('prototypeReservationDraft:operator')).toBe(local);
+    expect(getReservationDraft).not.toHaveBeenCalled();
+    expect(getHahitantsoaEventDraft).not.toHaveBeenCalled();
+    expect(getPayments).not.toHaveBeenCalled();
+    expect(updateWizardSession).not.toHaveBeenCalled();
+    expect(recordConfirmedDeposit).not.toHaveBeenCalled();
+  });
+
   it.each([7, 8])('blocks every commercial write after a known conflict at step %s', async step => {
     vi.mocked(getCustomers).mockResolvedValue([{ ...mockCustomersData[0], lifecycle_status: 'prospect' }] as never);
     vi.mocked(getReservationDraft).mockResolvedValue({ id: 'EXISTING', status: 'draft', contract_signed_at: null, required_deposit_amount: '100' } as never);
