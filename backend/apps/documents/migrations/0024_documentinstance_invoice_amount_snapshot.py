@@ -8,6 +8,6 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name="documentinstance",
             name="invoice_amount_snapshot",
-            field=models.DecimalField(decimal_places=2, editable=False, max_digits=12, null=True),
+            field=models.DecimalField(decimal_places=2, editable=False, max_digits=14, null=True),
         ),
     ]
