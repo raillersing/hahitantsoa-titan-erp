@@ -1291,6 +1291,11 @@ def generate_document_instance_pdf(
         update_fields.extend(["issued_at", "valid_until", "status"])
     locked_instance.save(update_fields=update_fields)
 
+    if locked_instance.template_key in {"titan.invoice.v1", "hahitantsoa.invoice.v1"}:
+        from apps.billing.final_invoice import post_final_invoice
+
+        post_final_invoice(document=locked_instance, actor=actor)
+
     record_audit_event_on_commit(
         actor=actor,
         action="document.instance_pdf_generated",
