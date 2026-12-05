@@ -21,7 +21,7 @@ def document_action_blocker(draft, template_key):
         or not draft.confirmed_at
     ):
         return "document_requires_confirmed_reservation"
-    paid = draft.payments.filter(
+    paid_total = draft.payments.filter(
         payment_status__in=CONFIRMED_PAYMENT_STATUS_VALUES,
         payment_kind__in=(
             PaymentKind.DEPOSIT,
@@ -29,14 +29,13 @@ def document_action_blocker(draft, template_key):
             PaymentKind.BALANCE,
             PaymentKind.NIGHT_SECURITY,
         ),
-    ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+    ).aggregate(total=Sum("amount"))["total"]
+    paid = paid_total or Decimal("0.00")
     if paid < draft.total_amount:
         return "document_requires_full_payment"
     if template_key in DELIVERY_NOTE_KEYS:
         # Legacy final invoices retain GENERATED after PDF issuance.
-        invoice_key = (
-            "titan.invoice.v1" if template_key == "titan.delivery_note.v1" else "hahitantsoa.invoice.v1"
-        )
+        invoice_key = template_key.replace(".delivery_note.", ".invoice.")
         has_invoice = (
             draft.document_instances.filter(
                 template_key=invoice_key,
