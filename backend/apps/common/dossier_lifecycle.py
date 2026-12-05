@@ -9,11 +9,7 @@ def commercial_status(draft, *, now=None):
     if draft.status in {"cancelled", "archived"}:
         return draft.status
     if draft.status == "confirmed":
-        if (
-            draft.contract_signed_at
-            and draft.required_deposit_received_at
-            and draft.confirmed_at
-        ):
+        if draft.contract_signed_at and draft.required_deposit_received_at and draft.confirmed_at:
             return "confirmed"
         return "confirmation_incomplete"
 
