@@ -590,28 +590,32 @@ class Command(BaseCommand):
             notes="Retour contrôlé conforme.",
         )
 
-        deposit_invoice = issue_billing_invoice_for_commercial_closeout(
-            reservation_draft=draft,
-            amount=draft.required_deposit_amount,
-            actor=actor,
-            notes="Facture d'acompte commerciale",
-        )
-        settle_billing_invoice(
-            invoice=deposit_invoice,
-            payment=deposit_payment,
-            actor=actor,
-        )
-        balance_invoice = issue_billing_invoice_for_commercial_closeout(
-            reservation_draft=draft,
-            amount=balance_amount,
-            actor=actor,
-            notes="Facture de solde commerciale",
-        )
-        settle_billing_invoice(
-            invoice=balance_invoice,
-            payment=balance_payment,
-            actor=actor,
-        )
+        # Legacy simulation fixtures may mock PDF posting; real issuance posts once.
+        if not draft.billing_invoices.filter(
+            document_instance__template_key="titan.invoice.v1"
+        ).exists():
+            deposit_invoice = issue_billing_invoice_for_commercial_closeout(
+                reservation_draft=draft,
+                amount=draft.required_deposit_amount,
+                actor=actor,
+                notes="Facture d'acompte commerciale",
+            )
+            settle_billing_invoice(
+                invoice=deposit_invoice,
+                payment=deposit_payment,
+                actor=actor,
+            )
+            balance_invoice = issue_billing_invoice_for_commercial_closeout(
+                reservation_draft=draft,
+                amount=balance_amount,
+                actor=actor,
+                notes="Facture de solde commerciale",
+            )
+            settle_billing_invoice(
+                invoice=balance_invoice,
+                payment=balance_payment,
+                actor=actor,
+            )
         closeout_reservation_draft(
             reservation_draft=draft,
             actor=actor,
