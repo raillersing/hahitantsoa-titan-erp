@@ -850,6 +850,8 @@ export type DocumentInstanceListItem = {
   customer_email: string;
   customer_phone: string;
   status: "prepared" | "generated" | "issued" | "voided";
+  issued_at?: string | null;
+  pdf_generated_at?: string | null;
   created_at: string;
   updated_at: string;
   reservation_draft_id: string | null;
