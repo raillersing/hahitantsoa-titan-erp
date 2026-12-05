@@ -117,6 +117,36 @@ def test_attachment_can_link_a_hahitantsoa_event_and_its_customer(
     assert attachment.hahitantsoa_event_draft_id == event_draft.id
 
 
+def test_customer_library_includes_event_only_attachment(
+    sensitive_client, customer, tmp_path, settings
+):
+    settings.MEDIA_ROOT = tmp_path
+    start_at = timezone.now().replace(microsecond=0)
+    event_draft = HahitantsoaEventDraft.objects.create(
+        customer=customer,
+        event_name="Pièce jointe dossier seul",
+        start_at=start_at,
+        end_at=start_at + timedelta(hours=2),
+    )
+    response = sensitive_client.post(
+        ATTACHMENTS_URL,
+        {
+            "hahitantsoa_event_draft_id": str(event_draft.id),
+            "category": "Bordereau virement",
+            "file": _pdf_file(),
+        },
+    )
+    assert response.status_code == 201
+    attachment_id = response.json()["id"]
+    customer_files = sensitive_client.get(f"{ATTACHMENTS_URL}?customer_id={customer.id}")
+    dossier_files = sensitive_client.get(
+        f"{ATTACHMENTS_URL}?hahitantsoa_event_draft_id={event_draft.id}"
+    )
+    assert customer_files.status_code == dossier_files.status_code == 200
+    assert attachment_id in [item["id"] for item in customer_files.json()]
+    assert attachment_id in [item["id"] for item in dossier_files.json()]
+
+
 def test_attachment_upload_rejects_mismatched_file_signature(
     sensitive_client,
     customer,

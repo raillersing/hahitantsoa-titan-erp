@@ -1,0 +1,38 @@
+import { describe, expect, it } from "vitest";
+import { activityDate, aggregateActivity } from "./CommercialActivityCalendar";
+import type { DocumentInstanceListItem, Payment } from "../types";
+
+const doc = (overrides: Partial<DocumentInstanceListItem> = {}) => ({
+  id: "d1", document_type: "proforma", business_scope: "titan",
+  status: "issued", issued_at: "2026-12-05T21:30:00Z", ...overrides,
+} as DocumentInstanceListItem);
+
+const payment = (overrides: Partial<Payment> = {}) => ({
+  id: "p1", reservation_draft: "r1", hahitantsoa_event_draft: null,
+  payment_status: "reconciled", payment_kind: "balance", amount: "123.45",
+  paid_at: "2026-12-05T21:30:00Z", ...overrides,
+} as Payment);
+
+describe("commercial activity calendar", () => {
+  it("uses Madagascar local dates rather than UTC or document creation dates", () => {
+    expect(activityDate("2026-12-05T21:30:00Z")).toBe("2026-12-06");
+    expect(activityDate(null)).toBeNull();
+    expect(activityDate("invalid")).toBeNull();
+    const row = aggregateActivity([doc({ created_at: "2026-12-01T00:00:00Z" })], [payment()], "all").get("2026-12-06");
+    expect(row).toEqual({ proformas: 1, transactions: 1, received: 12345, refunds: 0 });
+  });
+
+  it("deduplicates IDs, filters domains and excludes unfinished documents and payments", () => {
+    const rows = aggregateActivity([
+      doc(), doc(), doc({ id: "d2", status: "prepared" }),
+      doc({ id: "d3", business_scope: "hahitantsoa" }),
+      doc({ id: "d4", issued_at: null }),
+    ], [
+      payment(), payment(), payment({ id: "p2", payment_status: "pending" }),
+      payment({ id: "p3", payment_kind: "refund", amount: "10.25" }),
+      payment({ id: "p4", reservation_draft: null, hahitantsoa_event_draft: "h1" }),
+      payment({ id: "p5", paid_at: null }),
+    ], "titan");
+    expect(rows.get("2026-12-06")).toEqual({ proformas: 1, transactions: 2, received: 12345, refunds: 1025 });
+  });
+});

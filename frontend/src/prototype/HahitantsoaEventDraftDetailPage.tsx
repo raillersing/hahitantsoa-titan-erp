@@ -1,3 +1,4 @@
+import { DossierAttachmentsPanel } from "../components/DossierAttachmentsPanel";
 import { useLiveRefresh, optionalLiveRead } from "../useLiveRefresh";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -797,6 +798,10 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
       setError("La facture définitive ne peut être émise tant que le dossier n'est pas intégralement soldé.");
       return;
     }
+    if (templateKey === "hahitantsoa.delivery_note.v1" && (!hasIssuedInvoice || remainingTotalAmount > 0 || (draft?.commercial_status ?? draft?.status) !== "confirmed")) {
+      setError("Le bon de livraison nécessite une réservation confirmée, intégralement soldée et une facture émise.");
+      return;
+    }
     setBusy(`generate-${templateKey}`);
     setError(null);
     setActionNotice(null);
@@ -918,8 +923,8 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
     const fromPayments = payments
       .filter(
         (p) =>
-          p.payment_kind !== "caution" &&
-          (p.payment_status === "confirmed" || p.payment_status === "reconciled" || !p.payment_status),
+          ["deposit", "date_reservation", "balance", "night_security"].includes(p.payment_kind) &&
+          (p.payment_status === "confirmed" || p.payment_status === "reconciled"),
       )
       .reduce((sum, p) => sum + Number(p.amount || 0), 0);
     return fromPayments > 0 ? fromPayments : 0;
@@ -1314,6 +1319,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
           notes: fullNotes,
           changed_event_type: changedEventType,
           changed_rental_type: backendRentalType,
+          ...(amendmentGuestCount !== (draft.guest_count ?? 1) ? { changed_guest_count: amendmentGuestCount } : {}),
           ...(amendmentDurationOption !== currentHahitantsoaDurationOption(draft)
             ? { changed_duration_option: amendmentDurationOption }
             : {}),
@@ -1341,6 +1347,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
         // Unconfirmed draft (brouillon / devis): direct draft update
         await updateHahitantsoaEventDraft(param, {
           rental_type: backendRentalType,
+          ...(amendmentGuestCount !== (draft.guest_count ?? 1) ? { guest_count: amendmentGuestCount } : {}),
           duration_option: amendmentDurationOption,
           space_rental_amount: amendmentVenuePrice,
           venue_name: amendmentVenueName.trim(),
@@ -1401,7 +1408,12 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
   const docMap = useMemo(() => {
     const map = new Map<string, DocumentInstance>();
     for (const doc of documents) {
-      map.set(doc.template_key, doc);
+      if (doc.status === "voided") continue;
+      const previous = map.get(doc.template_key);
+      const rank = (d: DocumentInstance) => d.status === "issued" || d.pdf_storage_path ? 2 : d.status === "generated" ? 1 : 0;
+      if (!previous || rank(doc) > rank(previous) || (rank(doc) === rank(previous) && new Date(doc.created_at).getTime() >= new Date(previous.created_at).getTime())) {
+        map.set(doc.template_key, doc);
+      }
     }
     return map;
   }, [documents]);
@@ -1425,6 +1437,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
   const refundReceiptDoc = docMap.get("shared.payment_refund_receipt.v1");
   const amendmentDoc = docMap.get("hahitantsoa.contract_amendment.v1");
   const invoiceDoc = docMap.get("hahitantsoa.invoice.v1");
+  const hasIssuedInvoice = Boolean(invoiceDoc && (invoiceDoc.status === "issued" || (invoiceDoc.status === "generated" && invoiceDoc.pdf_generated_at && invoiceDoc.pdf_storage_path)));
 
   const standardCautionAmount = cautionAmount;
   const cautionPayment = useMemo(() => {
@@ -1736,8 +1749,8 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
 
   const proformaInstance =
     proformaHistory.currentOfficialVersion?.instance ||
-    proformaHistory.latestVersion?.instance ||
-    proformaDoc;
+    proformaHistory.latestUsableVersion?.instance ||
+    (proformaDoc?.status === "generated" || proformaDoc?.status === "issued" ? proformaDoc : undefined);
 
   const handleCreateProformaRevision = async () => {
     if (!param || !draft) return;
@@ -3031,6 +3044,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                 <span className="text-xs font-bold text-slate-600">{documents.length} document(s) enregistré(s)</span>
               </div>
 
+                <DossierAttachmentsPanel key={draft.id} domain="hahitantsoa" dossierId={draft.id} customerId={draft.customer_id} canWrite={canSensitiveWrite} />
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 {/* Proforma */}
                 <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 flex flex-col justify-between">
@@ -3267,6 +3281,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                   <div className="mt-4 pt-3 border-t border-slate-200 flex items-center gap-2">
                     <button
                       type="button"
+                      disabled={remainingTotalAmount > 0 && !hasIssuedInvoice}
                       onClick={() => setPreviewModal({
                         title: "Facture Officielle Hahitantsoa",
                         documentInstanceId: invoiceDoc?.id,
@@ -3416,6 +3431,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                   <div className="mt-4 pt-3 border-t border-slate-200 flex items-center gap-2">
                     <button
                       type="button"
+                      disabled={!hasIssuedInvoice && !deliveryNoteDoc}
                       onClick={() => setPreviewModal({
                         title: "Bon de Livraison Hahitantsoa",
                         documentInstanceId: deliveryNoteDoc?.id,
@@ -3430,7 +3446,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                       <button
                         type="button"
                         onClick={() => void generateDocument("hahitantsoa.delivery_note.v1", "Bon de livraison")}
-                        disabled={busy !== null}
+                        disabled={busy !== null || !hasIssuedInvoice || remainingTotalAmount > 0}
                         className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
                       >
                         Générer
@@ -3654,6 +3670,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
+                    disabled={!hasIssuedInvoice && !deliveryNoteDoc}
                     onClick={() => setPreviewModal({
                       title: "Bon de Livraison / Sortie Hahitantsoa",
                       documentInstanceId: deliveryNoteDoc?.id,
@@ -3667,7 +3684,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                   {!deliveryNoteDoc && (
                     <button
                       type="button"
-                      disabled={busy !== null}
+                      disabled={busy !== null || !hasIssuedInvoice || remainingTotalAmount > 0}
                       onClick={() => void generateDocument("hahitantsoa.delivery_note.v1", "Bon de livraison")}
                       className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 font-bold text-white hover:bg-emerald-700 disabled:opacity-50 text-xs shadow-sm transition-colors"
                     >
@@ -4460,7 +4477,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                           <div>
                             <span className="text-[10px] font-bold text-slate-400 uppercase block">Convives Révisés</span>
                             <span className="font-bold text-slate-800">
-                              {am.changed_guest_count ? `${am.changed_guest_count} invités` : "Inchangé"}
+                              {am.changed_guest_count != null ? `${am.changed_guest_count} invités` : "Inchangé"}
                             </span>
                           </div>
                           <div>
@@ -4946,14 +4963,22 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                       <input
                         type="number"
                         min="1"
-                        step="10"
+                        step="1"
                         value={amendmentGuestCount}
-                        readOnly
-                        aria-readonly="true"
+                        onChange={(e) => {
+                          const next = Math.max(1, Math.trunc(Number(e.target.value) || 1));
+                          if (commercialTerms) {
+                            const included = Number(commercialTerms.included_guest_count);
+                            const rate = Number(commercialTerms.excess_guest_amount);
+                            const delta = (Math.max(next - included, 0) - Math.max(amendmentGuestCount - included, 0)) * rate;
+                            setAmendmentVenuePrice((price) => Math.max(0, price + delta));
+                          }
+                          setAmendmentGuestCount(next);
+                        }}
                         className="w-full rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-sm font-bold text-slate-600"
                       />
                       <span className="text-[11px] text-slate-500 mt-1 block">
-                        Valeur du dossier, non modifiable par avenant. Les montants sont recalculés par le serveur après application.
+                        Nombre de convives modifiable. Vérifiez le tarif de location négocié avant validation.
                       </span>
                     </div>
                   </div>

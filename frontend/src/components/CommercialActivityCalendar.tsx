@@ -1,0 +1,121 @@
+import { useEffect, useMemo, useState } from "react";
+import { getDocumentInstances, getPayments } from "../api";
+import type { DocumentInstanceListItem, Payment } from "../types";
+
+const zone = "Indian/Antananarivo";
+const dateFormatter = new Intl.DateTimeFormat("en-CA", {
+  timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit",
+});
+
+export function activityDate(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return null;
+  const parts = Object.fromEntries(dateFormatter.formatToParts(date).map((p) => [p.type, p.value]));
+  return `${parts.year}-${parts.month}-${parts.day}`;
+}
+
+type Domain = "all" | "titan" | "hahitantsoa";
+type Activity = { proformas: number; transactions: number; received: number; refunds: number };
+
+export function aggregateActivity(documents: DocumentInstanceListItem[], payments: Payment[], domain: Domain) {
+  const days = new Map<string, Activity>();
+  const day = (key: string) => {
+    if (!days.has(key)) days.set(key, { proformas: 0, transactions: 0, received: 0, refunds: 0 });
+    return days.get(key)!;
+  };
+  for (const doc of new Map(documents.map((d) => [d.id, d])).values()) {
+    if (doc.document_type !== "proforma" || doc.status !== "issued") continue;
+    if (domain !== "all" && doc.business_scope !== domain) continue;
+    const key = activityDate(doc.issued_at);
+    if (key) day(key).proformas += 1;
+  }
+  for (const payment of new Map(payments.map((p) => [p.id, p])).values()) {
+    if (payment.payment_status !== "confirmed" && payment.payment_status !== "reconciled") continue;
+    if (domain === "titan" && !payment.reservation_draft) continue;
+    if (domain === "hahitantsoa" && !payment.hahitantsoa_event_draft) continue;
+    const key = activityDate(payment.paid_at);
+    const amount = Math.round(Number(payment.amount) * 100);
+    if (!key || !Number.isSafeInteger(amount) || amount <= 0) continue;
+    const row = day(key);
+    row.transactions += 1;
+    if (payment.payment_kind === "refund") row.refunds += amount;
+    else row.received += amount;
+  }
+  return days;
+}
+
+const money = (cents: number) => (cents / 100).toLocaleString("fr-FR", { maximumFractionDigits: 2 }) + " Ar";
+const blank: Activity = { proformas: 0, transactions: 0, received: 0, refunds: 0 };
+
+export default function CommercialActivityCalendar() {
+  const [open, setOpen] = useState(false);
+  const [month, setMonth] = useState(() => activityDate(new Date().toISOString())!.slice(0, 7));
+  const [domain, setDomain] = useState<Domain>("all");
+  const [selected, setSelected] = useState<string | null>(null);
+  const [docs, setDocs] = useState<DocumentInstanceListItem[] | null>(null);
+  const [payments, setPayments] = useState<Payment[] | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    setLoading(true);
+    setDocs(null);
+    setPayments(null);
+    void Promise.allSettled([
+      getDocumentInstances({ document_type: "proforma", status: "issued" }, controller.signal),
+      getPayments(controller.signal),
+    ]).then(([d, p]) => {
+      if (controller.signal.aborted) return;
+      if (d.status === "fulfilled") setDocs(d.value);
+      if (p.status === "fulfilled") setPayments(p.value);
+      setLoading(false);
+    });
+    return () => controller.abort();
+  }, [open, retry]);
+
+  const days = useMemo(() => aggregateActivity(docs ?? [], payments ?? [], domain), [docs, payments, domain]);
+  const [year, monthNumber] = month.split("-").map(Number);
+  const count = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
+  const offset = (new Date(Date.UTC(year, monthNumber - 1, 1)).getUTCDay() + 6) % 7;
+  const totals = [...days.entries()].filter(([key]) => key.startsWith(month + "-")).reduce((sum, [, row]) => ({
+    proformas: sum.proformas + row.proformas, transactions: sum.transactions + row.transactions,
+    received: sum.received + row.received, refunds: sum.refunds + row.refunds,
+  }), { ...blank });
+
+  return <section className="mb-6 rounded-2xl border border-slate-200 bg-white p-5">
+    <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="w-full text-left font-bold text-slate-800">
+      Calendrier commercial et financier {open ? "−" : "+"}
+    </button>
+    {open && <div className="mt-4 space-y-4">
+      <div className="flex flex-wrap gap-3">
+        <label className="text-sm">Mois <input aria-label="Mois du calendrier" type="month" value={month} onChange={(e) => { if (e.target.value) { setMonth(e.target.value); setSelected(null); } }} className="rounded border p-2" /></label>
+        <label className="text-sm">Volet <select value={domain} onChange={(e) => setDomain(e.target.value as Domain)} className="rounded border p-2"><option value="all">Tous</option><option value="titan">Titan</option><option value="hahitantsoa">Hahitantsoa</option></select></label>
+        <button type="button" className="text-sm text-indigo-700 underline" onClick={() => setRetry((n) => n + 1)}>Actualiser</button>
+      </div>
+      {loading ? <p className="text-sm">Chargement du calendrier…</p> : <>
+        {(!docs || !payments) && <p className="text-sm text-amber-700" role="alert">Certaines données sont indisponibles. Les indicateurs concernés ne sont pas calculés.</p>}
+        <div className="grid grid-cols-2 gap-2 text-sm md:grid-cols-4">
+          <div>Proformas émis <strong className="block">{docs ? totals.proformas : "—"}</strong></div>
+          <div>Transactions validées <strong className="block">{payments ? totals.transactions : "—"}</strong></div>
+          <div>Encaissements bruts <strong className="block">{payments ? money(totals.received) : "—"}</strong></div>
+          <div>Remboursements <strong className="block">{payments ? money(totals.refunds) : "—"}</strong></div>
+        </div>
+        <div className="grid grid-cols-7 gap-1">
+          {["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"].map((label) => <span key={label} className="text-center text-xs text-slate-500">{label}</span>)}
+          {Array.from({ length: offset }, (_, i) => <span key={`offset-${i}`} />)}
+          {Array.from({ length: count }, (_, i) => {
+            const key = `${month}-${String(i + 1).padStart(2, "0")}`;
+            const row = days.get(key) ?? blank;
+            return <button type="button" key={key} aria-pressed={selected === key} aria-label={`Activité du ${key}`} onClick={() => setSelected(key)} className={`min-h-16 rounded border p-1 text-left text-xs ${selected === key ? "border-indigo-600 bg-indigo-50" : "border-slate-100"}`}>
+              <strong>{i + 1}</strong><span className="block text-indigo-700">P {docs ? row.proformas : "—"}</span><span className="block text-emerald-700">T {payments ? row.transactions : "—"}</span>
+            </button>;
+          })}
+        </div>
+        {selected && <p className="text-sm">Le {selected} : {docs ? (days.get(selected) ?? blank).proformas : "—"} proforma(s), {payments ? (days.get(selected) ?? blank).transactions : "—"} transaction(s), {payments ? money((days.get(selected) ?? blank).received) : "—"} encaissés, {payments ? money((days.get(selected) ?? blank).refunds) : "—"} remboursés.</p>}
+        <p className="text-xs text-slate-500">P : documents proforma émis non annulés (révisions incluses). T : paiements confirmés ou rapprochés, datés du paiement. Fuseau Madagascar. Les encaissements bruts incluent les cautions et autres entrées de fonds ; ils ne constituent pas le chiffre d’affaires.</p>
+      </>}
+    </div>}
+  </section>;
+}

@@ -632,10 +632,6 @@ class HahitantsoaEventDraftAmendmentRequestCreateSerializer(serializers.Serializ
             raise serializers.ValidationError(
                 {"date": "Les dates du dossier ne peuvent pas être modifiées par avenant."}
             )
-        if attrs.get("changed_guest_count") is not None:
-            raise serializers.ValidationError(
-                {"guest_count": "Le nombre de convives ne peut pas être modifié par avenant."}
-            )
         return attrs
 
     def create(self, validated_data):
@@ -684,10 +680,6 @@ class HahitantsoaEventDraftAmendmentRequestUpdateSerializer(serializers.ModelSer
     def validate(self, attrs):
         if self.instance.status != "draft":
             raise serializers.ValidationError("An applied amendment request is immutable.")
-        if attrs.get("changed_guest_count") is not None:
-            raise serializers.ValidationError(
-                {"guest_count": "Le nombre de convives ne peut pas être modifié par avenant."}
-            )
         if (
             attrs.get("changed_rental_type") == "bare"
             and self.instance.lines.filter(is_deleted=False).exists()
@@ -845,6 +837,13 @@ def _recalculate_event_draft_totals(event_draft):
 
 
 class HahitantsoaEventDraftSerializer(serializers.ModelSerializer):
+    commercial_status = serializers.SerializerMethodField()
+
+    def get_commercial_status(self, obj) -> str:
+        from apps.common.dossier_lifecycle import commercial_status
+
+        return commercial_status(obj)
+
     bare_rental_composition = BareRentalCompositionField(required=False)
 
     def validate_bare_rental_composition(self, value):
@@ -892,6 +891,7 @@ class HahitantsoaEventDraftSerializer(serializers.ModelSerializer):
             "id",
             "public_reference",
             "status",
+            "commercial_status",
             "cancellation_reason",
             "cancelled_at",
             "cancelled_by",

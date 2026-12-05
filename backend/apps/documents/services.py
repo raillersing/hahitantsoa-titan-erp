@@ -7,6 +7,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from apps.audit.services import record_audit_event_on_commit
+from apps.documents.authorization import DOCUMENT_BLOCKER_MESSAGES, document_action_blocker
 from apps.documents.commercial import (
     CommercialDocumentContext,
     CommercialDocumentContextError,
@@ -652,6 +653,12 @@ def hahitantsoa_event_draft_document_instance_kwargs(
     }
 
 
+def _require_document_action(draft, template_key, error_type):
+    blocker = document_action_blocker(draft, template_key)
+    if blocker:
+        raise error_type(DOCUMENT_BLOCKER_MESSAGES[blocker], code=blocker)
+
+
 @transaction.atomic
 def create_document_instance_from_reservation_draft(
     *,
@@ -665,6 +672,7 @@ def create_document_instance_from_reservation_draft(
     amendment_sequence: int | None = None,
     amendment_source_document_id=None,
 ) -> DocumentInstance:
+    _require_document_action(reservation_draft, template_key, CommercialDocumentContextError)
     context = build_reservation_draft_commercial_document_context(
         reservation_draft=reservation_draft,
         template_key=template_key,
@@ -796,6 +804,7 @@ def create_document_instance_from_hahitantsoa_event_draft(
     amendment_source_document_id=None,
 ) -> DocumentInstance:
     validate_supported_hahitantsoa_event_draft_document_template_key(template_key)
+    _require_document_action(event_draft, template_key, CommercialDocumentContextError)
     from apps.documents.registry import get_document_template_definition
 
     template_definition = get_document_template_definition(template_key)
@@ -927,6 +936,11 @@ def generate_reservation_draft_document_instance_html(
             f"Cannot generate document from status: {instance.status}",
             code="invalid_document_status_for_generation",
         )
+    _require_document_action(
+        instance.reservation_draft or instance.hahitantsoa_event_draft,
+        instance.template_key,
+        DocumentRuntimeGenerationError,
+    )
     result = generate_document_instance_html(document_instance=instance, actor=actor)
     record_audit_event_on_commit(
         actor=actor,
@@ -959,6 +973,11 @@ def generate_hahitantsoa_event_draft_document_instance_html(
             f"Cannot generate document from status: {instance.status}",
             code="invalid_document_status_for_generation",
         )
+    _require_document_action(
+        instance.reservation_draft or instance.hahitantsoa_event_draft,
+        instance.template_key,
+        DocumentRuntimeGenerationError,
+    )
     result = generate_document_instance_html(document_instance=instance, actor=actor)
     record_audit_event_on_commit(
         actor=actor,
@@ -1205,6 +1224,12 @@ def generate_document_instance_pdf(
             "Document instance has no stored HTML artifact.",
             code="document_html_artifact_missing",
         )
+
+    _require_document_action(
+        locked_instance.reservation_draft or locked_instance.hahitantsoa_event_draft,
+        locked_instance.template_key,
+        DocumentPDFGenerationError,
+    )
 
     # Read existing HTML content from storage
     if not default_storage.exists(locked_instance.storage_path):

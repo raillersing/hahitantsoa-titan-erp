@@ -104,9 +104,19 @@ function paymentMethodLabel(method: string): string {
     case "mobile_money":
       return "Mobile Money";
     case "bank_transfer":
+    case "virement":
       return "Virement bancaire";
     case "check":
+    case "cheque":
       return "Chèque";
+    case "mvola":
+      return "MVola";
+    case "orange_money":
+      return "Orange Money";
+    case "taptap_send":
+      return "TapTap Send";
+    case "versement":
+      return "Versement";
     case "card":
       return "Carte Bancaire";
     default:
@@ -247,13 +257,16 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
   /* -------------------------------------------------------------------------- */
 
   const kpis = useMemo(() => {
-    const totalInvoiced = invoices.reduce(
+    const activeInvoices = invoices.filter((invoice) => invoice.invoice_status !== "cancelled");
+    const totalInvoiced = activeInvoices.reduce(
       (acc, inv) => acc + (Number.parseFloat(String(inv.amount)) || 0),
       0,
     );
 
-    const totalCollected = payments
-      .filter((p) => p.payment_status === "confirmed")
+    const validatedPayments = payments.filter((p) => p.payment_status === "confirmed" || p.payment_status === "reconciled");
+    const totalCollected = validatedPayments.filter((p) => p.payment_kind !== "refund")
+      .reduce((acc, p) => acc + (Number.parseFloat(String(p.amount)) || 0), 0);
+    const totalRefunded = validatedPayments.filter((p) => p.payment_kind === "refund")
       .reduce((acc, p) => acc + (Number.parseFloat(String(p.amount)) || 0), 0);
 
     const settledInvoicesCount = invoices.filter((i) => i.invoice_status === "settled").length;
@@ -280,7 +293,7 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
           ? p.reservation_draft === d.id
           : p.hahitantsoa_event_draft === d.id,
       );
-      const paid = pays.reduce((sum, p) => sum + (Number.parseFloat(String(p.amount)) || 0), 0);
+      const paid = pays.filter((p) => (p.payment_status === "confirmed" || p.payment_status === "reconciled") && ["deposit", "date_reservation", "balance", "night_security"].includes(p.payment_kind)).reduce((sum, p) => sum + (Number.parseFloat(String(p.amount)) || 0), 0);
       totalDossiersPaid += paid;
 
       const remaining = Math.max(0, tot - paid);
@@ -293,13 +306,18 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
       }
     });
 
-    const totalOutstanding = Math.max(0, totalInvoiced - totalCollected);
+    const totalOutstanding = activeInvoices.reduce((sum, invoice) => {
+      if (invoice.invoice_status === "settled") return sum;
+      return sum + Math.max(0, Number(invoice.remaining_balance ?? invoice.amount) || 0);
+    }, 0);
     const recoveryRate: number | null =
-      totalInvoiced > 0 ? Math.min(100, Math.round((totalCollected / totalInvoiced) * 100)) : null;
+      totalInvoiced > 0 ? Math.max(0, Math.min(100, Math.round(((totalInvoiced - totalOutstanding) / totalInvoiced) * 100))) : null;
 
     return {
       totalInvoiced,
+      activeInvoiceCount: activeInvoices.length,
       totalCollected,
+      totalRefunded,
       totalOutstanding,
       settledInvoicesCount,
       openInvoicesCount,
@@ -379,17 +397,18 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
     const now = new Date();
 
     const processDossier = (d: any, domain: "titan" | "hahitantsoa") => {
+      if (!["confirmed", "contract_signed", "confirmation_pending"].includes(d.commercial_status ?? d.status)) return;
       const tot = Number.parseFloat(String(d.total_amount || d.space_rental_amount || "0"));
       if (tot <= 0) return;
 
       const pays = payments.filter((p) =>
         domain === "titan" ? p.reservation_draft === d.id : p.hahitantsoa_event_draft === d.id,
       );
-      const paid = pays.reduce((sum, p) => sum + (Number.parseFloat(String(p.amount)) || 0), 0);
+      const paid = pays.filter((p) => (p.payment_status === "confirmed" || p.payment_status === "reconciled") && ["deposit", "date_reservation", "balance", "night_security"].includes(p.payment_kind)).reduce((sum, p) => sum + (Number.parseFloat(String(p.amount)) || 0), 0);
       const remaining = Math.max(0, tot - paid);
 
       const requiredDep =
-        Number.parseFloat(String(d.required_deposit_amount || "0")) || Math.round(tot * 0.5);
+        Number.parseFloat(String(d.required_deposit_amount ?? "0")) || 0;
 
       const eventDate = d.start_at ? new Date(d.start_at) : null;
       const daysRemaining = eventDate
@@ -460,7 +479,12 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
 
   const filteredPayments = useMemo(() => {
     return payments.filter((p) => {
-      if (paymentMethodFilter !== "all" && p.payment_method !== paymentMethodFilter) {
+      const methodGroup: Record<string, string[]> = {
+        mobile_money: ["mobile_money", "mvola", "orange_money"],
+        bank_transfer: ["bank_transfer", "virement"],
+        cheque: ["cheque", "check"],
+      };
+      if (paymentMethodFilter !== "all" && !(methodGroup[paymentMethodFilter] ?? [paymentMethodFilter]).includes(p.payment_method)) {
         return false;
       }
       const q = searchQuery.toLowerCase().trim();
@@ -679,7 +703,7 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
               <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
                 {invoicesUnavailable
                   ? "Données de facturation indisponibles"
-                  : `${invoices.length} document(s) émis · toutes périodes`}
+                  : `${kpis.activeInvoiceCount} facture(s) non annulée(s) · toutes périodes`}
               </p>
             </div>
           </div>
@@ -727,11 +751,12 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
                   </span>
                 ) : (
                   <span>
-                    Taux de recouvrement : <strong>{kpis.recoveryRate}%</strong> (paiements confirmés / factures émises · toutes périodes)
+                    Taux de recouvrement : <strong>{kpis.recoveryRate}%</strong> (montants imputés aux factures non annulées · toutes périodes)
                   </span>
                 )}
               </p>
             </div>
+            {!paymentsUnavailable && <p className="mt-2 text-xs text-slate-600 dark:text-slate-400">Remboursements : {formatAmount(kpis.totalRefunded)} Ar · Net : {formatAmount(kpis.totalCollected - kpis.totalRefunded)} Ar</p>}
           </div>
           <button
             type="button"
@@ -1311,7 +1336,10 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
                 { id: "cash", label: "Espèces (Caisse)" },
                 { id: "mobile_money", label: "Mobile Money" },
                 { id: "bank_transfer", label: "Virement" },
-                { id: "check", label: "Chèque" },
+                { id: "cheque", label: "Chèque" },
+                { id: "taptap_send", label: "TapTap Send" },
+                { id: "versement", label: "Versement" },
+                { id: "other", label: "Autre" },
               ].map((m) => (
                 <button
                   key={m.id}
@@ -1398,12 +1426,12 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
                           <td className="py-3.5 px-4 text-center">
                             <span
                               className={`px-2.5 py-0.5 rounded-full font-bold text-[10px] ${
-                                p.payment_status === "confirmed"
+                                (p.payment_status === "confirmed" || p.payment_status === "reconciled")
                                   ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
                                   : "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
                               }`}
                             >
-                              {p.payment_status === "confirmed" ? "Confirmé" : "En cours"}
+                              {({ confirmed: "Confirmé", reconciled: "Rapproché", pending: "En cours", failed: "Échoué", cancelled: "Annulé" } as Record<string, string>)[p.payment_status] ?? p.payment_status}
                             </span>
                           </td>
                         </tr>

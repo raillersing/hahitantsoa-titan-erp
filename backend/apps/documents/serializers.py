@@ -194,6 +194,8 @@ class DocumentInstanceListSerializer(serializers.ModelSerializer):
             "customer_email",
             "customer_phone",
             "status",
+            "issued_at",
+            "pdf_generated_at",
             "created_at",
             "updated_at",
             "reservation_draft_id",

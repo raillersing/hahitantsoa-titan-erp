@@ -556,18 +556,6 @@ class Command(BaseCommand):
             start_at=self._safe_past_start(days=28),
             notes="Location clôturée après retour conforme.",
         )
-        handover_event, delivery_document = self._complete_titan_handover(
-            actor=actor, draft=draft, item=item
-        )
-        self._return_titan_items(
-            actor=actor,
-            draft=draft,
-            handover_event=handover_event,
-            delivery_document=delivery_document,
-            item=item,
-            notes="Retour contrôlé conforme.",
-        )
-        self._emit_titan_document(draft=draft, actor=actor, template_key="titan.invoice.v1")
         deposit_payment = draft.payments.filter(
             payment_kind=PaymentKind.DEPOSIT,
             payment_status=PaymentStatus.CONFIRMED,
@@ -588,6 +576,19 @@ class Command(BaseCommand):
             external_reference=f"ESP-SOLDE-{draft.public_reference}",
         )
         self._emit_payment_receipt_pdf(payment=balance_payment, actor=actor)
+        draft.refresh_from_db()
+        self._emit_titan_document(draft=draft, actor=actor, template_key="titan.invoice.v1")
+        handover_event, delivery_document = self._complete_titan_handover(
+            actor=actor, draft=draft, item=item
+        )
+        self._return_titan_items(
+            actor=actor,
+            draft=draft,
+            handover_event=handover_event,
+            delivery_document=delivery_document,
+            item=item,
+            notes="Retour contrôlé conforme.",
+        )
 
         deposit_invoice = issue_billing_invoice_for_commercial_closeout(
             reservation_draft=draft,
@@ -651,6 +652,21 @@ class Command(BaseCommand):
             start_at=self._safe_past_start(days=14),
             notes="Retour avec avarie et dédommagement client.",
         )
+        balance_amount = draft.total_amount - draft.required_deposit_amount
+        if balance_amount > 0:
+            rental_balance = create_payment(
+                actor=actor,
+                reservation_draft=draft,
+                payment_kind=PaymentKind.BALANCE,
+                payment_method=PaymentMethod.CASH,
+                payment_status=PaymentStatus.PENDING,
+                amount=balance_amount,
+                source_label="Règlement du solde Titan avant livraison",
+            )
+            confirm_payment(payment=rental_balance, actor=actor)
+            self._emit_payment_receipt_pdf(payment=rental_balance, actor=actor)
+        draft.refresh_from_db()
+        self._emit_titan_document(draft=draft, actor=actor, template_key="titan.invoice.v1")
         handover_event, delivery_document = self._complete_titan_handover(
             actor=actor, draft=draft, item=item
         )

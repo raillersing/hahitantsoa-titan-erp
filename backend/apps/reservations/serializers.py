@@ -277,6 +277,13 @@ class ReservationDraftUpdateReferenceSerializer(serializers.Serializer):
 
 
 class ReservationDraftSerializer(serializers.ModelSerializer):
+    commercial_status = serializers.SerializerMethodField()
+
+    def get_commercial_status(self, obj) -> str:
+        from apps.common.dossier_lifecycle import commercial_status
+
+        return commercial_status(obj)
+
     public_reference = serializers.CharField(max_length=32, required=False, allow_blank=True)
     customer_id = serializers.PrimaryKeyRelatedField(
         source="customer",
@@ -326,6 +333,7 @@ class ReservationDraftSerializer(serializers.ModelSerializer):
             "id",
             "public_reference",
             "status",
+            "commercial_status",
             "customer_id",
             "customer_display_name",
             "start_at",

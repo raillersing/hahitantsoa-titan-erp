@@ -323,7 +323,7 @@ def compute_reservation_financial_closeout_summary(
         reservation_draft=reservation_draft,
         payment_status__in=CONFIRMED_PAYMENT_STATUS_VALUES,
     ).exclude(
-        payment_kind=PaymentKind.CAUTION,
+        payment_kind__in=(PaymentKind.CAUTION, PaymentKind.REFUND),
     ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
 
     cashbox_movements = CashboxMovement.objects.filter(
@@ -429,7 +429,7 @@ def compute_hahitantsoa_financial_closeout_summary(
         hahitantsoa_event_draft=hahitantsoa_event_draft,
         payment_status__in=CONFIRMED_PAYMENT_STATUS_VALUES,
     ).exclude(
-        payment_kind=PaymentKind.CAUTION,
+        payment_kind__in=(PaymentKind.CAUTION, PaymentKind.REFUND),
     ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
     cashbox_movements = CashboxMovement.objects.filter(
         Q(payment__hahitantsoa_event_draft=hahitantsoa_event_draft)
@@ -795,6 +795,11 @@ def settle_billing_invoice(
             code="dossier_already_closed",
         )
 
+    if locked_payment.payment_kind == PaymentKind.REFUND:
+        raise BillingLifecycleError(
+            "Un remboursement ne peut pas être imputé au règlement d'une facture.",
+            code=INVALID_BILLING_SETTLEMENT_PAYMENT,
+        )
     if locked_payment.payment_kind == PaymentKind.CAUTION:
         raise BillingLifecycleError(
             "Un paiement de caution ne peut pas être imputé au règlement d'une facture.",
@@ -1150,6 +1155,11 @@ def allocate_payment_to_installment(
             code="dossier_already_closed",
         )
 
+    if locked_payment.payment_kind == PaymentKind.REFUND:
+        raise BillingLifecycleError(
+            "Un remboursement ne peut pas être imputé au règlement d'une facture.",
+            code=INVALID_BILLING_INSTALLMENT_ALLOCATION,
+        )
     if locked_payment.payment_kind == PaymentKind.CAUTION:
         raise BillingLifecycleError(
             "Un paiement de caution ne peut pas être imputé au règlement d'une facture.",

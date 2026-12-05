@@ -1,6 +1,7 @@
 from io import BytesIO
 
 from django.db import transaction
+from django.db.models import Q
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -88,7 +89,11 @@ class UploadedAttachmentListCreateAPIView(APIView):
         if len(filters) != 1:
             return queryset.none()
         if customer_id:
-            return queryset.filter(customer_id=customer_id)
+            return queryset.filter(
+                Q(customer_id=customer_id)
+                | Q(reservation_draft__customer_id=customer_id)
+                | Q(hahitantsoa_event_draft__customer_id=customer_id)
+            )
         if reservation_draft_id:
             return queryset.filter(reservation_draft_id=reservation_draft_id)
         return queryset.filter(hahitantsoa_event_draft_id=event_draft_id)

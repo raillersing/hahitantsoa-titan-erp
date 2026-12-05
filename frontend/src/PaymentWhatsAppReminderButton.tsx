@@ -20,7 +20,7 @@ export default function PaymentWhatsAppReminderButton({ draftId, businessScope }
       const prepared = await preparePaymentReminderDispatch(draftId, businessScope);
       setReminder(prepared.reminder);
       setDispatch(prepared);
-      if (prepared.whatsapp_url) window.open(prepared.whatsapp_url, "_blank", "noopener,noreferrer");
+      // Opening WhatsApp is an explicit user action; async popups may be blocked.
     } catch (err) {
       setError(err instanceof Error ? err.message : "Impossible de préparer le rappel WhatsApp.");
     } finally {
@@ -46,6 +46,11 @@ export default function PaymentWhatsAppReminderButton({ draftId, businessScope }
             Récapitulatif prêt : <strong>{reminder.confirmed_amount} MGA</strong> confirmé(s).
           </p>
           {dispatch && <p className="text-xs text-emerald-700">Brouillon enregistré dans les notifications ({dispatch.reminder_key}).</p>}
+          {dispatch?.whatsapp_url && (
+            <a href={dispatch.whatsapp_url} target="_blank" rel="noopener noreferrer" className="inline-block rounded-lg bg-emerald-600 px-4 py-2 font-semibold text-white">
+              Ouvrir WhatsApp et envoyer le message
+            </a>
+          )}
           {!reminder.whatsapp_available && (
             <p className="text-amber-700">Aucun numéro international exploitable; copiez le message ci-dessous.</p>
           )}
