@@ -148,7 +148,8 @@ def create_logistics_event(
         dossier = type(dossier).objects.select_for_update().get(pk=dossier.pk)
         if dossier.is_deleted or commercial_status(dossier) != "confirmed":
             raise LogisticsServiceError(
-                "La préparation exige une réservation confirmée, avec contrat signé et versement enregistré.",
+                "La préparation exige une réservation confirmée, "
+                "avec contrat signé et versement enregistré.",
                 code="preparation_requires_confirmed_reservation",
             )
     reservation_start_at = (
