@@ -7,6 +7,8 @@ from django.core.files.storage import FileSystemStorage
 from django.utils import timezone
 
 import apps.documents.runtime as runtime_module
+from document_gate_fixtures import prepare_paid_dossier
+
 from apps.audit.models import AuditEvent
 from apps.customers.models import Customer
 from apps.documents.models import DocumentInstance, DocumentInstanceStatus
@@ -415,6 +417,8 @@ def test_document_instance_create_supports_logistics_note_templates(
     expected_label: str,
 ) -> None:
     draft = _draft_with_line()
+    if template_key == "titan.delivery_note.v1":
+        prepare_paid_dossier(draft, invoice=True)
 
     with django_capture_on_commit_callbacks(execute=True):
         response = sensitive_client.post(
@@ -455,6 +459,8 @@ def test_document_instance_generate_supports_logistics_note_templates(
     expected_fragment: str,
 ) -> None:
     draft = _draft_with_line()
+    if template_key == "titan.delivery_note.v1":
+        prepare_paid_dossier(draft, invoice=True)
     instance = DocumentInstance.objects.create(
         reservation_draft=draft,
         customer=draft.customer,
