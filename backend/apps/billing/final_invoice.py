@@ -16,6 +16,7 @@ from apps.billing.models import (
 )
 from apps.documents.authorization import FINAL_INVOICE_KEYS
 from apps.documents.models import DocumentInstance
+from apps.identity.authorization import is_financial_operation_actor
 from apps.payments.models import CONFIRMED_PAYMENT_STATUS_VALUES, PaymentKind
 
 
@@ -67,7 +68,7 @@ def post_final_invoice(*, document, actor):
         or not dossier.contract_signed_at
         or not dossier.required_deposit_received_at
         or not dossier.confirmed_at
-        or not getattr(actor, "pk", None)
+        or not is_financial_operation_actor(actor=actor)
     ):
         return defer("missing_or_inconsistent_issuance_snapshot")
     if BillingInvoice.objects.filter(
