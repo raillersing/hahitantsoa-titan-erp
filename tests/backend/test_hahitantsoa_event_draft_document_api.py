@@ -131,9 +131,7 @@ def test_hahitantsoa_event_draft_document_list_create_and_generate(authenticated
     assert generated_payload["storage_path"].endswith(".html")
 
 
-@pytest.mark.parametrize(
-    "template_key", ["hahitantsoa.invoice.v1", "hahitantsoa.delivery_note.v1"]
-)
+@pytest.mark.parametrize("template_key", ["hahitantsoa.invoice.v1", "hahitantsoa.delivery_note.v1"])
 def test_final_document_preview_rejects_unconfirmed_dossier(authenticated_client, template_key):
     draft = _event_draft(user=authenticated_client.test_user)
     response = authenticated_client.get(_document_preview_url(draft.id, template_key))
