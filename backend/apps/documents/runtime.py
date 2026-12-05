@@ -756,6 +756,15 @@ def generate_document_instance_html(
             "The Hahitantsoa house rules are not generated as a document template.",
             code="house_rules_document_generation_disabled",
         )
+    if (
+        document_instance.template_key in {"titan.invoice.v1", "hahitantsoa.invoice.v1"}
+        and document_instance.invoice_amount_snapshot is not None
+        and document_instance.pdf_generated_at is not None
+    ):
+        raise DocumentRuntimeGenerationError(
+            "An issued final invoice cannot be overwritten; preserve the original artifact.",
+            code="issued_final_invoice_immutable",
+        )
     if not force and document_instance.status != DocumentInstanceStatus.PREPARED:
         raise DocumentRuntimeGenerationError(
             f"Cannot generate document from status: {document_instance.status}",
