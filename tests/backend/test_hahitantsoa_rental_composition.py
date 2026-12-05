@@ -3,7 +3,6 @@ from html import unescape
 
 import pytest
 from django.utils import timezone
-
 from document_gate_fixtures import prepare_paid_dossier
 
 from apps.customers.models import Customer
