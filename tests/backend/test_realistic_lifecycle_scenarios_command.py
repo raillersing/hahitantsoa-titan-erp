@@ -55,9 +55,11 @@ def test_realistic_scenarios_cover_prospect_confirmation_closeout_and_damage(
         document_instance.pdf_generated_at = timezone.now()
         document_instance.pdf_storage_path = f"tests/{document_instance.id}.pdf"
         document_instance.pdf_content_checksum = "b" * 64
-        document_instance.save(update_fields=[
-            "pdf_generated_at", "pdf_storage_path", "pdf_content_checksum", "updated_at"
-        ])
+        document_instance.save(
+            update_fields=[
+                "pdf_generated_at", "pdf_storage_path", "pdf_content_checksum", "updated_at"
+            ]
+        )
         return document_instance
 
     # PDF rendering is separately exercised by the mounted simulation. This unit
