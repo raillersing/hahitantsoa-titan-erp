@@ -155,6 +155,24 @@ def active_reservation_drafts():
     )
 
 
+class ReservationDraftProformaRequestAPIView(APIView):
+    permission_classes = [IsAuthenticatedReservationDraftBoundary]
+    http_method_names = ["post", "options"]
+
+    @extend_schema(request=None, responses={200: ReservationDraftSerializer})
+    def post(self, request, pk):
+        from django.shortcuts import get_object_or_404
+
+        from apps.common.proforma_requests import ProformaRequestError, register_proforma_request
+
+        draft = get_object_or_404(active_reservation_drafts(), pk=pk)
+        try:
+            draft = register_proforma_request(draft=draft, actor=request.user)
+        except ProformaRequestError as error:
+            return Response({"detail": str(error)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(ReservationDraftSerializer(draft, context={"request": request}).data)
+
+
 class ReservationDraftListCreateAPIView(generics.ListCreateAPIView):
     http_method_names = ["get", "post", "head", "options"]
     permission_classes = [IsAuthenticatedReservationDraftBoundary]
