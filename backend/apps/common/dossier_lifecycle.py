@@ -56,4 +56,4 @@ def commercial_status(draft, *, now=None):
         if proforma.valid_until is not None and proforma.valid_until < now:
             return "proforma_expired"
         return "proforma_issued"
-    return "draft"
+    return "proforma_requested" if getattr(draft, "proforma_requested_at", None) else "draft"
