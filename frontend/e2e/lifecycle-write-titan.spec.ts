@@ -319,4 +319,74 @@ test('Hahitantsoa : contrat et décharge, signature avant versement et confirmat
   });
   expect(Number(payments[0].amount)).toBe(Number(requiredAmount));
   expect(prematurePayments).toEqual([]);
+
+  // Confirmed is not fully paid: preserve the minimum-deposit checks above.
+  const total = Number(confirmedDraft.payment_schedule?.total_amount ?? confirmedDraft.total_amount);
+  const outstanding = Math.round(total * 100) - Math.round(Number(requiredAmount) * 100);
+  expect(outstanding).toBeGreaterThan(0);
+  const documentListUrl = `${draftUrl}documents/`;
+  const readDocuments = async () => {
+    const response = await page.request.get(documentListUrl);
+    expect(response.ok()).toBe(true);
+    return await response.json() as Array<{ id: string; template_key: string; status: string; pdf_generated_at?: string | null; pdf_storage_path?: string | null }>;
+  };
+  const issued = (rows: Awaited<ReturnType<typeof readDocuments>>, key: string) =>
+    rows.find(row => row.template_key === key && ['generated', 'issued'].includes(row.status) && row.pdf_generated_at && row.pdf_storage_path);
+  const invoiceKey = 'hahitantsoa.invoice.v1';
+  const deliveryKey = 'hahitantsoa.delivery_note.v1';
+  const invoiceCard = page.getByText('Facture Officielle', { exact: true }).locator('xpath=../..');
+  const deliveryCard = page.getByText('Bon de Livraison / Sortie', { exact: true }).locator('xpath=../..');
+  await expect(invoiceCard.getByRole('button', { name: /Aperçu$/ })).toBeDisabled();
+  await expect(invoiceCard.locator('button[title^="La facture définitive"]')).toBeDisabled();
+  await expect(deliveryCard.getByRole('button', { name: /Générer$/ })).toBeDisabled();
+  const beforeSettlement = await readDocuments();
+  expect(issued(beforeSettlement, invoiceKey)).toBeUndefined();
+  expect(issued(beforeSettlement, deliveryKey)).toBeUndefined();
+
+  await page.getByRole('button', { name: /Enregistrer versement$/ }).click();
+  const paymentDialog = page.getByRole('dialog', { name: /Enregistrement d'un Versement & Reçu Officiel/ });
+  await paymentDialog.getByRole('button', { name: /Solde final$/ }).click();
+  const balanceInput = paymentDialog.getByRole('spinbutton', { name: /Montant du Versement/ });
+  expect(Math.round(Number(await balanceInput.inputValue()) * 100)).toBe(outstanding);
+  const balanceRecorded = page.waitForResponse(response =>
+    response.request().method() === 'POST'
+    && new URL(response.url()).pathname === '/api/v1/payments/deposits/record/',
+  );
+  await paymentDialog.getByRole('button', { name: /Enregistrer & Valider le versement$/ }).click();
+  const balanceResponse = await balanceRecorded;
+  expect(balanceResponse.ok(), `Balance recording returned ${balanceResponse.status()}`).toBe(true);
+  const { payment: balancePayment } = await balanceResponse.json();
+  expect(balancePayment.id).not.toBe(payment.id);
+  expect(balancePayment.receipt_document?.id).toBeTruthy();
+  expect(Math.round(Number(balancePayment.amount) * 100)).toBe(outstanding);
+  await expect(paymentDialog.getByText(/Versement enregistré et confirmé avec succès/)).toBeVisible();
+  // The payment callback generates the final invoice after full settlement.
+  await expect.poll(async () => Boolean(issued(await readDocuments(), invoiceKey)), { timeout: 20_000 }).toBe(true);
+  await paymentDialog.getByRole('button', { name: 'Fermer', exact: true }).click();
+  await page.reload();
+  await expect(invoiceCard.getByRole('button', { name: /Aperçu$/ })).toBeEnabled();
+  expect(issued(await readDocuments(), deliveryKey)).toBeUndefined();
+  await page.getByRole('button', { name: /Sortie \/ Livraison$/ }).click();
+  const deliveryButton = page.getByRole('button', { name: /Émettre le Bon$/ });
+  await expect(deliveryButton).toBeEnabled();
+  const deliveryGenerated = page.waitForResponse(response =>
+    response.request().method() === 'POST'
+    && new URL(response.url()).pathname.startsWith(documentListUrl)
+    && new URL(response.url()).pathname.endsWith('/generate-pdf/'),
+  );
+  await deliveryButton.click();
+  const deliveryResponse = await deliveryGenerated;
+  expect(deliveryResponse.ok(), `Delivery PDF returned ${deliveryResponse.status()}`).toBe(true);
+  await expect.poll(async () => Boolean(issued(await readDocuments(), deliveryKey))).toBe(true);
+
+  const finalPaymentsResponse = await page.request.get(paymentListUrl);
+  expect(finalPaymentsResponse.ok()).toBe(true);
+  const finalPayments = await finalPaymentsResponse.json();
+  expect(finalPayments).toHaveLength(2);
+  expect(finalPayments).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: payment.id, receipt_document: { id: payment.receipt_document.id } }),
+    expect.objectContaining({ id: balancePayment.id, receipt_document: { id: balancePayment.receipt_document.id } }),
+  ]));
+  expect(finalPayments.reduce((sum: number, row: { amount: string }) => sum + Math.round(Number(row.amount) * 100), 0)).toBe(Math.round(total * 100));
+  expect((await readDraft()).status).toBe('confirmed');
 });
