@@ -38,7 +38,7 @@ settings.configure(
 )
 import django
 django.setup()
-from django.db import DatabaseError, connections, transaction
+from django.db import DatabaseError, IntegrityError, connections, transaction
 from django.utils import timezone
 from apps.signatures.challenge import ChallengeScope, issue_challenge
 from apps.signatures.idempotency import completion_fingerprint
@@ -102,7 +102,9 @@ try:
         else:
             raise AssertionError('Invalid consumption was accepted')
 
-    receipt_facts = facts | dict(idempotency_key=uuid4(), submission_sha256='f' * 64)
+    receipt_facts = facts | dict(
+        idempotency_key=uuid4(), submission_sha256='f' * 64, ordered_roles=('client',),
+    )
     rejected('signature_transaction_required')
     with transaction.atomic():
         rejected('signature_challenge_invalid', token='0' * 64)
@@ -117,6 +119,49 @@ try:
     session.refresh_from_db()
     assert session.state == 'active' and session.consumed_at is None
     assert not SignatureConsumptionReceipt.objects.filter(session=session).exists()
+
+    # Seed a deliberately inconsistent receipt to force a real unique violation.
+    # The inner savepoint must roll back consumption without poisoning the caller.
+    with transaction.atomic():
+        conflict = SignatureConsumptionReceipt.objects.create(
+            session=session, idempotency_key=uuid4(), fingerprint='1' * 64,
+        )
+        try:
+            record_session_consumption(**receipt_facts)
+        except IntegrityError as exc:
+            assert getattr(exc.__cause__, 'sqlstate', None) == '23505', str(exc)
+        else:
+            raise AssertionError('Duplicate receipt unexpectedly inserted')
+        session.refresh_from_db()
+        assert session.state == 'active' and session.consumed_at is None
+        assert SignatureConsumptionReceipt.objects.filter(pk=conflict.pk).count() == 1
+        conflict.delete()
+
+    # A later participant cannot consume before the first required role.
+    second = SignatureParticipant.objects.create(
+        request=request, role='operator', position=2, signer_ref='person-2',
+    )
+    second_scope = replace(scope, session_id=uuid4(), participant_id=str(second.pk))
+    second_token, second_digest = issue_challenge(second_scope)
+    second_session = SignatureSession.objects.create(
+        id=second_scope.session_id, participant=second, provider='web',
+        capabilities_sha256='c' * 64, challenge_digest=second_digest,
+        created_at=now, expires_at=end, state='active',
+    )
+    receipt_facts['ordered_roles'] = ('client', 'operator')
+    second_facts = receipt_facts | dict(
+        expected_scope=second_scope, token=second_token, idempotency_key=uuid4(),
+    )
+    with transaction.atomic():
+        try:
+            record_session_consumption(**second_facts)
+        except SignatureLifecycleError as exc:
+            assert exc.code == 'signature_participant_out_of_order', exc.code
+        else:
+            raise AssertionError('Participant skipped the first required role')
+        second_session.refresh_from_db()
+        assert second_session.state == 'active' and second_session.consumed_at is None
+        assert not SignatureConsumptionReceipt.objects.filter(session=second_session).exists()
 
     with transaction.atomic(using='default'):
         locked = SignatureSession.objects.select_for_update().get(pk=session.pk)
@@ -153,6 +198,11 @@ try:
 
     session.refresh_from_db()
     assert session.state == 'consumed' and now <= session.consumed_at < end
+    with transaction.atomic():
+        record_session_consumption(**second_facts)
+    second_session.refresh_from_db()
+    assert second_session.state == 'consumed'
+    assert SignatureConsumptionReceipt.objects.count() == 2
 finally:
     contender.close()
     with primary.cursor() as cursor:

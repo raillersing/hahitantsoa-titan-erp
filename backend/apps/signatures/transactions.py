@@ -21,6 +21,11 @@ from apps.signatures.models import (
     SignatureRequest,
     SignatureSession,
 )
+from apps.signatures.participants import (
+    ParticipantOrderError,
+    ParticipantStatus,
+    require_participant_turn,
+)
 
 
 def consume_session_in_transaction(
@@ -112,13 +117,16 @@ def record_session_consumption(
     token: str,
     idempotency_key: UUID,
     submission_sha256: str,
+    ordered_roles: tuple[str, ...],
     using: str = "default",
 ) -> None:
     """Persist a fingerprint alongside consumption within the caller's transaction.
 
     The key is scoped to a session. This is not evidence of a signature or an
-    authorization to return a prior result. Retries still fail closed until the
-    evidence and authorized result lookup are implemented.
+    authorization to return a prior result. The trusted caller supplies the roles
+    from the verified frozen policy. Prior receipts establish consumption order
+    only, not signature validity. Retries still fail closed until the evidence
+    and authorized result lookup are implemented.
     """
     db = connections[using]
     if db.vendor != "postgresql" or not db.in_atomic_block:
@@ -136,6 +144,37 @@ def record_session_consumption(
             token=token,
             using=using,
         )
+        # The request lock acquired above serializes every cooperating writer.
+        # Evaluate the prior consumption prefix, excluding this unreceipted write.
+        participants = SignatureParticipant.objects.using(using).select_for_update()
+        rows = list(participants.filter(request_id=expected_scope.request_id).order_by("position"))
+        previous = (
+            SignatureSession.objects.using(using)
+            .filter(
+                participant__request_id=expected_scope.request_id,
+                state=SessionState.CONSUMED.value,
+            )
+            .exclude(pk=expected_scope.session_id)
+        )
+        consumed_ids = set(previous.values_list("participant_id", flat=True))
+        receipted_ids = set(
+            previous.filter(signatureconsumptionreceipt__isnull=False).values_list(
+                "participant_id", flat=True
+            )
+        )
+        if consumed_ids != receipted_ids:
+            raise SignatureLifecycleError("signature_policy_not_satisfied")
+        statuses = tuple(
+            ParticipantStatus(str(row.pk), row.role, row.pk in receipted_ids) for row in rows
+        )
+        try:
+            require_participant_turn(
+                ordered_roles=ordered_roles,
+                participants=statuses,
+                participant_id=expected_scope.participant_id,
+            )
+        except ParticipantOrderError as exc:
+            raise SignatureLifecycleError(str(exc)) from exc
         SignatureConsumptionReceipt.objects.using(using).create(
             session_id=expected_scope.session_id,
             idempotency_key=idempotency_key,
