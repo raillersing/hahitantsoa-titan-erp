@@ -893,6 +893,8 @@ class HahitantsoaEventDraftSerializer(serializers.ModelSerializer):
             "status",
             "commercial_status",
             "proforma_requested_at",
+            "contract_signed_at",
+            "confirmed_at",
             "cancellation_reason",
             "cancelled_at",
             "cancelled_by",
@@ -927,6 +929,8 @@ class HahitantsoaEventDraftSerializer(serializers.ModelSerializer):
         read_only_fields = (
             "id",
             "status",
+            "contract_signed_at",
+            "confirmed_at",
             "cancellation_reason",
             "cancelled_at",
             "cancelled_by",

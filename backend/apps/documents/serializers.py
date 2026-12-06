@@ -195,6 +195,7 @@ class DocumentInstanceListSerializer(serializers.ModelSerializer):
             "customer_phone",
             "status",
             "issued_at",
+            "valid_until",
             "pdf_generated_at",
             "created_at",
             "updated_at",
