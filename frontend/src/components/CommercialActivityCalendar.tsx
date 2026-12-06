@@ -16,7 +16,7 @@ export function activityDate(value: string | null | undefined): string | null {
 }
 
 type Domain = "all" | "titan" | "hahitantsoa";
-type RequestDossier = { id: string; proforma_requested_at?: string | null };
+type RequestDossier = { id: string; proforma_requested_at?: string | null; contract_signed_at?: string | null; confirmed_at?: string | null };
 
 export function aggregateRequests(titan: RequestDossier[], hahitantsoa: RequestDossier[], domain: Domain) {
   const days = new Map<string, number>();
@@ -26,6 +26,30 @@ export function aggregateRequests(titan: RequestDossier[], hahitantsoa: RequestD
       const key = activityDate(dossier.proforma_requested_at);
       if (key) days.set(key, (days.get(key) ?? 0) + 1);
     }
+  }
+  return days;
+}
+
+export function aggregateDossierMilestones(titan: RequestDossier[], hahitantsoa: RequestDossier[], domain: Domain, field: "contract_signed_at" | "confirmed_at") {
+  const days = new Map<string, number>();
+  for (const [scope, dossiers] of [["titan", titan], ["hahitantsoa", hahitantsoa]] as const) {
+    if (domain !== "all" && domain !== scope) continue;
+    for (const dossier of new Map(dossiers.map((d) => [d.id, d])).values()) {
+      const key = activityDate(dossier[field]);
+      if (key) days.set(key, (days.get(key) ?? 0) + 1);
+    }
+  }
+  return days;
+}
+
+export function aggregateExpiredProformas(documents: DocumentInstanceListItem[], domain: Domain, now: Date) {
+  const days = new Map<string, number>();
+  for (const doc of new Map(documents.map((d) => [d.id, d])).values()) {
+    if (doc.document_type !== "proforma" || doc.status !== "issued" || !doc.issued_at) continue;
+    if (domain !== "all" && doc.business_scope !== domain) continue;
+    if (!doc.valid_until || !(new Date(doc.valid_until).getTime() < now.getTime())) continue;
+    const key = activityDate(doc.valid_until);
+    if (key) days.set(key, (days.get(key) ?? 0) + 1);
   }
   return days;
 }
@@ -97,6 +121,7 @@ export default function CommercialActivityCalendar() {
   const [hahiRequests, setHahiRequests] = useState<RequestDossier[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [retry, setRetry] = useState(0);
+  const [observedAt, setObservedAt] = useState(() => new Date());
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
@@ -119,6 +144,7 @@ export default function CommercialActivityCalendar() {
       if (t.status === "fulfilled") setTitanRequests(t.value);
       if (h.status === "fulfilled") setHahiRequests(h.value);
       if (f.status === "fulfilled") setInvoiceDocs(f.value);
+      setObservedAt(new Date());
       setLoading(false);
     });
     return () => controller.abort();
@@ -128,6 +154,13 @@ export default function CommercialActivityCalendar() {
   const requestDays = useMemo(() => aggregateRequests(titanRequests ?? [], hahiRequests ?? [], domain), [titanRequests, hahiRequests, domain]);
   const invoiceDays = useMemo(() => aggregateIssuedInvoices(invoiceDocs ?? [], domain), [invoiceDocs, domain]);
   const requestsAvailable = (domain === "hahitantsoa" || titanRequests !== null) && (domain === "titan" || hahiRequests !== null);
+  const signedDays = useMemo(() => aggregateDossierMilestones(titanRequests ?? [], hahiRequests ?? [], domain, "contract_signed_at"), [titanRequests, hahiRequests, domain]);
+  const confirmedDays = useMemo(() => aggregateDossierMilestones(titanRequests ?? [], hahiRequests ?? [], domain, "confirmed_at"), [titanRequests, hahiRequests, domain]);
+  const expiredDays = useMemo(() => aggregateExpiredProformas(docs ?? [], domain, observedAt), [docs, domain, observedAt]);
+  const scopedDossiers = [...(domain === "hahitantsoa" ? [] : titanRequests ?? []), ...(domain === "titan" ? [] : hahiRequests ?? [])];
+  const signedAvailable = requestsAvailable && scopedDossiers.every((d) => d.contract_signed_at !== undefined);
+  const confirmedAvailable = requestsAvailable && scopedDossiers.every((d) => d.confirmed_at !== undefined);
+  const expiredAvailable = docs !== null && docs.filter((d) => domain === "all" || d.business_scope === domain).every((d) => d.valid_until !== undefined);
   const [year, monthNumber] = month.split("-").map(Number);
   const count = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
   const offset = (new Date(Date.UTC(year, monthNumber - 1, 1)).getUTCDay() + 6) % 7;
@@ -137,6 +170,7 @@ export default function CommercialActivityCalendar() {
   const totals = validRange ? summarizeActivity(days, rangeStart, rangeEnd) : blank;
   const requestTotal = [...requestDays.entries()].filter(([key]) => key >= rangeStart && key <= rangeEnd).reduce((sum, [, n]) => sum + n, 0);
   const invoiceTotal = [...invoiceDays.entries()].filter(([key]) => key >= rangeStart && key <= rangeEnd).reduce((sum, [, n]) => sum + n, 0);
+  const countInRange = (values: Map<string, number>) => [...values.entries()].filter(([key]) => key >= rangeStart && key <= rangeEnd).reduce((sum, [, n]) => sum + n, 0);
   const reportDocs = docs !== null && validRange;
   const reportPayments = payments !== null && validRange;
 
@@ -156,12 +190,15 @@ export default function CommercialActivityCalendar() {
         <button type="button" className="text-sm text-indigo-700 underline" onClick={() => setRetry((n) => n + 1)}>Actualiser</button>
       </div>
       {loading ? <p className="text-sm">Chargement du calendrier…</p> : <>
-        {(!docs || !payments || !invoiceDocs || !requestsAvailable) && <p className="text-sm text-amber-700" role="alert">Certaines données sont indisponibles. Les indicateurs concernés ne sont pas calculés.</p>}
+        {(!docs || !payments || !invoiceDocs || !requestsAvailable || !signedAvailable || !confirmedAvailable || !expiredAvailable) && <p className="text-sm text-amber-700" role="alert">Certaines données sont indisponibles. Les indicateurs concernés ne sont pas calculés.</p>}
         {!validRange && <p role="alert" className="text-sm text-rose-700">Choisissez une période valide : la date de début doit précéder ou égaler la date de fin.</p>}
         {validRange && <p className="text-sm font-medium">Statistiques du {rangeStart} au {rangeEnd} inclus.</p>}
         <div className="grid grid-cols-2 gap-2 text-sm md:grid-cols-4">
           <div>Demandes enregistrées <strong className="block">{requestsAvailable && validRange ? requestTotal : "—"}</strong></div>
           <div>Proformas émis <strong className="block">{reportDocs ? totals.proformas : "—"}</strong></div>
+          <div>Proformas : validité dépassée <strong className="block">{expiredAvailable && validRange ? countInRange(expiredDays) : "—"}</strong></div>
+          <div>Contrats signés <strong className="block">{signedAvailable && validRange ? countInRange(signedDays) : "—"}</strong></div>
+          <div>Réservations confirmées <strong className="block">{confirmedAvailable && validRange ? countInRange(confirmedDays) : "—"}</strong></div>
           <div>Factures finales PDF émises <strong className="block">{invoiceDocs !== null && validRange ? invoiceTotal : "—"}</strong></div>
           <div>Transactions validées <strong className="block">{reportPayments ? totals.transactions : "—"}</strong></div>
           <div>Encaissements bruts <strong className="block">{reportPayments ? money(totals.received) : "—"}</strong></div>
@@ -175,12 +212,12 @@ export default function CommercialActivityCalendar() {
             const key = `${month}-${String(i + 1).padStart(2, "0")}`;
             const row = days.get(key) ?? blank;
             return <button type="button" key={key} aria-pressed={selected === key} aria-label={`Activité du ${key}`} onClick={() => setSelected(key)} className={`min-h-16 rounded border p-1 text-left text-xs ${selected === key ? "border-indigo-600 bg-indigo-50" : "border-slate-100"}`}>
-              <strong>{i + 1}</strong><span className="block text-slate-700">D {requestsAvailable ? requestDays.get(key) ?? 0 : "—"}</span><span className="block text-indigo-700">P {docs ? row.proformas : "—"}</span><span className="block text-emerald-700">T {payments ? row.transactions : "—"}</span><span className="block text-slate-700">F {invoiceDocs ? invoiceDays.get(key) ?? 0 : "—"}</span>
+              <strong>{i + 1}</strong><span className="block text-slate-700">D {requestsAvailable ? requestDays.get(key) ?? 0 : "—"}</span><span className="block text-indigo-700">P {docs ? row.proformas : "—"}</span><span className="block text-emerald-700">T {payments ? row.transactions : "—"}</span><span className="block text-slate-700">F {invoiceDocs ? invoiceDays.get(key) ?? 0 : "—"}</span><span className="block text-slate-700">E {expiredAvailable ? expiredDays.get(key) ?? 0 : "—"}</span><span className="block text-slate-700">S {signedAvailable ? signedDays.get(key) ?? 0 : "—"}</span><span className="block text-slate-700">C {confirmedAvailable ? confirmedDays.get(key) ?? 0 : "—"}</span>
             </button>;
           })}
         </div>
-        {selected && <p className="text-sm">Le {selected} : {requestsAvailable ? requestDays.get(selected) ?? 0 : "—"} demande(s), {docs ? (days.get(selected) ?? blank).proformas : "—"} proforma(s), {payments ? (days.get(selected) ?? blank).transactions : "—"} transaction(s), {invoiceDocs ? invoiceDays.get(selected) ?? 0 : "—"} facture(s) PDF, {payments ? money((days.get(selected) ?? blank).received) : "—"} encaissés, {payments ? money((days.get(selected) ?? blank).refunds) : "—"} remboursés.</p>}
-        <p className="text-xs text-slate-500">D : première demande explicitement enregistrée par dossier non supprimé, sans estimation des anciennes demandes. P : documents proforma émis non annulés (révisions incluses). T : paiements confirmés ou rapprochés, datés du paiement. F : documents de facture finale avec date de génération PDF, non annulés (révisions incluses), indépendamment de leur comptabilisation. Fuseau Madagascar. Les encaissements bruts incluent les cautions et autres entrées de fonds ; ils ne constituent pas le chiffre d’affaires.</p>
+        {selected && <p className="text-sm">Le {selected} : {requestsAvailable ? requestDays.get(selected) ?? 0 : "—"} demande(s), {docs ? (days.get(selected) ?? blank).proformas : "—"} proforma(s), {payments ? (days.get(selected) ?? blank).transactions : "—"} transaction(s), {invoiceDocs ? invoiceDays.get(selected) ?? 0 : "—"} facture(s) PDF, {expiredAvailable ? expiredDays.get(selected) ?? 0 : "—"} proforma(s) à validité dépassée, {signedAvailable ? signedDays.get(selected) ?? 0 : "—"} contrat(s) signé(s), {confirmedAvailable ? confirmedDays.get(selected) ?? 0 : "—"} réservation(s) confirmée(s), {payments ? money((days.get(selected) ?? blank).received) : "—"} encaissés, {payments ? money((days.get(selected) ?? blank).refunds) : "—"} remboursés.</p>}
+        <p className="text-xs text-slate-500">D : première demande explicitement enregistrée par dossier non supprimé, sans estimation des anciennes demandes. P : documents proforma émis non annulés (révisions incluses). T : paiements confirmés ou rapprochés, datés du paiement. E : proformas actuellement émises non annulées dont la date de validité est dépassée à la dernière actualisation (révisions incluses, ne mesure pas les dossiers perdus). S et C : dates de signature et de confirmation enregistrées sur les dossiers non supprimés, un dossier par volet, sans reconstitution de l’historique effacé. F : documents de facture finale avec date de génération PDF, non annulés (révisions incluses), indépendamment de leur comptabilisation. Fuseau Madagascar. Les encaissements bruts incluent les cautions et autres entrées de fonds ; ils ne constituent pas le chiffre d’affaires.</p>
       </>}
     </div>}
   </section>;

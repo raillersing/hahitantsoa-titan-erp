@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activityDate, aggregateActivity, aggregateIssuedInvoices, aggregateRequests, summarizeActivity } from "./CommercialActivityCalendar";
+import { activityDate, aggregateActivity, aggregateDossierMilestones, aggregateExpiredProformas, aggregateIssuedInvoices, aggregateRequests, summarizeActivity } from "./CommercialActivityCalendar";
 import type { DocumentInstanceListItem, Payment } from "../types";
 
 const doc = (overrides: Partial<DocumentInstanceListItem> = {}) => ({
@@ -90,4 +90,33 @@ it("counts final invoice PDFs by Madagascar date and scope without counting draf
   expect(all.get("2026-12-05")).toBe(1);
   expect(aggregateIssuedInvoices(documents, "titan").get("2026-12-06")).toBe(1);
   expect(aggregateIssuedInvoices(documents, "hahitantsoa").get("2026-12-06")).toBe(1);
+});
+
+it("counts recorded signatures and confirmations once per dossier and scope on their local dates", () => {
+  const titan = [
+    { id: "a", contract_signed_at: "2026-12-05T21:30:00Z", confirmed_at: "2026-12-06T21:30:00Z" },
+    { id: "a", contract_signed_at: "2026-12-05T21:30:00Z", confirmed_at: "2026-12-06T21:30:00Z" },
+    { id: "missing", contract_signed_at: null, confirmed_at: null },
+  ];
+  const hahi = [{ id: "a", contract_signed_at: "2026-12-06T08:00:00Z", confirmed_at: null }];
+  expect(aggregateDossierMilestones(titan, hahi, "all", "contract_signed_at").get("2026-12-06")).toBe(2);
+  expect(aggregateDossierMilestones(titan, hahi, "titan", "confirmed_at").get("2026-12-07")).toBe(1);
+  expect(aggregateDossierMilestones(titan, hahi, "hahitantsoa", "confirmed_at").size).toBe(0);
+});
+
+it("counts elapsed validity of issued non-voided proformas without treating future validity as expired", () => {
+  const expiry = "2026-12-05T21:30:00Z";
+  const docs = [
+    doc({ valid_until: expiry }), doc({ valid_until: expiry }),
+    doc({ id: "h", business_scope: "hahitantsoa", valid_until: expiry }),
+    doc({ id: "future", valid_until: "2026-12-09T00:00:00Z" }),
+    doc({ id: "draft", status: "prepared", valid_until: expiry }),
+    doc({ id: "voided", status: "voided", valid_until: expiry }),
+    doc({ id: "unknown", valid_until: null }),
+    doc({ id: "not-issued", issued_at: null, valid_until: expiry }),
+  ];
+  const now = new Date("2026-12-06T12:00:00Z");
+  expect(aggregateExpiredProformas(docs, "all", now).get("2026-12-06")).toBe(2);
+  expect(aggregateExpiredProformas(docs, "titan", now).get("2026-12-06")).toBe(1);
+  expect(aggregateExpiredProformas(docs, "all", new Date(expiry)).size).toBe(0);
 });

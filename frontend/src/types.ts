@@ -482,6 +482,8 @@ export type HahitantsoaEventDraftLine = {
 export type HahitantsoaEventDraft = {
   commercial_status?: DossierCommercialStatus;
   proforma_requested_at?: string | null;
+  contract_signed_at?: string | null;
+  confirmed_at?: string | null;
   bare_rental_composition?: BareRentalCompositionItem[];
   id: string;
   public_reference: string;
@@ -853,6 +855,7 @@ export type DocumentInstanceListItem = {
   customer_phone: string;
   status: "prepared" | "generated" | "issued" | "voided";
   issued_at?: string | null;
+  valid_until?: string | null;
   pdf_generated_at?: string | null;
   created_at: string;
   updated_at: string;
