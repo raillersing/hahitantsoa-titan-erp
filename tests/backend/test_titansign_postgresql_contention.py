@@ -47,6 +47,7 @@ from apps.signatures.evidence import EvidenceReference, evidence_manifest_finger
 from apps.signatures.evidence_crypto import EncryptedEvidence, EvidenceBinding
 from apps.signatures.evidence_keys import KeyState, ScopedWrappingKey, decrypt_with_provider
 from apps.signatures.evidence_storage import read_staged_evidence
+from apps.signatures.evidence_guards import evidence_guard_statements
 from apps.signatures.idempotency import completion_fingerprint
 from apps.signatures.lifecycle import SignatureLifecycleError
 from apps.signatures.models import (
@@ -347,6 +348,13 @@ try:
             raise AssertionError('Replay was accepted')
         assert SignatureConsumptionReceipt.objects.using('contender').count() == 1
 
+    # Install candidate DDL only after the earlier corruption simulation.
+    # A subsequent legitimate insertion must still be possible.
+    with transaction.atomic():
+        with primary.cursor() as cursor:
+            for statement in evidence_guard_statements(schema):
+                cursor.execute(statement)
+
     session.refresh_from_db()
     assert session.state == 'consumed' and now <= session.consumed_at < end
     with transaction.atomic():
@@ -370,6 +378,31 @@ try:
     assert SignatureConsumptionReceipt.objects.count() == 2
     assert SignatureRecord.objects.count() == 2
     assert SignatureEvidenceEnvelope.objects.count() == 2
+    # Use actual SQL rather than model methods, including TRUNCATE.
+    for model, column in (
+        (SignatureConsumptionReceipt, 'fingerprint'),
+        (SignatureRecord, 'manifest_sha256'),
+        (SignatureEvidenceEnvelope, 'key_ref'),
+    ):
+        table = primary.ops.quote_name(model._meta.db_table)
+        field = primary.ops.quote_name(column)
+        statements = (
+            f'UPDATE {table} SET {field} = {field}',
+            f'DELETE FROM {table}',
+            f'TRUNCATE TABLE {table} CASCADE',
+        )
+        for statement in statements:
+            try:
+                with transaction.atomic():
+                    with primary.cursor() as cursor:
+                        cursor.execute(statement)
+            except DatabaseError as exc:
+                assert getattr(exc.__cause__, 'sqlstate', None) == '55000', str(exc)
+            else:
+                raise AssertionError('Protected evidence mutation accepted')
+        assert model.objects.count() == 2
+    assert read_staged_evidence(**read_facts) == artifact
+
     request.refresh_from_db()
     assert request.state == 'in_progress'  # No finalization from a staged reference.
 finally:
