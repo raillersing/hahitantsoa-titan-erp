@@ -7,7 +7,9 @@ from document_gate_fixtures import prepare_paid_dossier
 
 from apps.customers.models import Customer
 from apps.documents.models import DocumentInstance, DocumentInstanceStatus
+from apps.hahitantsoa.models import HahitantsoaEventDraft, HahitantsoaEventDraftLine
 from apps.inventory.models import InventoryItem, InventoryStockMovement, InventoryStockMovementType
+from apps.inventory.services import InventoryStockMovementError, issue_delivery_note_stock
 from apps.logistics.models import (
     LogisticsEvent,
     LogisticsEventItemLine,
@@ -24,7 +26,7 @@ from apps.logistics.services import (
     transition_logistics_event_status,
     update_logistics_event,
 )
-from apps.reservations.models import ReservationDraft
+from apps.reservations.models import ReservationDraft, ReservationDraftLine
 
 pytestmark = pytest.mark.django_db
 
@@ -720,3 +722,66 @@ def test_complete_passation_reuses_preparation_document(completed_handover_event
         template_key="shared.preparation_sheet.v1",
     ).id
     assert preparation_id
+
+
+@pytest.mark.parametrize("domain", ["titan", "hahitantsoa"])
+@pytest.mark.parametrize(
+    ("scenario", "expected_code"),
+    [
+        ("html_only", "stock_issue_requires_issued_delivery_note"),
+        ("voided", "stock_issue_requires_issued_delivery_note"),
+        ("unconfirmed", "document_requires_confirmed_reservation"),
+        ("no_invoice", "delivery_requires_issued_invoice"),
+        ("valid", None),
+    ],
+)
+def test_direct_delivery_stock_issue_rechecks_document_gate(
+    django_user_model, domain, scenario, expected_code
+):
+    actor = django_user_model.objects.create_user(username="stock-gate", is_staff=True)
+    now = timezone.now()
+    item = InventoryItem.objects.create(
+        name="Stock gate chair", kind="material", reported_inventory_quantity=5
+    )
+    if domain == "titan":
+        draft = _reservation_draft()
+        scope = {"reservation_draft": draft}
+        ReservationDraftLine.objects.create(reservation_draft=draft, inventory_item=item, quantity=2)
+    else:
+        draft = HahitantsoaEventDraft.objects.create(
+            customer=Customer.objects.create(display_name="Stock gate client"),
+            event_name="Stock gate event",
+            start_at=now + timedelta(days=2),
+            end_at=now + timedelta(days=3),
+        )
+        scope = {"hahitantsoa_event_draft": draft}
+        HahitantsoaEventDraftLine.objects.create(event_draft=draft, inventory_item=item, quantity=2)
+    if scenario != "unconfirmed":
+        prepare_paid_dossier(draft, actor=actor, invoice=scenario != "no_invoice")
+    document = DocumentInstance.objects.create(
+        **scope,
+        customer=draft.customer,
+        template_key=f"{domain}.delivery_note.v1",
+        document_type="delivery_note",
+        business_scope=domain,
+        status="voided" if scenario == "voided" else "generated",
+        document_reference="TEST-STOCK-GATE",
+        reservation_public_reference=draft.public_reference,
+        reservation_status=draft.status,
+        pdf_generated_at=None if scenario == "html_only" else now,
+        pdf_storage_path="" if scenario == "html_only" else "test/delivery-note.pdf",
+        pdf_content_checksum="" if scenario == "html_only" else "a" * 64,
+    )
+    movements = InventoryStockMovement.objects.filter(document_instance=document)
+    if expected_code is not None:
+        with pytest.raises(InventoryStockMovementError) as exc:
+            issue_delivery_note_stock(document_instance=document, actor=actor)
+        assert exc.value.code == expected_code
+        assert not movements.exists()
+    else:
+        first = issue_delivery_note_stock(document_instance=document, actor=actor)
+        second = issue_delivery_note_stock(document_instance=document, actor=actor)
+        assert len(first) == len(second) == 1
+        assert first[0].pk == second[0].pk
+        assert movements.count() == 1
+        assert movements.get().quantity == 2
