@@ -892,6 +892,7 @@ class HahitantsoaEventDraftSerializer(serializers.ModelSerializer):
             "public_reference",
             "status",
             "commercial_status",
+            "proforma_requested_at",
             "cancellation_reason",
             "cancelled_at",
             "cancelled_by",
