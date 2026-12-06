@@ -18,6 +18,7 @@ def test_postgresql_session_contention():
         pytest.skip("Requires the dedicated TitanSign CI PostgreSQL service")
 
     script = """
+import hashlib
 import sys
 from dataclasses import replace
 from datetime import timedelta
@@ -41,6 +42,7 @@ django.setup()
 from django.db import DatabaseError, IntegrityError, connections, transaction
 from django.utils import timezone
 from apps.signatures.challenge import ChallengeScope, issue_challenge
+from apps.signatures.consent import ConsentAcceptance, consent_fingerprint
 from apps.signatures.idempotency import completion_fingerprint
 from apps.signatures.lifecycle import SignatureLifecycleError
 from apps.signatures.models import (
@@ -104,6 +106,10 @@ try:
 
     receipt_facts = facts | dict(
         idempotency_key=uuid4(), submission_sha256='f' * 64, ordered_roles=('client',),
+        acceptance=ConsentAcceptance(
+            scope, 'b' * 64, 'v1', '9' * 64, 'fr', 'actor-1', 'person-1', now, True,
+        ),
+        consent_version='v1', consent_text_sha256='9' * 64, consent_locale='fr',
     )
     rejected('signature_transaction_required')
     with transaction.atomic():
@@ -113,6 +119,20 @@ try:
                  expected_scope=replace(scope, document_sha256='f' * 64))
         rejected('signature_challenge_invalid',
                  expected_scope=replace(scope, tenant_id=str(uuid4())))
+        for change in (
+            {'accepted': False}, {'text_sha256': '8' * 64}, {'signer_ref': 'other'},
+            {'accepted_at': end}, {'scope': replace(scope, provider='native')},
+        ):
+            bad = replace(receipt_facts['acceptance'], **change)
+            try:
+                record_session_consumption(**(receipt_facts | {'acceptance': bad}))
+            except SignatureLifecycleError as exc:
+                assert exc.code == 'signature_consent_required', exc.code
+            else:
+                raise AssertionError('Invalid consent accepted')
+            session.refresh_from_db()
+            assert session.state == 'active' and session.consumed_at is None
+            assert not SignatureConsumptionReceipt.objects.filter(session=session).exists()
         record_session_consumption(**receipt_facts)
         assert SignatureConsumptionReceipt.objects.filter(session=session).exists()
         transaction.set_rollback(True)
@@ -125,6 +145,7 @@ try:
     with transaction.atomic():
         conflict = SignatureConsumptionReceipt.objects.create(
             session=session, idempotency_key=uuid4(), fingerprint='1' * 64,
+            consent_sha256='2' * 64,
         )
         try:
             record_session_consumption(**receipt_facts)
@@ -151,6 +172,8 @@ try:
     receipt_facts['ordered_roles'] = ('client', 'operator')
     second_facts = receipt_facts | dict(
         expected_scope=second_scope, token=second_token, idempotency_key=uuid4(),
+        acceptance=replace(receipt_facts['acceptance'], scope=second_scope,
+                           signer_ref='person-2'),
     )
     with transaction.atomic():
         try:
@@ -187,7 +210,16 @@ try:
         rejected('signature_session_already_consumed', using='contender')
         receipt = SignatureConsumptionReceipt.objects.using('contender').get(session=session)
         assert receipt.idempotency_key == receipt_facts['idempotency_key']
-        assert receipt.fingerprint == completion_fingerprint(scope, 'f' * 64)
+        consent_digest = consent_fingerprint(
+            receipt_facts['acceptance'], scope=scope, policy_sha256='b' * 64,
+            version='v1', text_sha256='9' * 64, locale='fr', signer_ref='person-1',
+            starts_at=now, ends_at=locked.consumed_at,
+        )
+        assert receipt.consent_sha256 == consent_digest
+        submission = completion_fingerprint(scope, 'f' * 64)
+        assert receipt.fingerprint == hashlib.sha256(
+            f'titansign-consumption-v2:{submission}:{consent_digest}'.encode('ascii')
+        ).hexdigest()
         try:
             record_session_consumption(**receipt_facts, using='contender')
         except SignatureLifecycleError as exc:

@@ -6,6 +6,7 @@ immutability and evidence verification remain mandatory before production use.
 All future writers must acquire locks in request, participant, session order.
 """
 
+import hashlib
 from uuid import UUID
 
 from django.db import connections, transaction
@@ -13,6 +14,7 @@ from django.utils import timezone
 
 from apps.signatures.challenge import ChallengeScope
 from apps.signatures.completion import require_completion_preconditions
+from apps.signatures.consent import ConsentAcceptance, consent_fingerprint
 from apps.signatures.idempotency import completion_fingerprint
 from apps.signatures.lifecycle import RequestState, SessionState, SignatureLifecycleError
 from apps.signatures.models import (
@@ -118,6 +120,10 @@ def record_session_consumption(
     idempotency_key: UUID,
     submission_sha256: str,
     ordered_roles: tuple[str, ...],
+    acceptance: ConsentAcceptance,
+    consent_version: str,
+    consent_text_sha256: str,
+    consent_locale: str,
     using: str = "default",
 ) -> None:
     """Persist a fingerprint alongside consumption within the caller's transaction.
@@ -133,7 +139,7 @@ def record_session_consumption(
         raise SignatureLifecycleError("signature_transaction_required")
     if not isinstance(idempotency_key, UUID) or not idempotency_key.int:
         raise SignatureLifecycleError("signature_idempotency_key_invalid")
-    fingerprint = completion_fingerprint(expected_scope, submission_sha256)
+    submission_fingerprint = completion_fingerprint(expected_scope, submission_sha256)
 
     # Savepoint: a failed receipt insert must undo consumption even if the caller
     # catches the database exception and continues its outer transaction.
@@ -175,8 +181,25 @@ def record_session_consumption(
             )
         except ParticipantOrderError as exc:
             raise SignatureLifecycleError(str(exc)) from exc
+        session = SignatureSession.objects.using(using).get(pk=expected_scope.session_id)
+        signer = next(row for row in rows if str(row.pk) == expected_scope.participant_id)
+        consent_digest = consent_fingerprint(
+            acceptance,
+            scope=expected_scope,
+            policy_sha256=expected_policy_sha256,
+            version=consent_version,
+            text_sha256=consent_text_sha256,
+            locale=consent_locale,
+            signer_ref=signer.signer_ref,
+            starts_at=session.created_at,
+            ends_at=session.consumed_at,
+        )
+        fingerprint = hashlib.sha256(
+            f"titansign-consumption-v2:{submission_fingerprint}:{consent_digest}".encode("ascii")
+        ).hexdigest()
         SignatureConsumptionReceipt.objects.using(using).create(
             session_id=expected_scope.session_id,
             idempotency_key=idempotency_key,
             fingerprint=fingerprint,
+            consent_sha256=consent_digest,
         )
