@@ -46,7 +46,8 @@ from apps.signatures.consent import ConsentAcceptance, consent_fingerprint
 from apps.signatures.evidence import EvidenceReference, evidence_manifest_fingerprint
 from apps.signatures.evidence_crypto import EncryptedEvidence, EvidenceBinding
 from apps.signatures.evidence_keys import KeyState, ScopedWrappingKey, decrypt_with_provider
-from apps.signatures.evidence_storage import read_staged_evidence
+from apps.signatures.evidence_access import EvidenceReadGrant
+from apps.signatures.evidence_storage import read_authorized_evidence, read_staged_evidence
 from apps.signatures.evidence_guards import (
     EvidencePrivilegeError, evidence_guard_statements, evidence_runtime_grant_statements,
     require_evidence_runtime_privileges,
@@ -305,6 +306,25 @@ try:
         class NoLookup:
             def historical_key(self, tenant_id, key_ref):
                 raise AssertionError('Unexpected key lookup')
+
+        grant = EvidenceReadGrant(
+            1, request.tenant_id, scope, reference.evidence_id,
+            True, True, True, True, True, True, timezone.now(),
+        )
+        assert read_authorized_evidence(grant=grant, **read_facts) == artifact
+        for change in (
+            {'read_allowed': False}, {'object_allowed': False}, {'membership_active': False},
+            {'step_up_verified': False}, {'tenant_id': uuid4()},
+        ):
+            try:
+                read_authorized_evidence(
+                    grant=replace(grant, **change),
+                    **(read_facts | {'key_provider': NoLookup()}),
+                )
+            except SignatureLifecycleError as exc:
+                assert exc.code == 'signature_evidence_access_denied', exc.code
+            else:
+                raise AssertionError('Unauthorized evidence read accepted')
 
         # A provider exception is normalized to a different error code.
         # Thus these invalid scopes must be rejected before key resolution.

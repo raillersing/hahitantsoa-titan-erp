@@ -6,8 +6,11 @@ reference after establishing access rights. No signature authenticity is inferre
 
 from uuid import UUID
 
+from django.utils import timezone
+
 from apps.signatures.challenge import ChallengeScope
 from apps.signatures.evidence import EvidenceReference, require_manifest_integrity
+from apps.signatures.evidence_access import EvidenceReadGrant, require_evidence_read
 from apps.signatures.evidence_crypto import EncryptedEvidence, EvidenceBinding
 from apps.signatures.evidence_keys import EvidenceKeyProvider, decrypt_with_provider
 from apps.signatures.lifecycle import SessionState, SignatureLifecycleError
@@ -104,4 +107,35 @@ def read_staged_evidence(
         binding=binding,
         envelope=envelope,
         expected_key_ref=expected_key_ref,
+    )
+
+
+def read_authorized_evidence(
+    *,
+    grant: EvidenceReadGrant,
+    expected_scope: ChallengeScope,
+    expected_evidence_id: UUID,
+    expected_policy_sha256: str,
+    expected_key_ref: str,
+    key_provider: EvidenceKeyProvider,
+    using: str = "default",
+) -> bytes:
+    """Draft employee-only read boundary; requires server-resolved grant facts.
+
+    Not an HTTP endpoint. A trusted caller must resolve current identity and
+    object permissions, and record the access attempt before bytes are released.
+    """
+    require_evidence_read(
+        grant=grant,
+        scope=expected_scope,
+        evidence_id=expected_evidence_id,
+        now=timezone.now(),
+    )
+    return read_staged_evidence(
+        expected_scope=expected_scope,
+        expected_evidence_id=expected_evidence_id,
+        expected_policy_sha256=expected_policy_sha256,
+        expected_key_ref=expected_key_ref,
+        key_provider=key_provider,
+        using=using,
     )
