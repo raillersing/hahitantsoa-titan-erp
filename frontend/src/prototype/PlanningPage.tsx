@@ -265,7 +265,7 @@ function isEventOnDay(event: UnifiedPlanningEvent, day: Date): boolean {
 }
 
 function commercialPlanningLabel(status: string | undefined): string | undefined {
-  return ({ proforma_issued: "Proforma émis", contract_issued: "Contrat émis", contract_signed: "Contrat signé — versement attendu", contract_expired: "Contrat expiré", confirmation_pending: "Confirmation en attente", confirmation_incomplete: "À vérifier", draft: "Demande de proforma", confirmed: "Confirmé", cancelled: "Annulé" } as Record<string, string>)[status ?? ""];
+  return ({ proforma_issued: "Proforma émis", contract_issued: "Contrat émis", contract_signed: "Contrat signé — versement attendu", contract_expired: "Contrat expiré", confirmation_pending: "Confirmation en attente", confirmation_incomplete: "À vérifier", draft: "Brouillon", proforma_requested: "Demande de proforma", confirmed: "Confirmé", cancelled: "Annulé" } as Record<string, string>)[status ?? ""];
 }
 
 function planningStatusLabel(draft: ReservationDraft): string {
