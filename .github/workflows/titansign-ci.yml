@@ -1,0 +1,76 @@
+name: TitanSign validation
+
+on:
+  push:
+    branches:
+      - integration/titansign-core
+  pull_request:
+    branches:
+      - integration/titansign-core
+
+permissions:
+  contents: read
+
+jobs:
+  focused-validation:
+    name: TitanSign focused validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: titansign_ci_schema
+          POSTGRES_USER: titansign_ci
+          POSTGRES_PASSWORD: titansign_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U titansign_ci -d titansign_ci_schema"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:8
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      POSTGRES_DB: titansign_ci_schema
+      POSTGRES_USER: titansign_ci
+      POSTGRES_PASSWORD: titansign_ci
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: "5432"
+      REDIS_HOST: localhost
+      REDIS_PORT: "6379"
+      DJANGO_DEBUG: "false"
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install backend dependencies
+        run: python -m pip install -e ".[dev]"
+      - name: Validate TitanSign formatting and lint
+        run: |
+          python -m ruff format --check backend/apps/signatures backend/apps/identity/tenant_context.py backend/apps/documents/revision_integrity.py tests/backend/test_titansign_*.py
+          python -m ruff check backend/apps/signatures backend/apps/identity/tenant_context.py backend/apps/documents/revision_integrity.py tests/backend/test_titansign_*.py
+      - name: Check ERP configuration and migration drift
+        if: success() || failure()
+        run: |
+          python backend/manage.py check
+          python backend/manage.py makemigrations --check --dry-run
+      - name: Execute TitanSign tests
+        if: success() || failure()
+        run: python -m pytest tests/backend/test_titansign_*.py -q
