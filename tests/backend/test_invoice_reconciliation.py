@@ -100,6 +100,27 @@ def test_reconciliation_rejects_amount_checksum_and_missing_file(reviewed_invoic
     assert invoice.document_instance_id is None
 
 
+@pytest.mark.parametrize("apply", [False, True])
+def test_reconciliation_rejects_conflicting_issuance_snapshot(reviewed_invoice, apply):
+    document, invoice, actor = reviewed_invoice
+    document.invoice_amount_snapshot = Decimal("1200.00")
+    document.save(update_fields=["invoice_amount_snapshot"])
+    with pytest.raises(InvoiceReconciliationError, match="snapshot"):
+        review(document, invoice, actor, apply=apply)
+    invoice.refresh_from_db()
+    assert invoice.document_instance_id is None
+    assert Payment.objects.count() == 0
+
+
+def test_reconciliation_accepts_matching_issuance_snapshot(reviewed_invoice):
+    document, invoice, actor = reviewed_invoice
+    document.invoice_amount_snapshot = invoice.amount
+    document.save(update_fields=["invoice_amount_snapshot"])
+    assert review(document, invoice, actor)["dry_run"]
+    assert review(document, invoice, actor, apply=True)["linked"]
+    assert Payment.objects.count() == 0
+
+
 def test_reconciliation_refuses_a_second_revision_with_same_reference(reviewed_invoice):
     document, invoice, actor = reviewed_invoice
     review(document, invoice, actor, apply=True)

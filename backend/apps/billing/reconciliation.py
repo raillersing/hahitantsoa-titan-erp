@@ -65,6 +65,13 @@ def reconcile_reviewed_invoice(
         raise InvoiceReconciliationError("The reviewed amount must be a finite Decimal.")
     if reviewed_amount <= 0 or invoice.amount != reviewed_amount:
         raise InvoiceReconciliationError("The reviewed PDF amount does not match the invoice.")
+    if (
+        document.invoice_amount_snapshot is not None
+        and document.invoice_amount_snapshot != reviewed_amount
+    ):
+        raise InvoiceReconciliationError(
+            "The reviewed amount does not match the issued invoice amount snapshot."
+        )
     if invoice.document_instance_id not in (None, document.pk):
         raise InvoiceReconciliationError("The billing invoice already references another document.")
     if BillingInvoice.objects.filter(document_instance=document).exclude(pk=invoice.pk).exists():
