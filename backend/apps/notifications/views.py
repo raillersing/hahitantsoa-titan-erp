@@ -167,9 +167,8 @@ class PaymentReminderDispatchCreateAPIView(APIView):
                 {"detail": "Business draft not found."}, status=status.HTTP_404_NOT_FOUND
             )
         reminder = build_payment_reminder_for_dispatch(dispatch=dispatch)
-        if dispatch.message != reminder.message or dispatch.whatsapp_url != (
-            reminder.whatsapp_url or ""
-        ):
+        current_url = reminder.whatsapp_url or ""
+        if dispatch.message != reminder.message or dispatch.whatsapp_url != current_url:
             return Response(
                 {
                     "detail": (

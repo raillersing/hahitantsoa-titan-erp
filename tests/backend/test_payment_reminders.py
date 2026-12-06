@@ -244,8 +244,9 @@ def test_payment_reminder_dispatch_detail_rejects_unauthorized_user(client, djan
 
     assert response.status_code == 403
 
+
 @pytest.mark.parametrize("domain", ["titan", "hahitantsoa"])
-@pytest.mark.parametrize("change", ["phone", "payment", "deleted"])
+@pytest.mark.parametrize("change", ["phone", "payment", "deleted", "customer_deleted"])
 def test_prepared_reminder_cannot_be_reopened_after_source_changes(
     client, django_user_model, domain, change
 ):
@@ -253,9 +254,7 @@ def test_prepared_reminder_cannot_be_reopened_after_source_changes(
     customer = _customer()
     start_at, end_at = _period()
     if domain == "titan":
-        draft = ReservationDraft.objects.create(
-            customer=customer, start_at=start_at, end_at=end_at
-        )
+        draft = ReservationDraft.objects.create(customer=customer, start_at=start_at, end_at=end_at)
         scope = {"reservation_draft": draft}
         body = {"reservation_draft_id": str(draft.id)}
     else:
@@ -277,17 +276,21 @@ def test_prepared_reminder_cannot_be_reopened_after_source_changes(
         customer.save(update_fields=["phone"])
     elif change == "payment":
         _confirmed_payment(actor=actor, **scope)
+    elif change == "deleted":
+        type(draft).objects.filter(pk=draft.pk).update(is_deleted=True, deleted_at=timezone.now())
     else:
-        type(draft).objects.filter(pk=draft.pk).update(is_deleted=True)
+        Customer.objects.filter(pk=customer.pk).update(is_deleted=True, deleted_at=timezone.now())
 
     response = client.get(url)
-    if change == "deleted":
+    deleted = change in ("deleted", "customer_deleted")
+    if deleted:
         assert response.status_code == 404
-        assert client.post(
+        rejected = client.post(
             "/api/v1/notifications/payment-reminders/",
             body,
             content_type="application/json",
-        ).status_code == 404
+        )
+        assert rejected.status_code == 404
     else:
         assert response.status_code == 409
         assert response.json()["code"] == "payment_reminder_stale"
@@ -298,7 +301,7 @@ def test_prepared_reminder_cannot_be_reopened_after_source_changes(
     assert dispatch.whatsapp_url == previous_url
     assert dispatch.prepared_at == previous_prepared_at
 
-    if change != "deleted":
+    if not deleted:
         refreshed = client.post(
             "/api/v1/notifications/payment-reminders/",
             body,
@@ -315,6 +318,7 @@ def test_prepared_reminder_cannot_be_reopened_after_source_changes(
             assert payload["reminder"]["confirmed_amount"] == "125000.00"
         assert client.get(url).status_code == 200
         assert PaymentReminderDispatch.objects.filter(**scope).count() == 1
-        assert SystemNotification.objects.filter(
+        notifications = SystemNotification.objects.filter(
             recipient=actor, link=f"/payment-reminders/{dispatch.id}"
-        ).count() == 1
+        )
+        assert notifications.count() == 1
