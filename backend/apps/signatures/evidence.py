@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+import secrets
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -12,6 +13,8 @@ from apps.signatures.lifecycle import SignatureLifecycleError
 
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _MAX_SIZE = 2**63 - 1
+# Provisional in-memory limit; ingestion must separately cap request bodies.
+MAX_ARTIFACT_BYTES = 16 * 1024 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,3 +60,46 @@ def evidence_manifest_fingerprint(
     )
     digest = hashlib.sha256(payload.encode("ascii")).hexdigest()
     return completion_fingerprint(scope, digest)
+
+
+def require_artifact_integrity(reference: EvidenceReference, artifact: bytes) -> None:
+    """Check actual immutable bytes against a trusted reference, not authenticity."""
+    error = "signature_evidence_integrity_failed"
+    if not isinstance(reference, EvidenceReference) or type(artifact) is not bytes:
+        raise SignatureLifecycleError(error)
+    if not isinstance(reference.evidence_id, UUID) or not reference.evidence_id.int:
+        raise SignatureLifecycleError(error)
+    if (
+        type(reference.artifact_size) is not int
+        or not 0 < reference.artifact_size <= MAX_ARTIFACT_BYTES
+        or len(artifact) != reference.artifact_size
+        or not isinstance(reference.artifact_sha256, str)
+        or not _DIGEST.fullmatch(reference.artifact_sha256)
+    ):
+        raise SignatureLifecycleError(error)
+    actual_digest = hashlib.sha256(artifact).hexdigest()
+    if not secrets.compare_digest(actual_digest, reference.artifact_sha256):
+        raise SignatureLifecycleError(error)
+
+
+def require_manifest_integrity(
+    *,
+    scope: ChallengeScope,
+    reference: EvidenceReference,
+    receipt_fingerprint: str,
+    consent_sha256: str,
+    expected_manifest_sha256: str,
+) -> None:
+    """Compare against trusted metadata; a digest alone is not a cryptographic seal."""
+    if not isinstance(expected_manifest_sha256, str) or not _DIGEST.fullmatch(
+        expected_manifest_sha256
+    ):
+        raise SignatureLifecycleError("signature_evidence_integrity_failed")
+    actual = evidence_manifest_fingerprint(
+        scope=scope,
+        reference=reference,
+        receipt_fingerprint=receipt_fingerprint,
+        consent_sha256=consent_sha256,
+    )
+    if not secrets.compare_digest(actual, expected_manifest_sha256):
+        raise SignatureLifecycleError("signature_evidence_integrity_failed")
