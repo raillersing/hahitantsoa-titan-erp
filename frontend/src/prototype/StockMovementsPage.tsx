@@ -137,7 +137,7 @@ export default function StockMovementsPage({ onNavigate }: { onNavigate: (scope:
 
   const filteredData = movements.filter(m => {
     if (filterType === "Tous") return true;
-    if (filterType === "Réservation") return m.reservation_draft != null;
+    if (filterType === "Réservation") return Boolean(m.reservation_draft || m.hahitantsoa_event_draft);
     return getMovementLabel(m) === filterType;
   });
 
@@ -230,7 +230,7 @@ export default function StockMovementsPage({ onNavigate }: { onNavigate: (scope:
                       className="p-4 text-tit-600 dark:text-tit-400 hover:underline cursor-pointer font-medium font-mono"
                       onClick={() => {
                         if (m.hahitantsoa_event_draft) {
-                          onNavigate("h-event-draft-detail", m.hahitantsoa_event_draft);
+                          onNavigate("reservation-detail", `hahitantsoa:${m.hahitantsoa_event_draft}`);
                         } else if (m.reservation_draft) {
                           onNavigate("reservation-detail", m.reservation_draft);
                         }

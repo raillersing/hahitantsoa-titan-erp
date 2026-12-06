@@ -861,6 +861,13 @@ export function getReservationDrafts(
   return getAuthenticatedJson(url, signal);
 }
 
+export function registerProformaRequest(domain: "titan", id: string): Promise<ReservationDraft>;
+export function registerProformaRequest(domain: "hahitantsoa", id: string): Promise<HahitantsoaEventDraft>;
+export function registerProformaRequest(domain: "titan" | "hahitantsoa", id: string): Promise<ReservationDraft | HahitantsoaEventDraft> {
+  const prefix = domain === "titan" ? "/api/v1/reservations/drafts/" : "/api/v1/hahitantsoa/event-drafts/";
+  return postAuthenticatedJson(`${prefix}${encodeURIComponent(id)}/proforma-request/`, {});
+}
+
 export function getReservationDraft(
   draftId: string,
   signal?: AbortSignal,
@@ -1492,6 +1499,31 @@ export function getCustomerAttachments(
     `/api/v1/documents/attachments/?customer_id=${encodeURIComponent(customerId)}`,
     signal,
   );
+}
+
+export function getDossierAttachments(
+  domain: "titan" | "hahitantsoa",
+  id: string,
+  signal?: AbortSignal,
+): Promise<UploadedAttachment[]> {
+  const key = domain === "titan" ? "reservation_draft_id" : "hahitantsoa_event_draft_id";
+  return getAuthenticatedJson(`/api/v1/documents/attachments/?${key}=${encodeURIComponent(id)}`, signal);
+}
+
+export type LibraryAttachment = UploadedAttachment & {
+  customer_name: string;
+  dossier_reference: string;
+};
+
+export function getAttachmentLibrary(
+  filters: { scope: string; search: string; category: string; offset: number },
+  signal?: AbortSignal,
+): Promise<{ count: number; results: LibraryAttachment[] }> {
+  const query = new URLSearchParams({
+    scope: filters.scope, search: filters.search, category: filters.category,
+    offset: String(filters.offset), limit: "25",
+  });
+  return getAuthenticatedJson(`/api/v1/documents/attachments/library/?${query}`, signal);
 }
 
 export async function downloadAttachment(

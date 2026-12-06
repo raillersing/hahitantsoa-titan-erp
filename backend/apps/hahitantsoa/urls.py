@@ -25,6 +25,7 @@ from apps.hahitantsoa.views import (
     HahitantsoaEventDraftListCreateAPIView,
     HahitantsoaEventDraftMarkContractSignedAPIView,
     HahitantsoaEventDraftMarkRequiredDepositReceivedAPIView,
+    HahitantsoaEventDraftProformaRequestAPIView,
     HahitantsoaEventDraftResumeAPIView,
     HahitantsoaEventDraftRetrieveUpdateAPIView,
     HahitantsoaEventDraftUpdateReferenceAPIView,
@@ -37,6 +38,11 @@ from apps.hahitantsoa.views import (
 )
 
 urlpatterns = [
+    path(
+        "event-drafts/<uuid:pk>/proforma-request/",
+        HahitantsoaEventDraftProformaRequestAPIView.as_view(),
+        name="hahitantsoa-proforma-request",
+    ),
     path(
         "event-drafts/<uuid:pk>/update-reference/",
         HahitantsoaEventDraftUpdateReferenceAPIView.as_view(),

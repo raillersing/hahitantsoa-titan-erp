@@ -238,11 +238,6 @@ def apply_hahitantsoa_event_draft_amendment_request(
                 "Les dates du dossier ne peuvent pas être modifiées par avenant.",
                 code="amendment_date_change_forbidden",
             )
-        if locked_request.changed_guest_count is not None:
-            raise ReservationLifecycleStateError(
-                "Le nombre de convives ne peut pas être modifié par avenant.",
-                code="amendment_guest_count_change_forbidden",
-            )
         if (
             locked_event_draft.logistics_events.filter(
                 status__in=("dispatched", "completed")
@@ -370,6 +365,7 @@ def apply_hahitantsoa_event_draft_amendment_request(
             "changed_rental_type",
             "changed_space_rental_amount",
             "changed_duration_option",
+            "changed_guest_count",
             "changed_venue_name",
             "changed_location_details",
             "changed_notes",
@@ -382,12 +378,10 @@ def apply_hahitantsoa_event_draft_amendment_request(
         if locked_request.changed_service_notes is not None:
             locked_event_draft.service_notes = locked_request.changed_service_notes
 
-        # F09: If duration option changed, recalculate space_rental_amount
-        # only if no explicit space_rental_amount was provided.
-        if (
-            locked_request.changed_duration_option
-            and locked_request.changed_space_rental_amount is None
-        ):
+        # Recalculate the venue price when duration or guests change, unless negotiated.
+        guest_count_changed = locked_request.changed_guest_count is not None
+        needs_repricing = locked_request.changed_duration_option or guest_count_changed
+        if needs_repricing and locked_request.changed_space_rental_amount is None:
             locked_event_draft.space_rental_amount = calculate_space_rental_amount(
                 terms=get_hahitantsoa_commercial_terms(),
                 guest_count=locked_event_draft.guest_count,
@@ -940,11 +934,6 @@ def create_hahitantsoa_event_draft_amendment_request(
             raise ReservationLifecycleStateError(
                 "Les dates du dossier ne peuvent pas être modifiées par avenant.",
                 code="amendment_date_change_forbidden",
-            )
-        if changed_guest_count is not None:
-            raise ReservationLifecycleStateError(
-                "Le nombre de convives ne peut pas être modifié par avenant.",
-                code="amendment_guest_count_change_forbidden",
             )
 
         if locked_event_draft.is_deleted:

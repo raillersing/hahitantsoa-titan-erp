@@ -7,7 +7,11 @@ type Props = {
   businessScope: "titan" | "hahitantsoa";
 };
 
-export default function PaymentWhatsAppReminderButton({ draftId, businessScope }: Props) {
+export default function PaymentWhatsAppReminderButton(props: Props) {
+  return <ReminderForm key={`${props.businessScope}:${props.draftId}`} {...props} />;
+}
+
+function ReminderForm({ draftId, businessScope }: Props) {
   const [reminder, setReminder] = useState<PaymentWhatsAppReminder | null>(null);
   const [dispatch, setDispatch] = useState<PaymentReminderDispatch | null>(null);
   const [loading, setLoading] = useState(false);
@@ -16,11 +20,13 @@ export default function PaymentWhatsAppReminderButton({ draftId, businessScope }
   const prepareReminder = async () => {
     setLoading(true);
     setError(null);
+    setReminder(null);
+    setDispatch(null);
     try {
       const prepared = await preparePaymentReminderDispatch(draftId, businessScope);
       setReminder(prepared.reminder);
       setDispatch(prepared);
-      if (prepared.whatsapp_url) window.open(prepared.whatsapp_url, "_blank", "noopener,noreferrer");
+      // Opening WhatsApp is an explicit user action; async popups may be blocked.
     } catch (err) {
       setError(err instanceof Error ? err.message : "Impossible de préparer le rappel WhatsApp.");
     } finally {
@@ -45,8 +51,14 @@ export default function PaymentWhatsAppReminderButton({ draftId, businessScope }
           <p role="status">
             Récapitulatif prêt : <strong>{reminder.confirmed_amount} MGA</strong> confirmé(s).
           </p>
-          {dispatch && <p className="text-xs text-emerald-700">Brouillon enregistré dans les notifications ({dispatch.reminder_key}).</p>}
-          {!reminder.whatsapp_available && (
+          {dispatch && <p className="text-xs text-emerald-700">Brouillon enregistré dans les notifications ({dispatch.reminder_key}). Aucun message n’a encore été envoyé.</p>}
+          <p>Destinataire : <strong>{reminder.customer_name}</strong> · {reminder.customer_phone || "Numéro manquant"}</p>
+          {dispatch?.whatsapp_url && (
+            <a href={dispatch.whatsapp_url} target="_blank" rel="noopener noreferrer" className="inline-block rounded-lg bg-emerald-600 px-4 py-2 font-semibold text-white">
+              Ouvrir WhatsApp et envoyer le message
+            </a>
+          )}
+          {!dispatch?.whatsapp_url && (
             <p className="text-amber-700">Aucun numéro international exploitable; copiez le message ci-dessous.</p>
           )}
           <textarea
