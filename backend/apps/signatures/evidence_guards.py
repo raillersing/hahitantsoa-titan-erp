@@ -69,3 +69,83 @@ def evidence_runtime_grant_statements(schema: str, runtime_role: str) -> tuple[s
             ]
         )
     return tuple(statements)
+
+
+class EvidencePrivilegeError(ValueError):
+    """The candidate evidence runtime role does not meet the restricted profile."""
+
+
+def require_evidence_runtime_privileges(cursor, *, schema: str, runtime_role: str) -> None:
+    """Read-only PostgreSQL 18 preflight for the three evidence tables.
+
+    Requires a dedicated role with no explicit role memberships, elevated
+    attributes, schema ownership or database ownership. The caller must run
+    against trusted catalog state and prevent concurrent privilege changes.
+    This is not a general database security audit or actor authorization check.
+    """
+    # Reuse identifier validation, but never execute the generated grants here.
+    evidence_runtime_grant_statements(schema, runtime_role)
+    cursor.execute(
+        """
+        SELECT r.oid,
+               r.rolsuper OR r.rolcreatedb OR r.rolcreaterole
+               OR r.rolreplication OR r.rolbypassrls,
+               EXISTS (
+                   SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid
+               ),
+               d.datdba = r.oid
+        FROM pg_catalog.pg_roles r
+        CROSS JOIN pg_catalog.pg_database d
+        WHERE r.rolname = %s AND d.datname = pg_catalog.current_database()
+        """,
+        [runtime_role],
+    )
+    role = cursor.fetchone()
+    if role is None or any(role[1:]):
+        raise EvidencePrivilegeError("evidence_runtime_role_unsafe")
+    role_oid = role[0]
+
+    cursor.execute(
+        """
+        SELECT n.oid, n.nspowner = %s,
+               pg_catalog.has_schema_privilege(%s, n.oid, 'USAGE'),
+               pg_catalog.has_schema_privilege(%s, n.oid, 'CREATE'),
+               pg_catalog.has_schema_privilege(%s, n.oid, 'USAGE WITH GRANT OPTION')
+        FROM pg_catalog.pg_namespace n WHERE n.nspname = %s
+        """,
+        [role_oid, role_oid, role_oid, role_oid, schema],
+    )
+    namespace = cursor.fetchone()
+    if namespace is None or namespace[1] or not namespace[2] or any(namespace[3:]):
+        raise EvidencePrivilegeError("evidence_runtime_schema_unsafe")
+
+    for table in _TABLES:
+        cursor.execute(
+            """
+            SELECT c.oid, c.relowner = %s
+            FROM pg_catalog.pg_class c
+            WHERE c.relnamespace = %s AND c.relname = %s AND c.relkind = 'r'
+            """,
+            [role_oid, namespace[0], table],
+        )
+        target = cursor.fetchone()
+        if target is None or target[1]:
+            raise EvidencePrivilegeError("evidence_runtime_table_unsafe")
+
+        cursor.execute(
+            """
+            SELECT pg_catalog.has_table_privilege(%s, %s, 'SELECT'),
+                   pg_catalog.has_table_privilege(%s, %s, 'INSERT'),
+                   pg_catalog.has_table_privilege(
+                       %s, %s, 'UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN'
+                   ),
+                   pg_catalog.has_any_column_privilege(%s, %s, 'UPDATE, REFERENCES'),
+                   pg_catalog.has_any_column_privilege(
+                       %s, %s, 'SELECT WITH GRANT OPTION, INSERT WITH GRANT OPTION'
+                   )
+            """,
+            [role_oid, target[0]] * 5,
+        )
+        privileges = cursor.fetchone()
+        if privileges is None or not all(privileges[:2]) or any(privileges[2:]):
+            raise EvidencePrivilegeError("evidence_runtime_table_unsafe")

@@ -48,7 +48,8 @@ from apps.signatures.evidence_crypto import EncryptedEvidence, EvidenceBinding
 from apps.signatures.evidence_keys import KeyState, ScopedWrappingKey, decrypt_with_provider
 from apps.signatures.evidence_storage import read_staged_evidence
 from apps.signatures.evidence_guards import (
-    evidence_guard_statements, evidence_runtime_grant_statements,
+    EvidencePrivilegeError, evidence_guard_statements, evidence_runtime_grant_statements,
+    require_evidence_runtime_privileges,
 )
 from apps.signatures.idempotency import completion_fingerprint
 from apps.signatures.lifecycle import SignatureLifecycleError
@@ -416,6 +417,50 @@ try:
             )
             for statement in evidence_runtime_grant_statements(schema, role):
                 cursor.execute(statement)
+            require_evidence_runtime_privileges(cursor, schema=schema, runtime_role=role)
+
+        # Test effective privileges that direct table-level REVOKE does not cover.
+        table = primary.ops.quote_name(SignatureRecord._meta.db_table)
+        group = 'ts_group_' + uuid4().hex
+        for statement, expected in (
+            (f'GRANT UPDATE (manifest_sha256) ON {table} TO "{role}"',
+             'evidence_runtime_table_unsafe'),
+            (f'GRANT INSERT ON {table} TO "{role}" WITH GRANT OPTION',
+             'evidence_runtime_table_unsafe'),
+            (f'REVOKE INSERT ON {table} FROM "{role}"', 'evidence_runtime_table_unsafe'),
+            (f'GRANT CREATE ON SCHEMA "{schema}" TO "{role}"',
+             'evidence_runtime_schema_unsafe'),
+            (f'GRANT CREATE ON SCHEMA "{schema}" TO PUBLIC',
+             'evidence_runtime_schema_unsafe'),
+            (f'ALTER ROLE "{role}" BYPASSRLS', 'evidence_runtime_role_unsafe'),
+        ):
+            with transaction.atomic():
+                with primary.cursor() as cursor:
+                    cursor.execute(statement)
+                    try:
+                        require_evidence_runtime_privileges(
+                            cursor, schema=schema, runtime_role=role,
+                        )
+                    except EvidencePrivilegeError as exc:
+                        assert str(exc) == expected, str(exc)
+                    else:
+                        raise AssertionError('Unsafe runtime privileges accepted')
+                transaction.set_rollback(True)
+
+        with transaction.atomic():
+            with primary.cursor() as cursor:
+                cursor.execute(f'CREATE ROLE "{group}" NOLOGIN')
+                cursor.execute(f'GRANT "{group}" TO "{role}"')
+                try:
+                    require_evidence_runtime_privileges(cursor, schema=schema, runtime_role=role)
+                except EvidencePrivilegeError as exc:
+                    assert str(exc) == 'evidence_runtime_role_unsafe'
+                else:
+                    raise AssertionError('Runtime role membership accepted')
+            transaction.set_rollback(True)
+
+        with primary.cursor() as cursor:
+            require_evidence_runtime_privileges(cursor, schema=schema, runtime_role=role)
             cursor.execute(f'SET LOCAL ROLE "{role}"')
             cursor.execute('SELECT current_user')
             assert cursor.fetchone()[0] == role
