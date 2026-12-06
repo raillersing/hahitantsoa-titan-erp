@@ -300,7 +300,7 @@ def test_document_instance_selectors_list_and_filter_voided_instances(
     )
     voided_instance = create_document_instance_from_reservation_draft(
         reservation_draft=draft,
-        template_key="titan.invoice.v1",
+        template_key="titan.proforma.v1",
     )
     voided_instance.status = DocumentInstanceStatus.VOIDED
     voided_instance.voided_at = timezone.now()

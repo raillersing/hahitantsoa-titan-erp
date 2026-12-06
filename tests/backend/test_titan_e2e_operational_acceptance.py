@@ -185,7 +185,25 @@ def test_titan_full_happy_path_operational_acceptance(
     assert draft.status == ReservationDraftStatus.CONFIRMED
     assert result.blocked_item_count == 1
 
-    # 3. Logistics handover event
+    # 3. Issue the final invoice before the logistics handover.
+    from apps.documents.services import (
+        create_document_instance_from_reservation_draft,
+        generate_document_instance_pdf,
+        generate_reservation_draft_document_instance_html,
+    )
+
+    paid = Decimal("100000.00")
+    if draft.total_amount > paid:
+        _payment_for_invoice(draft=draft, actor=actor, amount=draft.total_amount - paid)
+    invoice_doc = create_document_instance_from_reservation_draft(
+        reservation_draft=draft, template_key="titan.invoice.v1", actor=actor
+    )
+    invoice_doc = generate_reservation_draft_document_instance_html(
+        reservation_draft=draft, document_instance_id=invoice_doc.id, actor=actor
+    )
+    generate_document_instance_pdf(document_instance=invoice_doc, actor=actor)
+
+    # Logistics handover event
     event = create_logistics_event(
         actor=actor,
         reservation_draft=draft,

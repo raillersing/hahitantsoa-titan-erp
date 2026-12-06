@@ -6,6 +6,7 @@ import pytest
 from django.core.files.storage import FileSystemStorage
 from django.test import Client
 from django.utils import timezone
+from document_gate_fixtures import prepare_paid_dossier
 
 import apps.documents.runtime as runtime_module
 from apps.customers.models import Customer
@@ -130,6 +131,15 @@ def test_hahitantsoa_event_draft_document_list_create_and_generate(authenticated
     assert generated_payload["storage_path"].endswith(".html")
 
 
+@pytest.mark.parametrize("template_key", ["hahitantsoa.invoice.v1", "hahitantsoa.delivery_note.v1"])
+def test_final_document_preview_rejects_unconfirmed_dossier(authenticated_client, template_key):
+    draft = _event_draft(user=authenticated_client.test_user)
+    response = authenticated_client.get(_document_preview_url(draft.id, template_key))
+    assert response.status_code == 400
+    assert response.json()["code"] == "document_requires_confirmed_reservation"
+    assert not draft.document_instances.exists()
+
+
 def test_hahitantsoa_document_preview_uses_live_draft_data_without_creating_instance(
     authenticated_client,
 ) -> None:
@@ -139,6 +149,7 @@ def test_hahitantsoa_document_preview_uses_live_draft_data_without_creating_inst
 
     assert response.status_code == 200
     assert response["Content-Type"].startswith("text/html")
+    assert response["Cache-Control"] == "private, no-store, no-transform"
     rendered_html = response.content.decode()
     assert "Hahitantsoa docs customer" in rendered_html
     assert "Shared speaker" in rendered_html
@@ -199,6 +210,7 @@ def test_hahitantsoa_delivery_pdf_emits_checklist_once(authenticated_client) -> 
     group, _ = Group.objects.get_or_create(name="reservation_sensitive_operator")
     authenticated_client.test_user.groups.add(group)
     draft = _event_draft(user=authenticated_client.test_user)
+    prepare_paid_dossier(draft, actor=authenticated_client.test_user, invoice=True)
     create_response = authenticated_client.post(
         _documents_url(draft.id),
         data={"template_key": "hahitantsoa.delivery_note.v1"},

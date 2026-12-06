@@ -11,6 +11,7 @@ from apps.notifications.models import PaymentReminderDispatch, SystemNotificatio
 from apps.notifications.services import prepare_payment_reminder_dispatch
 from apps.payments.models import Payment, PaymentKind, PaymentMethod, PaymentStatus
 from apps.payments.reminders import (
+    _international_whatsapp_number,
     build_hahitantsoa_payment_reminder,
     build_reservation_payment_reminder,
 )
@@ -100,7 +101,7 @@ def test_titan_payment_reminder_contains_confirmed_recap_and_whatsapp_link(djang
     assert "999999" not in reminder.message
 
 
-def test_hahitantsoa_payment_reminder_is_available_without_usable_phone(django_user_model):
+def test_hahitantsoa_payment_reminder_normalizes_domestic_phone(django_user_model):
     actor = django_user_model.objects.create_user(username="reminder-hahitantsoa")
     start_at, end_at = _period()
     event_draft = HahitantsoaEventDraft.objects.create(
@@ -116,7 +117,26 @@ def test_hahitantsoa_payment_reminder_is_available_without_usable_phone(django_u
 
     assert reminder.business_scope == "hahitantsoa"
     assert "événement Hahitantsoa — Mariage de test" in reminder.message
-    assert reminder.whatsapp_url is None
+    assert reminder.whatsapp_url.startswith("https://wa.me/261340000333?text=")
+
+
+@pytest.mark.parametrize(
+    ("phone", "expected"),
+    [
+        ("034 00 00 333", "261340000333"),
+        ("+261 34 00 00 333", "261340000333"),
+        ("00261 34 00 00 333", "261340000333"),
+        ("261340000333", "261340000333"),
+        ("+33 6 12 34 56 78", "33612345678"),
+        ("+261 034 00 00 333", None),
+        ("034 00 00 333 / 033 00 00 333", None),
+        ("+261340000333 ext 12", None),
+        ("034", None),
+        ("", None),
+    ],
+)
+def test_whatsapp_number_normalization(phone, expected):
+    assert _international_whatsapp_number(phone) == expected
 
 
 def test_payment_reminder_endpoint_returns_prefilled_recap(client, django_user_model):
