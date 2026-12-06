@@ -13,8 +13,10 @@ async function login(page: Page) {
   await page.getByLabel('Mot de passe', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Se connecter' }).click();
   await expect(page.getByRole('heading', { name: 'Assistant de Création' }).or(page.getByRole('heading', { name: 'Parcours de réservation en cours' }))).toBeVisible({ timeout: 15_000 });
-  const newJourney = page.getByRole('button', { name: 'Nouvelle réservation', exact: true });
-  if (await newJourney.isVisible()) await newJourney.click();
+  const recovery = page.getByRole('dialog', { name: 'Parcours de réservation en cours' });
+  if (await recovery.isVisible()) {
+    await recovery.getByRole('button', { name: 'Nouvelle réservation', exact: true }).click();
+  }
   await expect(page.getByRole('heading', { name: 'Assistant de Création' })).toBeVisible();
 }
 

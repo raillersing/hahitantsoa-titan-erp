@@ -246,8 +246,11 @@ test('R5 réel : reprise privée sur un autre appareil, fichiers et conflit de d
   });
   try {
     const first = await openOperator();
-    const fresh = first.page.getByRole('button', { name: 'Nouvelle réservation', exact: true });
-    if (await fresh.isVisible()) await fresh.click();
+    const recovery = first.page.getByRole('dialog', { name: 'Parcours de réservation en cours' });
+    if (await recovery.isVisible()) {
+      await recovery.getByRole('button', { name: 'Nouvelle réservation', exact: true }).click();
+    }
+    await expect(first.page.getByRole('heading', { name: 'Assistant de Création', exact: true })).toBeVisible();
     await first.page.getByText('Commencer par le client', { exact: true }).click();
     await first.page.getByRole('button', { name: 'Nouveau client', exact: true }).click();
     await first.page.getByPlaceholder('Ex: Jean Dupont').fill(marker);
