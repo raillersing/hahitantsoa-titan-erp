@@ -36,3 +36,36 @@ def evidence_guard_statements(schema: str) -> tuple[str, ...]:
             f'ON {namespace}."{table}" FOR EACH STATEMENT EXECUTE FUNCTION {function}()'
         )
     return tuple(statements)
+
+
+def evidence_runtime_grant_statements(schema: str, runtime_role: str) -> tuple[str, ...]:
+    """Prepare restricted table grants for an existing non-owner runtime role.
+
+    Requires an independently provisioned role without elevated attributes,
+    ownership, inherited privileges or schema CREATE via other grants.
+    This does not provision roles or enforce actor-level access to evidence.
+    """
+    if not isinstance(schema, str) or not _SCHEMA.fullmatch(schema):
+        raise ValueError("Invalid evidence schema")
+    if (
+        not isinstance(runtime_role, str)
+        or not _SCHEMA.fullmatch(runtime_role)
+        or runtime_role == "public"
+        or runtime_role.startswith("pg_")
+    ):
+        raise ValueError("Invalid evidence runtime role")
+    namespace = f'"{schema}"'
+    role = f'"{runtime_role}"'
+    statements = [
+        f"REVOKE CREATE ON SCHEMA {namespace} FROM {role}",
+        f"GRANT USAGE ON SCHEMA {namespace} TO {role}",
+    ]
+    for table in _TABLES:
+        target = f'{namespace}."{table}"'
+        statements.extend(
+            [
+                f"REVOKE ALL PRIVILEGES ON TABLE {target} FROM PUBLIC, {role}",
+                f"GRANT SELECT, INSERT ON TABLE {target} TO {role}",
+            ]
+        )
+    return tuple(statements)

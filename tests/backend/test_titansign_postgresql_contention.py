@@ -47,7 +47,9 @@ from apps.signatures.evidence import EvidenceReference, evidence_manifest_finger
 from apps.signatures.evidence_crypto import EncryptedEvidence, EvidenceBinding
 from apps.signatures.evidence_keys import KeyState, ScopedWrappingKey, decrypt_with_provider
 from apps.signatures.evidence_storage import read_staged_evidence
-from apps.signatures.evidence_guards import evidence_guard_statements
+from apps.signatures.evidence_guards import (
+    evidence_guard_statements, evidence_runtime_grant_statements,
+)
 from apps.signatures.idempotency import completion_fingerprint
 from apps.signatures.lifecycle import SignatureLifecycleError
 from apps.signatures.models import (
@@ -402,6 +404,60 @@ try:
                 raise AssertionError('Protected evidence mutation accepted')
         assert model.objects.count() == 2
     assert read_staged_evidence(**read_facts) == artifact
+
+    # A transactional NOLOGIN test role must neither own nor administer the vault.
+    # All role creation, grants and temporary data are rolled back together.
+    role = 'ts_runtime_' + uuid4().hex
+    with transaction.atomic():
+        with primary.cursor() as cursor:
+            cursor.execute(
+                f'CREATE ROLE "{role}" NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE '
+                'NOINHERIT NOREPLICATION NOBYPASSRLS'
+            )
+            for statement in evidence_runtime_grant_statements(schema, role):
+                cursor.execute(statement)
+            cursor.execute(f'SET LOCAL ROLE "{role}"')
+            cursor.execute('SELECT current_user')
+            assert cursor.fetchone()[0] == role
+
+        for model, column in (
+            (SignatureConsumptionReceipt, 'fingerprint'),
+            (SignatureRecord, 'manifest_sha256'),
+            (SignatureEvidenceEnvelope, 'key_ref'),
+        ):
+            table = primary.ops.quote_name(model._meta.db_table)
+            field = primary.ops.quote_name(column)
+            with primary.cursor() as cursor:
+                cursor.execute(f'SELECT count(*) FROM {table}')
+                assert cursor.fetchone()[0] == 2
+                # Privilege check without creating synthetic inconsistent evidence.
+                cursor.execute(f'INSERT INTO {table} SELECT * FROM {table} WHERE false')
+                assert cursor.rowcount == 0
+
+            statements = (
+                f'UPDATE {table} SET {field} = {field}',
+                f'DELETE FROM {table}',
+                f'TRUNCATE TABLE {table}',
+                f'ALTER TABLE {table} DISABLE TRIGGER ts_evidence_append_only',
+                f'DROP TABLE {table} CASCADE',
+            )
+            for statement in statements:
+                try:
+                    with transaction.atomic():
+                        with primary.cursor() as cursor:
+                            cursor.execute(statement)
+                except DatabaseError as exc:
+                    assert getattr(exc.__cause__, 'sqlstate', None) == '42501', str(exc)
+                else:
+                    raise AssertionError('Runtime role exceeded evidence permissions')
+
+        with primary.cursor() as cursor:
+            cursor.execute('RESET ROLE')
+        transaction.set_rollback(True)
+    with primary.cursor() as cursor:
+        cursor.execute('SELECT 1 FROM pg_roles WHERE rolname = %s', [role])
+        assert cursor.fetchone() is None
+    assert SignatureEvidenceEnvelope.objects.count() == 2
 
     request.refresh_from_db()
     assert request.state == 'in_progress'  # No finalization from a staged reference.
