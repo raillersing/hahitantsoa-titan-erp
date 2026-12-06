@@ -18,8 +18,20 @@ async function login(page: Page) {
   await expect(page.getByRole('heading', { name: 'Assistant de Création' })).toBeVisible();
 }
 
-test('Titan : l’assistant émet les documents, enregistre l’acompte et persiste le dossier', async ({ page }) => {
+test('Titan : l’assistant émet le contrat, signe avant le versement et persiste le dossier', async ({ page }) => {
   await login(page);
+
+  const prematurePayments: string[] = [];
+  let signatureAccepted = false;
+  page.on('request', request => {
+    const pathname = new URL(request.url()).pathname;
+    if (!signatureAccepted && request.method() === 'POST' && (
+      pathname === '/api/v1/payments/'
+      || pathname === '/api/v1/payments/deposits/record/'
+    )) {
+      prematurePayments.push(pathname);
+    }
+  });
 
   await page.getByText('Commencer par le client', { exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Sélection ou création du client' })).toBeVisible();
@@ -67,21 +79,13 @@ test('Titan : l’assistant émet les documents, enregistre l’acompte et persi
     && /\/api\/v1\/documents\/reservation-drafts\/[^/]+\/instances\/[^/]+\/generate-pdf\/$/.test(new URL(response.url()).pathname)
     && response.ok(),
   );
-  await page.getByRole('button', { name: 'Passer au paiement' }).click();
+  await page.getByRole('button', { name: 'Consulter les conditions financières' }).click();
   await proformaGenerated;
-  await expect(page.getByRole('heading', { name: 'Acompte / Paiement' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Conditions financières' })).toBeVisible();
 
-  const paymentAmount = page.locator('#reservation-payment-amount');
-  const requiredAmount = await paymentAmount.getAttribute('max');
-  expect(requiredAmount).toBeTruthy();
-  await paymentAmount.fill(requiredAmount!);
-  const depositRecorded = page.waitForResponse((response) =>
-    response.request().method() === 'POST'
-    && new URL(response.url()).pathname === '/api/v1/payments/deposits/record/'
-    && response.ok(),
-  );
-  await page.getByRole('button', { name: 'Enregistrer le versement & continuer' }).click();
-  await depositRecorded;
+  const fullAmount = await page.getByRole('spinbutton', { name: 'Montant envisagé (Ar)', exact: true }).getAttribute('max');
+  expect(fullAmount).toBeTruthy();
+  await page.getByRole('button', { name: 'Passer à l’aperçu du contrat' }).click();
   await expect(page.getByRole('heading', { name: 'Aperçu Contrat' })).toBeVisible();
 
   const contractGenerated = page.waitForResponse((response) =>
@@ -94,7 +98,7 @@ test('Titan : l’assistant émet les documents, enregistre l’acompte et persi
   await expect.poll(() => decodeURIComponent(new URL(page.url()).hash)).toBe(
     `#reservation-detail/titan:${persistedDraft.id}`,
   );
-  const markContractSigned = page.getByRole('button', { name: 'Marquer contrat signé' }).first();
+  const markContractSigned = page.locator('#titan-action-sign-contract');
   await expect(markContractSigned).toBeVisible();
   await page.reload();
   await expect(markContractSigned).toBeVisible();
@@ -104,16 +108,42 @@ test('Titan : l’assistant émet les documents, enregistre l’acompte et persi
     && /\/api\/v1\/reservations\/drafts\/[^/]+\/contract-signed\/$/.test(new URL(response.url()).pathname)
     && response.ok(),
   );
+  const paymentListUrl = `/api/v1/payments/?reservation_draft_id=${persistedDraft.id}`;
+  const beforeSignature = await page.request.get(paymentListUrl);
+  expect(beforeSignature.ok()).toBe(true);
+  expect(await beforeSignature.json()).toEqual([]);
   await markContractSigned.click();
   await contractSigned;
-  const confirmation = page.waitForResponse((response) =>
+  signatureAccepted = true;
+  expect(prematurePayments).toEqual([]);
+  const paymentActions = page.locator('[data-tutorial="reservation-detail-payments-section"]');
+  const depositInput = paymentActions.getByRole('spinbutton', { name: "Montant de l'acompte", exact: true });
+  await expect(depositInput).toBeVisible();
+  await depositInput.fill(fullAmount!);
+  const depositRecorded = page.waitForResponse(response =>
     response.request().method() === 'POST'
-    && /\/api\/v1\/reservations\/drafts\/[^/]+\/confirm\/$/.test(new URL(response.url()).pathname)
+    && new URL(response.url()).pathname === '/api/v1/payments/deposits/record/'
     && response.ok(),
   );
-  const confirmButton = page.getByRole('button', { name: 'Confirmer la réservation' }).first();
-  await confirmButton.click();
-  await confirmation;
+  await paymentActions.getByRole('button', { name: "Enregistrer et confirmer l'acompte", exact: true }).click();
+  const paymentResponse = await depositRecorded;
+  const { payment } = await paymentResponse.json();
+  expect(payment.id).toBeTruthy();
+  expect(payment.receipt_document?.id).toBeTruthy();
+  const recordedPayments = await page.request.get(paymentListUrl);
+  expect(recordedPayments.ok()).toBe(true);
+  const paymentRows = await recordedPayments.json();
+  expect(paymentRows).toHaveLength(1);
+  expect(paymentRows[0]).toMatchObject({
+    id: payment.id,
+    receipt_document: { id: payment.receipt_document.id },
+  });
+  // The backend may auto-confirm when the required payment and availability checks succeed.
+  await expect.poll(async () => {
+    const response = await page.request.get(`/api/v1/reservations/drafts/${persistedDraft.id}/`);
+    expect(response.ok()).toBe(true);
+    return (await response.json()).status;
+  }).toBe('confirmed');
   await expect(page.getByText('Confirmée', { exact: true }).first()).toBeVisible();
   await page.reload();
   await expect(page.getByText('Confirmée', { exact: true }).first()).toBeVisible();
@@ -124,7 +154,7 @@ test('Titan : l’assistant émet les documents, enregistre l’acompte et persi
     && /\/api\/v1\/documents\/reservation-drafts\/[^/]+\/instances\/[^/]+\/generate-pdf\/$/.test(new URL(response.url()).pathname)
     && response.ok(),
   );
-  await page.getByRole('button', { name: 'Émettre la facture' }).click();
+  await page.locator('[data-tutorial="reservation-detail-contract-section"]').getByRole('button', { name: 'Émettre la facture', exact: true }).click();
   await invoiceGenerated;
   await expect(page.getByText(/Facture de location Titan/i).first()).toBeVisible();
   await page.locator('button[title="Fermer"]').click();
@@ -154,4 +184,138 @@ test('Titan : l’assistant émet les documents, enregistre l’acompte et persi
     expect.objectContaining({ template_key: 'titan.invoice.v1' }),
     expect.objectContaining({ template_key: 'titan.delivery_note.v1' }),
   ]));
+});
+
+test('Hahitantsoa : contrat et décharge, signature avant versement et confirmation', async ({ page }) => {
+  await login(page);
+  const prematurePayments: string[] = [];
+  let signatureAccepted = false;
+  page.on('request', request => {
+    const pathname = new URL(request.url()).pathname;
+    if (!signatureAccepted && request.method() === 'POST' && (
+      pathname === '/api/v1/payments/'
+      || pathname === '/api/v1/payments/deposits/record/'
+    )) {
+      prematurePayments.push(pathname);
+    }
+  });
+
+  await page.getByText('Commencer par le client', { exact: true }).click();
+  await page.locator('[data-testid^="client-select-"]').first().click();
+  await page.getByRole('button', { name: 'Continuer' }).click();
+  await page.getByRole('heading', { name: 'Hahitantsoa', exact: true }).click();
+  await page.getByRole('button', { name: 'Continuer' }).click();
+  await expect(page.getByRole('heading', { name: 'Détails Événement (Hahitantsoa)' })).toBeVisible();
+  const eventType = page.getByRole('combobox').filter({ has: page.getByRole('option', { name: 'Autre', exact: true }) });
+  await eventType.selectOption('Autre');
+  await page.getByPlaceholder("Préciser le type d'événement").fill('Événement de recette DEC-009');
+  const date = new Date();
+  date.setDate(date.getDate() + 21);
+  const day = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  await page.getByLabel('Date début événement').fill(day);
+  await expect(page.getByLabel('Date fin événement')).toHaveValue(day);
+  await page.getByRole('button', { name: 'Suivant (Services)', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Services Hahitantsoa' })).toBeVisible();
+
+  const persisted = page.waitForResponse(response =>
+    response.request().method() === 'POST'
+    && /^\/api\/v1\/reservations\/wizard-sessions\/[^/]+\/draft\/$/.test(new URL(response.url()).pathname)
+    && response.status() === 201,
+  );
+  await page.getByRole('button', { name: 'Vérifier le résumé' }).click();
+  const { draft } = await (await persisted).json() as { draft: { id: string; status: string } };
+  expect(draft.id).toBeTruthy();
+  expect(draft.status).toBe('draft');
+  const paymentListUrl = `/api/v1/payments/?hahitantsoa_event_draft_id=${encodeURIComponent(draft.id)}`;
+  const expectNoPayments = async () => {
+    const response = await page.request.get(paymentListUrl);
+    expect(response.ok()).toBe(true);
+    expect(await response.json()).toEqual([]);
+    expect(prematurePayments).toEqual([]);
+  };
+
+  await page.getByRole('button', { name: 'Générer Devis/Proforma' }).click();
+  await expect(page.getByRole('heading', { name: 'Aperçu Proforma' })).toBeVisible();
+  await page.getByRole('button', { name: 'Consulter les conditions financières' }).click();
+  await expect(page.getByRole('heading', { name: 'Conditions financières' })).toBeVisible();
+  await expectNoPayments();
+  await page.getByRole('button', { name: 'Passer à l’aperçu du contrat' }).click();
+  await expect(page.getByRole('heading', { name: 'Aperçu Contrat' })).toBeVisible();
+  await expectNoPayments();
+  await page.getByRole('button', { name: 'Générer le contrat et ouvrir le dossier' }).click();
+  await expect.poll(() => decodeURIComponent(new URL(page.url()).hash)).toBe(
+    `#reservation-detail/hahitantsoa:${draft.id}`,
+  );
+  await expectNoPayments();
+  await page.reload();
+  await expect.poll(() => decodeURIComponent(new URL(page.url()).hash)).toBe(
+    `#reservation-detail/hahitantsoa:${draft.id}`,
+  );
+  const documents = await page.request.get(`/api/v1/hahitantsoa/event-drafts/${draft.id}/documents/`);
+  expect(documents.ok()).toBe(true);
+  expect(await documents.json()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ template_key: 'hahitantsoa.proforma.v1' }),
+    expect.objectContaining({ template_key: 'hahitantsoa.contract.v1' }),
+    expect.objectContaining({ template_key: 'hahitantsoa.liability_release.v1' }),
+  ]));
+  await expectNoPayments();
+
+  const draftUrl = `/api/v1/hahitantsoa/event-drafts/${draft.id}/`;
+  const readDraft = async () => {
+    const response = await page.request.get(draftUrl);
+    expect(response.ok()).toBe(true);
+    return await response.json();
+  };
+  const unsignedDraft = await readDraft();
+  expect(unsignedDraft.prerequisite_status.contract.truth_present).toBe(false);
+  expect(unsignedDraft.status).toBe('draft');
+  const requiredAmount = String(unsignedDraft.required_deposit_amount);
+  expect(Number(requiredAmount)).toBeGreaterThan(0);
+
+  const signContract = page.locator('#hahi-action-sign-contract');
+  await expect(signContract).toBeEnabled();
+  const signedResponse = page.waitForResponse(response =>
+    response.request().method() === 'POST'
+    && new URL(response.url()).pathname === `${draftUrl}contract-signed/`
+    && response.ok(),
+  );
+  await signContract.click();
+  await signedResponse;
+  signatureAccepted = true;
+  expect(prematurePayments).toEqual([]);
+  await expect.poll(async () => (await readDraft()).prerequisite_status.contract.truth_present).toBe(true);
+  await expectNoPayments();
+
+  const depositInput = page.getByRole('spinbutton', { name: 'Montant du versement contractuel (Ar)', exact: true });
+  await expect(depositInput).toBeVisible();
+  await depositInput.fill(requiredAmount);
+  const depositRecorded = page.waitForResponse(response =>
+    response.request().method() === 'POST'
+    && new URL(response.url()).pathname === '/api/v1/payments/deposits/record/'
+    && response.ok(),
+  );
+  await page.getByRole('button', { name: 'Enregistrer et confirmer le versement', exact: true }).click();
+  const { payment } = await (await depositRecorded).json();
+  expect(payment.id).toBeTruthy();
+  expect(payment.receipt_document?.id).toBeTruthy();
+  expect(prematurePayments).toEqual([]);
+
+  await expect.poll(async () => (await readDraft()).status).toBe('confirmed');
+  await page.reload();
+  await expect(page.locator('#hahi-action-sign-contract')).toHaveCount(0);
+  const confirmedDraft = await readDraft();
+  expect(confirmedDraft.status).toBe('confirmed');
+  expect(confirmedDraft.prerequisite_status.contract.truth_present).toBe(true);
+  expect(confirmedDraft.prerequisite_status.deposit.truth_present).toBe(true);
+  expect(confirmedDraft.prerequisite_status.deposit.marker_present).toBe(true);
+  const recordedPayments = await page.request.get(paymentListUrl);
+  expect(recordedPayments.ok()).toBe(true);
+  const payments = await recordedPayments.json();
+  expect(payments).toHaveLength(1);
+  expect(payments[0]).toMatchObject({
+    id: payment.id,
+    receipt_document: { id: payment.receipt_document.id },
+  });
+  expect(Number(payments[0].amount)).toBe(Number(requiredAmount));
+  expect(prematurePayments).toEqual([]);
 });
