@@ -35,12 +35,34 @@ class Command(BaseCommand):
                     }
                 )
 
-        final_documents = (
-            DocumentInstance.objects.filter(
-                template_key__in=("titan.invoice.v1", "hahitantsoa.invoice.v1"),
-                status__in=("generated", "issued"),
-                pdf_generated_at__isnull=False,
+        active_invoices = DocumentInstance.objects.filter(
+            template_key__in=("titan.invoice.v1", "hahitantsoa.invoice.v1"),
+            status__in=("generated", "issued"),
+        )
+        has_path = Q(pdf_storage_path__isnull=False) & ~Q(pdf_storage_path="")
+        has_checksum = Q(pdf_content_checksum__isnull=False) & ~Q(pdf_content_checksum="")
+        has_date = Q(pdf_generated_at__isnull=False)
+        incomplete = active_invoices.filter(
+            Q(status="issued") | has_path | has_checksum | has_date
+        ).exclude(has_path & has_checksum & has_date)
+        for doc in incomplete.iterator():
+            missing = [
+                field
+                for field in ("pdf_storage_path", "pdf_content_checksum", "pdf_generated_at")
+                if not getattr(doc, field)
+            ]
+            issues.append(
+                {
+                    "code": "invoice_pdf_metadata_incomplete",
+                    "document_id": str(doc.pk),
+                    "domain": doc.business_scope,
+                    "missing_fields": missing,
+                    "requires_review": True,
+                }
             )
+
+        final_documents = (
+            active_invoices.filter(pdf_generated_at__isnull=False)
             .exclude(pdf_storage_path__isnull=True)
             .exclude(pdf_storage_path="")
             .exclude(pdf_content_checksum__isnull=True)

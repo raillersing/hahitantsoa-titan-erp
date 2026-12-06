@@ -133,3 +133,68 @@ def test_audit_linked_invoice_amount(domain, snapshot):
     assert invoice.document_instance_id == doc.pk
     assert doc.invoice_amount_snapshot == snapshot
     assert BillingInvoice.objects.count() == 1
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("domain", ["titan", "hahitantsoa"])
+@pytest.mark.parametrize(
+    ("scenario", "expected_missing"),
+    [
+        ("html_only", []),
+        ("issued_without_pdf", ["pdf_storage_path", "pdf_content_checksum", "pdf_generated_at"]),
+        ("partial_pdf", ["pdf_content_checksum"]),
+        ("complete_pdf", []),
+    ],
+)
+def test_audit_incomplete_invoice_pdf_metadata(domain, scenario, expected_missing):
+    now = timezone.now()
+    customer = Customer.objects.create(display_name="PDF audit test")
+    period = {"start_at": now + timedelta(days=2), "end_at": now + timedelta(days=3)}
+    if domain == "titan":
+        draft = ReservationDraft.objects.create(customer=customer, **period)
+        scope = {"reservation_draft": draft}
+    else:
+        draft = HahitantsoaEventDraft.objects.create(
+            customer=customer, event_name="PDF audit test", **period
+        )
+        scope = {"hahitantsoa_event_draft": draft}
+    has_pdf = scenario in {"partial_pdf", "complete_pdf"}
+    status = "issued" if scenario == "issued_without_pdf" else "generated"
+    document = DocumentInstance.objects.create(
+        **scope,
+        customer=customer,
+        template_key=f"{domain}.invoice.v1",
+        document_type="invoice",
+        business_scope=domain,
+        status=status,
+        document_reference="TEST-PDF-AUDIT",
+        reservation_public_reference=draft.public_reference,
+        reservation_status=draft.status,
+        issued_at=now if status == "issued" else None,
+        pdf_generated_at=now if has_pdf else None,
+        pdf_storage_path="test/invoice.pdf" if has_pdf else "",
+        pdf_content_checksum="a" * 64 if scenario == "complete_pdf" else "",
+    )
+    output = StringIO()
+    call_command("audit_commercial_dossiers", stdout=output)
+    report = json.loads(output.getvalue())
+    matches = [
+        issue for issue in report["issues"] if issue["code"] == "invoice_pdf_metadata_incomplete"
+    ]
+    if expected_missing:
+        assert matches == [
+            {
+                "code": "invoice_pdf_metadata_incomplete",
+                "document_id": str(document.pk),
+                "domain": domain,
+                "missing_fields": expected_missing,
+                "requires_review": True,
+            }
+        ]
+    else:
+        assert matches == []
+    document.refresh_from_db()
+    assert report["read_only"] is True
+    assert document.status == status
+    assert document.pdf_generated_at == (now if has_pdf else None)
+    assert BillingInvoice.objects.count() == 0
