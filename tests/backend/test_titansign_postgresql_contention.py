@@ -1,0 +1,223 @@
+"""Exercise real PostgreSQL row contention against the unregistered draft schema."""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+
+def test_postgresql_session_contention():
+    if (
+        os.environ.get("POSTGRES_DB") != "titansign_ci_schema"
+        or os.environ.get("POSTGRES_USER") != "titansign_ci"
+        or os.environ.get("POSTGRES_HOST") != "localhost"
+        or os.environ.get("POSTGRES_PORT") != "5432"
+    ):
+        pytest.skip("Requires the dedicated TitanSign CI PostgreSQL service")
+
+    script = """
+import sys
+from dataclasses import replace
+from datetime import timedelta
+from pathlib import Path
+from uuid import uuid4
+
+sys.path.insert(0, str(Path.cwd() / 'backend'))
+from django.conf import settings
+database = {
+    'ENGINE': 'django.db.backends.postgresql',
+    'NAME': 'titansign_ci_schema', 'USER': 'titansign_ci',
+    'PASSWORD': 'titansign_ci', 'HOST': 'localhost', 'PORT': '5432',
+}
+settings.configure(
+    INSTALLED_APPS=['apps.signatures'],
+    DATABASES={'default': dict(database), 'contender': dict(database)},
+    USE_TZ=True,
+)
+import django
+django.setup()
+from django.db import DatabaseError, IntegrityError, connections, transaction
+from django.utils import timezone
+from apps.signatures.challenge import ChallengeScope, issue_challenge
+from apps.signatures.idempotency import completion_fingerprint
+from apps.signatures.lifecycle import SignatureLifecycleError
+from apps.signatures.models import (
+    SignatureConsumptionReceipt, SignatureParticipant, SignatureRequest, SignatureSession,
+)
+from apps.signatures.transactions import (
+    consume_session_in_transaction, record_session_consumption,
+)
+
+primary = connections['default']
+contender = connections['contender']
+assert primary.vendor == contender.vendor == 'postgresql'
+schema = 'ts_test_' + uuid4().hex
+
+# Commit DDL before using the independent connection.
+with primary.cursor() as cursor:
+    cursor.execute('CREATE SCHEMA ' + schema)
+try:
+    backend_pids = []
+    for db in (primary, contender):
+        with db.cursor() as cursor:
+            cursor.execute('SET search_path TO ' + schema)
+            cursor.execute('SET statement_timeout TO 5000')
+            cursor.execute('SELECT pg_backend_pid()')
+            backend_pids.append(cursor.fetchone()[0])
+    assert backend_pids[0] != backend_pids[1]
+
+    with primary.schema_editor() as editor:
+        for model in (SignatureRequest, SignatureParticipant, SignatureSession,
+                      SignatureConsumptionReceipt):
+            editor.create_model(model)
+
+    now = timezone.now()
+    end = now + timedelta(minutes=5)
+    request = SignatureRequest.objects.create(
+        tenant_id=uuid4(), revision_id=uuid4(), document_sha256='a' * 64,
+        policy_sha256='b' * 64, created_at=now, expires_at=end, state='in_progress',
+    )
+    participant = SignatureParticipant.objects.create(
+        request=request, role='client', position=1, signer_ref='person-1',
+    )
+    scope = ChallengeScope(
+        uuid4(), str(request.tenant_id), str(request.pk), str(request.revision_id),
+        str(participant.pk), 'web', 'c' * 64, request.document_sha256,
+    )
+    token, digest = issue_challenge(scope)
+    session = SignatureSession.objects.create(
+        id=scope.session_id, participant=participant, provider='web',
+        capabilities_sha256='c' * 64, challenge_digest=digest,
+        created_at=now, expires_at=end, state='active',
+    )
+    facts = dict(expected_scope=scope, expected_policy_sha256='b' * 64, token=token)
+
+    def rejected(expected, **overrides):
+        try:
+            consume_session_in_transaction(**(facts | overrides))
+        except SignatureLifecycleError as exc:
+            assert exc.code == expected, exc.code
+        else:
+            raise AssertionError('Invalid consumption was accepted')
+
+    receipt_facts = facts | dict(
+        idempotency_key=uuid4(), submission_sha256='f' * 64, ordered_roles=('client',),
+    )
+    rejected('signature_transaction_required')
+    with transaction.atomic():
+        rejected('signature_challenge_invalid', token='0' * 64)
+        rejected('signature_challenge_invalid', expected_policy_sha256='e' * 64)
+        rejected('signature_challenge_invalid',
+                 expected_scope=replace(scope, document_sha256='f' * 64))
+        rejected('signature_challenge_invalid',
+                 expected_scope=replace(scope, tenant_id=str(uuid4())))
+        record_session_consumption(**receipt_facts)
+        assert SignatureConsumptionReceipt.objects.filter(session=session).exists()
+        transaction.set_rollback(True)
+    session.refresh_from_db()
+    assert session.state == 'active' and session.consumed_at is None
+    assert not SignatureConsumptionReceipt.objects.filter(session=session).exists()
+
+    # Seed a deliberately inconsistent receipt to force a real unique violation.
+    # The inner savepoint must roll back consumption without poisoning the caller.
+    with transaction.atomic():
+        conflict = SignatureConsumptionReceipt.objects.create(
+            session=session, idempotency_key=uuid4(), fingerprint='1' * 64,
+        )
+        try:
+            record_session_consumption(**receipt_facts)
+        except IntegrityError as exc:
+            assert getattr(exc.__cause__, 'sqlstate', None) == '23505', str(exc)
+        else:
+            raise AssertionError('Duplicate receipt unexpectedly inserted')
+        session.refresh_from_db()
+        assert session.state == 'active' and session.consumed_at is None
+        assert SignatureConsumptionReceipt.objects.filter(pk=conflict.pk).count() == 1
+        conflict.delete()
+
+    # A later participant cannot consume before the first required role.
+    second = SignatureParticipant.objects.create(
+        request=request, role='operator', position=2, signer_ref='person-2',
+    )
+    second_scope = replace(scope, session_id=uuid4(), participant_id=str(second.pk))
+    second_token, second_digest = issue_challenge(second_scope)
+    second_session = SignatureSession.objects.create(
+        id=second_scope.session_id, participant=second, provider='web',
+        capabilities_sha256='c' * 64, challenge_digest=second_digest,
+        created_at=now, expires_at=end, state='active',
+    )
+    receipt_facts['ordered_roles'] = ('client', 'operator')
+    second_facts = receipt_facts | dict(
+        expected_scope=second_scope, token=second_token, idempotency_key=uuid4(),
+    )
+    with transaction.atomic():
+        try:
+            record_session_consumption(**second_facts)
+        except SignatureLifecycleError as exc:
+            assert exc.code == 'signature_participant_out_of_order', exc.code
+        else:
+            raise AssertionError('Participant skipped the first required role')
+        second_session.refresh_from_db()
+        assert second_session.state == 'active' and second_session.consumed_at is None
+        assert not SignatureConsumptionReceipt.objects.filter(session=second_session).exists()
+
+    with transaction.atomic(using='default'):
+        locked = SignatureSession.objects.select_for_update().get(pk=session.pk)
+        assert locked.state == 'active'
+        try:
+            with transaction.atomic(using='contender'):
+                SignatureSession.objects.using('contender').select_for_update(
+                    nowait=True,
+                ).get(pk=session.pk)
+        except DatabaseError as exc:
+            assert getattr(exc.__cause__, 'sqlstate', None) == '55P03', str(exc)
+        else:
+            raise AssertionError('Second connection unexpectedly acquired the row lock')
+
+        record_session_consumption(**receipt_facts)
+
+    # After the first commit, the contender sees the consumed state.
+    with transaction.atomic(using='contender'):
+        locked = SignatureSession.objects.using('contender').select_for_update().get(
+            pk=session.pk,
+        )
+        assert locked.state == 'consumed'
+        rejected('signature_session_already_consumed', using='contender')
+        receipt = SignatureConsumptionReceipt.objects.using('contender').get(session=session)
+        assert receipt.idempotency_key == receipt_facts['idempotency_key']
+        assert receipt.fingerprint == completion_fingerprint(scope, 'f' * 64)
+        try:
+            record_session_consumption(**receipt_facts, using='contender')
+        except SignatureLifecycleError as exc:
+            assert exc.code == 'signature_session_already_consumed'
+        else:
+            raise AssertionError('Replay was accepted')
+        assert SignatureConsumptionReceipt.objects.using('contender').count() == 1
+
+    session.refresh_from_db()
+    assert session.state == 'consumed' and now <= session.consumed_at < end
+    with transaction.atomic():
+        record_session_consumption(**second_facts)
+    second_session.refresh_from_db()
+    assert second_session.state == 'consumed'
+    assert SignatureConsumptionReceipt.objects.count() == 2
+finally:
+    contender.close()
+    with primary.cursor() as cursor:
+        cursor.execute('RESET search_path')
+        cursor.execute('DROP SCHEMA ' + schema + ' CASCADE')
+        cursor.execute('SELECT to_regnamespace(%s)', [schema])
+        assert cursor.fetchone()[0] is None
+    primary.close()
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).resolve().parents[2],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
