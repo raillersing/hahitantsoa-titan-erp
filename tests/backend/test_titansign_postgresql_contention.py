@@ -46,6 +46,7 @@ from apps.signatures.consent import ConsentAcceptance, consent_fingerprint
 from apps.signatures.evidence import EvidenceReference, evidence_manifest_fingerprint
 from apps.signatures.evidence_crypto import EncryptedEvidence, EvidenceBinding
 from apps.signatures.evidence_keys import KeyState, ScopedWrappingKey, decrypt_with_provider
+from apps.signatures.evidence_storage import read_staged_evidence
 from apps.signatures.idempotency import completion_fingerprint
 from apps.signatures.lifecycle import SignatureLifecycleError
 from apps.signatures.models import (
@@ -290,6 +291,50 @@ try:
             provider=key_provider, binding=binding, envelope=envelope,
             expected_key_ref=stored.key_ref,
         ) == artifact
+        read_facts = dict(
+            expected_scope=scope, expected_evidence_id=reference.evidence_id,
+            expected_policy_sha256='b' * 64, expected_key_ref='test-v1',
+            key_provider=key_provider, using='contender',
+        )
+        assert read_staged_evidence(**read_facts) == artifact
+
+        class NoLookup:
+            def historical_key(self, tenant_id, key_ref):
+                raise AssertionError('Unexpected key lookup')
+
+        # A provider exception is normalized to a different error code.
+        # Thus these invalid scopes must be rejected before key resolution.
+        for overrides in (
+            {'expected_scope': replace(scope, tenant_id=str(uuid4()))},
+            {'expected_scope': replace(scope, participant_id=str(uuid4()))},
+            {'expected_scope': replace(scope, document_sha256='0' * 64)},
+            {'expected_scope': replace(scope, session_id=uuid4())},
+            {'expected_evidence_id': uuid4()},
+            {'expected_policy_sha256': '0' * 64},
+            {'expected_key_ref': 'other'},
+        ):
+            try:
+                read_staged_evidence(**(read_facts | overrides | {'key_provider': NoLookup()}))
+            except SignatureLifecycleError as exc:
+                assert exc.code == 'signature_evidence_integrity_failed', exc.code
+            else:
+                raise AssertionError('Wrong evidence scope accepted')
+
+        # Test a corrupted manifest and ciphertext inside rolled-back savepoints.
+        for model, values in (
+            (SignatureRecord, {'manifest_sha256': '0' * 64}),
+            (SignatureEvidenceEnvelope, {'ciphertext': bytes(len(stored.ciphertext))}),
+        ):
+            with transaction.atomic(using='contender'):
+                model.objects.using('contender').filter(pk=session.pk).update(**values)
+                try:
+                    read_staged_evidence(**read_facts)
+                except SignatureLifecycleError as exc:
+                    assert exc.code == 'signature_evidence_integrity_failed', exc.code
+                else:
+                    raise AssertionError('Corrupted stored evidence accepted')
+                transaction.set_rollback(True)
+        assert read_staged_evidence(**read_facts) == artifact
         submission = completion_fingerprint(scope, 'f' * 64)
         assert receipt.fingerprint == hashlib.sha256(
             f'titansign-consumption-v2:{submission}:{consent_digest}'.encode('ascii')

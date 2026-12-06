@@ -113,7 +113,7 @@ def decrypt_evidence(
     try:
         data_key = keywrap.aes_key_unwrap(wrapping_key, envelope.wrapped_key)
         artifact = AESGCM(data_key).decrypt(envelope.nonce, envelope.ciphertext, aad)
-    except (InvalidTag, keywrap.InvalidUnwrap, ValueError):
+    except InvalidTag, keywrap.InvalidUnwrap, ValueError:
         raise SignatureLifecycleError(_ERROR) from None
     require_artifact_integrity(binding.reference, artifact)
     return artifact
