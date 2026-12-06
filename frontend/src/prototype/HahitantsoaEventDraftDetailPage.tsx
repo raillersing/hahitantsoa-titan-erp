@@ -1,3 +1,4 @@
+import ProformaRequestButton from "../components/ProformaRequestButton";
 import { DossierAttachmentsPanel } from "../components/DossierAttachmentsPanel";
 import { useLiveRefresh, optionalLiveRead } from "../useLiveRefresh";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -2363,6 +2364,8 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
       )}
 
       {/* ── Lifecycle Timeline ────────────────────────────────────────────── */}
+      {draft && <ProformaRequestButton key={draft.id} domain="hahitantsoa" draftId={draft.id} requestedAt={draft.proforma_requested_at} eligible={(draft.commercial_status ?? draft.status) === "draft"} onRegistered={(updated) => setDraft((current) => current?.id === updated.id ? { ...current, proforma_requested_at: updated.proforma_requested_at, commercial_status: updated.commercial_status } : current)} />}
+
       {(lifecycleSummary || (!canSensitiveWrite && draft)) && (
         <LifecycleTimeline
           summary={lifecycleSummary}
