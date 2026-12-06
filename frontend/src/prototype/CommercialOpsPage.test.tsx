@@ -294,7 +294,7 @@ describe("CommercialOpsPage", () => {
     render(<CommercialOpsPage onNavigate={mockNavigate} />);
     await screen.findByText("Opérations Commerciales & Facturation");
     const label = screen.getByText("Relances Urgentes (<7j)");
-    expect(label.parentElement?.parentElement).toHaveTextContent(/2\\s+dossier\\(s\\)/);
+    expect(label.parentElement?.parentElement).toHaveTextContent("2 dossier(s)");
     const tab = screen.getByRole("button", { name: /Échéancier & Relances/i });
     expect(tab).toHaveTextContent("2");
     fireEvent.click(tab);
