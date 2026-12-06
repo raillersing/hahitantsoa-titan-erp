@@ -1,0 +1,100 @@
+"""Internal draft TS-007G consumption primitive; not a signature service.
+
+Only use inside a caller-owned PostgreSQL transaction that will also persist
+verified evidence and consent. Authorization, policy/participant order, document
+immutability and evidence verification remain mandatory before production use.
+All future writers must acquire locks in request, participant, session order.
+"""
+
+from django.db import connections
+from django.utils import timezone
+
+from apps.signatures.challenge import ChallengeScope
+from apps.signatures.completion import require_completion_preconditions
+from apps.signatures.lifecycle import RequestState, SessionState, SignatureLifecycleError
+from apps.signatures.models import SignatureParticipant, SignatureRequest, SignatureSession
+
+
+def consume_session_in_transaction(
+    *,
+    expected_scope: ChallengeScope,
+    expected_policy_sha256: str,
+    token: str,
+    using: str = "default",
+) -> None:
+    """Consume one challenge, without committing or claiming a signature.
+
+    Expected scope and policy must be independently established by the trusted
+    caller, not accepted as client-supplied authorization. The caller must roll
+    back on any failure and must not commit consumption without its evidence.
+    """
+    db = connections[using]
+    if db.vendor != "postgresql" or not db.in_atomic_block:
+        raise SignatureLifecycleError("signature_transaction_required")
+    if not isinstance(expected_scope, ChallengeScope):
+        raise SignatureLifecycleError("signature_challenge_invalid")
+
+    try:
+        request = SignatureRequest.objects.using(using).select_for_update().get(
+            pk=expected_scope.request_id,
+            tenant_id=expected_scope.tenant_id,
+            revision_id=expected_scope.revision_id,
+        )
+        participant = SignatureParticipant.objects.using(using).select_for_update().get(
+            pk=expected_scope.participant_id,
+            request=request,
+        )
+        session = SignatureSession.objects.using(using).select_for_update().get(
+            pk=expected_scope.session_id,
+            participant=participant,
+        )
+    except (
+        SignatureRequest.DoesNotExist,
+        SignatureParticipant.DoesNotExist,
+        SignatureSession.DoesNotExist,
+    ) as exc:
+        raise SignatureLifecycleError("signature_challenge_invalid") from exc
+
+    actual_scope = ChallengeScope(
+        session_id=session.pk,
+        tenant_id=str(request.tenant_id),
+        request_id=str(request.pk),
+        revision_id=str(request.revision_id),
+        participant_id=str(participant.pk),
+        provider=session.provider,
+        capabilities_sha256=session.capabilities_sha256,
+        document_sha256=request.document_sha256,
+    )
+    if actual_scope != expected_scope or request.policy_sha256 != expected_policy_sha256:
+        raise SignatureLifecycleError("signature_challenge_invalid")
+
+    # Sample the server clock only after obtaining the locks.
+    now = timezone.now()
+    if now < request.created_at or now < session.created_at:
+        raise SignatureLifecycleError("signature_session_clock_invalid")
+    if now >= request.expires_at:
+        raise SignatureLifecycleError("signature_request_expired")
+
+    already_consumed = (
+        SignatureSession.objects.using(using)
+        .filter(participant=participant, state=SessionState.CONSUMED.value)
+        .exclude(pk=session.pk)
+        .exists()
+    )
+    require_completion_preconditions(
+        scope=actual_scope,
+        token=token,
+        stored_digest=session.challenge_digest,
+        request_state=RequestState(request.state),
+        session_state=SessionState(session.state),
+        participant_already_signed=already_consumed,
+        now=now,
+        expires_at=session.expires_at,
+    )
+    updated = (
+        SignatureSession.objects.using(using)
+        .filter(pk=session.pk, state=SessionState.ACTIVE.value)
+        .update(state=SessionState.CONSUMED.value, consumed_at=now)
+    )
+    if updated != 1:
+        raise SignatureLifecycleError("signature_session_already_consumed")
