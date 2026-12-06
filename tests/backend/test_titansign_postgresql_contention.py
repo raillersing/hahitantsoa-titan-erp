@@ -19,6 +19,7 @@ def test_postgresql_session_contention():
 
     script = """
 import sys
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -39,7 +40,10 @@ import django
 django.setup()
 from django.db import DatabaseError, connections, transaction
 from django.utils import timezone
+from apps.signatures.challenge import ChallengeScope, issue_challenge
+from apps.signatures.lifecycle import SignatureLifecycleError
 from apps.signatures.models import SignatureParticipant, SignatureRequest, SignatureSession
+from apps.signatures.transactions import consume_session_in_transaction
 
 primary = connections['default']
 contender = connections['contender']
@@ -72,10 +76,38 @@ try:
     participant = SignatureParticipant.objects.create(
         request=request, role='client', position=1, signer_ref='person-1',
     )
-    session = SignatureSession.objects.create(
-        participant=participant, provider='web', capabilities_sha256='c' * 64,
-        challenge_digest='d' * 64, created_at=now, expires_at=end, state='active',
+    scope = ChallengeScope(
+        uuid4(), str(request.tenant_id), str(request.pk), str(request.revision_id),
+        str(participant.pk), 'web', 'c' * 64, request.document_sha256,
     )
+    token, digest = issue_challenge(scope)
+    session = SignatureSession.objects.create(
+        id=scope.session_id, participant=participant, provider='web',
+        capabilities_sha256='c' * 64, challenge_digest=digest,
+        created_at=now, expires_at=end, state='active',
+    )
+    facts = dict(expected_scope=scope, expected_policy_sha256='b' * 64, token=token)
+
+    def rejected(expected, **overrides):
+        try:
+            consume_session_in_transaction(**(facts | overrides))
+        except SignatureLifecycleError as exc:
+            assert exc.code == expected, exc.code
+        else:
+            raise AssertionError('Invalid consumption was accepted')
+
+    rejected('signature_transaction_required')
+    with transaction.atomic():
+        rejected('signature_challenge_invalid', token='0' * 64)
+        rejected('signature_challenge_invalid', expected_policy_sha256='e' * 64)
+        rejected('signature_challenge_invalid',
+                 expected_scope=replace(scope, document_sha256='f' * 64))
+        rejected('signature_challenge_invalid',
+                 expected_scope=replace(scope, tenant_id=str(uuid4())))
+        consume_session_in_transaction(**facts)
+        transaction.set_rollback(True)
+    session.refresh_from_db()
+    assert session.state == 'active' and session.consumed_at is None
 
     with transaction.atomic(using='default'):
         locked = SignatureSession.objects.select_for_update().get(pk=session.pk)
@@ -90,10 +122,7 @@ try:
         else:
             raise AssertionError('Second connection unexpectedly acquired the row lock')
 
-        updated = SignatureSession.objects.filter(pk=session.pk, state='active').update(
-            state='consumed', consumed_at=now,
-        )
-        assert updated == 1
+        consume_session_in_transaction(**facts)
 
     # After the first commit, the contender sees the consumed state.
     with transaction.atomic(using='contender'):
@@ -101,13 +130,10 @@ try:
             pk=session.pk,
         )
         assert locked.state == 'consumed'
-        updated = SignatureSession.objects.using('contender').filter(
-            pk=session.pk, state='active',
-        ).update(state='consumed', consumed_at=now)
-        assert updated == 0
+        rejected('signature_session_already_consumed', using='contender')
 
     session.refresh_from_db()
-    assert session.state == 'consumed' and session.consumed_at == now
+    assert session.state == 'consumed' and now <= session.consumed_at < end
 finally:
     contender.close()
     with primary.cursor() as cursor:
