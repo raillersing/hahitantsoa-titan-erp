@@ -10,7 +10,7 @@ async function login(page: Page) {
   await page.goto('/#reservation-new', { waitUntil: 'domcontentloaded' });
   await expect(page.getByRole('heading', { name: 'Connexion opérateur' })).toBeVisible();
   await page.getByRole('textbox', { name: 'Nom d’utilisateur' }).fill(username);
-  await page.getByLabel('Mot de passe').fill(password);
+  await page.getByLabel('Mot de passe', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Se connecter' }).click();
   await expect(page.getByRole('heading', { name: 'Assistant de Création' }).or(page.getByRole('heading', { name: 'Parcours de réservation en cours' }))).toBeVisible({ timeout: 15_000 });
   const newJourney = page.getByRole('button', { name: 'Nouvelle réservation', exact: true });
