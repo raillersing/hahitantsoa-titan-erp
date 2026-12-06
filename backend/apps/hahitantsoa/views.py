@@ -253,6 +253,24 @@ def visible_hahitantsoa_event_drafts(*, user):
     return active_hahitantsoa_event_drafts()
 
 
+class HahitantsoaEventDraftProformaRequestAPIView(APIView):
+    permission_classes = [IsAuthenticatedHahitantsoaEventDraftBoundary]
+    http_method_names = ["post", "options"]
+
+    @extend_schema(request=None, responses={200: HahitantsoaEventDraftSerializer})
+    def post(self, request, pk):
+        from django.shortcuts import get_object_or_404
+
+        from apps.common.proforma_requests import ProformaRequestError, register_proforma_request
+
+        draft = get_object_or_404(visible_hahitantsoa_event_drafts(user=request.user), pk=pk)
+        try:
+            draft = register_proforma_request(draft=draft, actor=request.user)
+        except ProformaRequestError as error:
+            return Response({"detail": str(error)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(HahitantsoaEventDraftSerializer(draft, context={"request": request}).data)
+
+
 class HahitantsoaEventDraftListCreateAPIView(generics.ListCreateAPIView):
     http_method_names = ["get", "post", "head", "options"]
     permission_classes = [IsAuthenticatedHahitantsoaEventDraftBoundary]
