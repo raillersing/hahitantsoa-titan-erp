@@ -142,3 +142,26 @@ class SignatureConsumptionReceipt(models.Model):
                 name="ts_receipt_fingerprint_valid",
             ),
         ]
+
+
+class SignatureRecord(models.Model):
+    """Candidate proof reference only; never a verified or completed signature."""
+
+    receipt = models.OneToOneField(
+        SignatureConsumptionReceipt, on_delete=models.PROTECT, primary_key=True
+    )
+    evidence_id = models.UUIDField(unique=True)
+    artifact_sha256 = models.CharField(max_length=64)
+    artifact_size = models.PositiveBigIntegerField()
+    manifest_sha256 = models.CharField(max_length=64)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(artifact_sha256__regex=_DIGEST)
+                & models.Q(manifest_sha256__regex=_DIGEST)
+                & models.Q(artifact_size__gt=0),
+                name="ts_record_evidence_valid",
+            ),
+        ]
