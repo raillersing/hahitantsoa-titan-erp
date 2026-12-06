@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activityDate, aggregateActivity, summarizeActivity } from "./CommercialActivityCalendar";
+import { activityDate, aggregateActivity, aggregateRequests, summarizeActivity } from "./CommercialActivityCalendar";
 import type { DocumentInstanceListItem, Payment } from "../types";
 
 const doc = (overrides: Partial<DocumentInstanceListItem> = {}) => ({
@@ -53,4 +53,19 @@ it("includes both ends of custom ranges spanning calendar months", () => {
   expect(summarizeActivity(days, "2026-12-01", "2026-12-01")).toEqual({
     proformas: 1, transactions: 1, received: 0, refunds: 12345,
   });
+});
+
+
+it("counts only explicitly recorded requests, once per dossier and by local day", () => {
+  const titan = [
+    { id: "a", proforma_requested_at: "2026-12-05T21:30:00Z" },
+    { id: "a", proforma_requested_at: "2026-12-05T21:30:00Z" },
+    { id: "draft", proforma_requested_at: null },
+    { id: "historic" },
+  ];
+  const hahi = [{ id: "a", proforma_requested_at: "2026-12-06T09:00:00Z" }];
+  expect(aggregateRequests(titan, hahi, "all").get("2026-12-06")).toBe(2);
+  expect(aggregateRequests(titan, hahi, "titan").get("2026-12-06")).toBe(1);
+  expect(aggregateRequests(titan, hahi, "hahitantsoa").get("2026-12-06")).toBe(1);
+  expect(aggregateRequests(titan, hahi, "all").has("2026-12-05")).toBe(false);
 });
