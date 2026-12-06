@@ -1,3 +1,4 @@
+import ProformaRequestButton from "../components/ProformaRequestButton";
 import { DossierAttachmentsPanel } from "../components/DossierAttachmentsPanel";
 import { useLiveRefresh, optionalLiveRead } from "../useLiveRefresh";
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
@@ -1656,6 +1657,8 @@ export default function ReservationDetailPage({
           </p>
         </div>
       </div>
+
+      {draft && <ProformaRequestButton key={draft.id} domain="titan" draftId={draft.id} requestedAt={draft.proforma_requested_at} eligible={(draft.commercial_status ?? draft.status) === "draft"} onRegistered={(updated) => setDraft((current) => current?.id === updated.id ? { ...current, proforma_requested_at: updated.proforma_requested_at, commercial_status: updated.commercial_status } : current)} />}
 
       {/* ── status badge & author metadata ────────────────────────── */}
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
