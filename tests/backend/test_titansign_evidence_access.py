@@ -11,12 +11,8 @@ from apps.signatures.lifecycle import SignatureLifecycleError
 NOW = datetime(2026, 12, 6, 12, tzinfo=UTC)
 TENANT = UUID(int=1)
 EVIDENCE = UUID(int=2)
-SCOPE = ChallengeScope(
-    UUID(int=3), str(TENANT), "r1", "v1", "p1", "web", "a" * 64, "b" * 64
-)
-GRANT = EvidenceReadGrant(
-    1, TENANT, SCOPE, EVIDENCE, True, True, True, True, True, True, NOW
-)
+SCOPE = ChallengeScope(UUID(int=3), str(TENANT), "r1", "v1", "p1", "web", "a" * 64, "b" * 64)
+GRANT = EvidenceReadGrant(1, TENANT, SCOPE, EVIDENCE, True, True, True, True, True, True, NOW)
 
 
 def check(grant=GRANT, scope=SCOPE, evidence=EVIDENCE, now=NOW):
