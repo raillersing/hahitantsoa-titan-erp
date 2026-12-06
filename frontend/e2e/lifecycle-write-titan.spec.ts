@@ -126,7 +126,7 @@ test('Titan : l’assistant émet le contrat, signe avant le versement et persis
     && new URL(response.url()).pathname === '/api/v1/payments/deposits/record/'
     && response.ok(),
   );
-  await paymentActions.getByRole('button', { name: "Enregistrer et confirmer l'acompte", exact: true }).click();
+  await paymentActions.getByRole('button', { name: /Enregistrer et confirmer l'acompte$/ }).click();
   const paymentResponse = await depositRecorded;
   const { payment } = await paymentResponse.json();
   expect(payment.id).toBeTruthy();
@@ -155,7 +155,7 @@ test('Titan : l’assistant émet le contrat, signe avant le versement et persis
     && /\/api\/v1\/documents\/reservation-drafts\/[^/]+\/instances\/[^/]+\/generate-pdf\/$/.test(new URL(response.url()).pathname)
     && response.ok(),
   );
-  await page.locator('[data-tutorial="reservation-detail-contract-section"]').getByRole('button', { name: 'Émettre la facture', exact: true }).click();
+  await page.locator('[data-tutorial="reservation-detail-contract-section"]').getByRole('button', { name: /Émettre la facture$/ }).click();
   await invoiceGenerated;
   await expect(page.getByText(/Facture de location Titan/i).first()).toBeVisible();
   await page.locator('button[title="Fermer"]').click();
@@ -295,7 +295,7 @@ test('Hahitantsoa : contrat et décharge, signature avant versement et confirmat
     && new URL(response.url()).pathname === '/api/v1/payments/deposits/record/'
     && response.ok(),
   );
-  await page.getByRole('button', { name: 'Enregistrer et confirmer le versement', exact: true }).click();
+  await page.getByRole('button', { name: /Enregistrer et confirmer le versement$/ }).click();
   const { payment } = await (await depositRecorded).json();
   expect(payment.id).toBeTruthy();
   expect(payment.receipt_document?.id).toBeTruthy();
