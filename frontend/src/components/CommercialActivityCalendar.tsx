@@ -18,6 +18,19 @@ export function activityDate(value: string | null | undefined): string | null {
 type Domain = "all" | "titan" | "hahitantsoa";
 type RequestDossier = { id: string; proforma_requested_at?: string | null; contract_signed_at?: string | null; confirmed_at?: string | null };
 
+export function hasDossierMilestoneData(
+  titan: RequestDossier[] | null,
+  hahitantsoa: RequestDossier[] | null,
+  domain: Domain,
+  field: "proforma_requested_at" | "contract_signed_at" | "confirmed_at",
+): boolean {
+  const complete = (rows: RequestDossier[] | null) => rows !== null && rows.every((row) => {
+    const value = row[field];
+    return value === null || (typeof value === "string" && activityDate(value) !== null);
+  });
+  return (domain === "hahitantsoa" || complete(titan)) && (domain === "titan" || complete(hahitantsoa));
+}
+
 export function aggregateRequests(titan: RequestDossier[], hahitantsoa: RequestDossier[], domain: Domain) {
   const days = new Map<string, number>();
   for (const [scope, dossiers] of [["titan", titan], ["hahitantsoa", hahitantsoa]] as const) {
@@ -153,13 +166,12 @@ export default function CommercialActivityCalendar() {
   const days = useMemo(() => aggregateActivity(docs ?? [], payments ?? [], domain), [docs, payments, domain]);
   const requestDays = useMemo(() => aggregateRequests(titanRequests ?? [], hahiRequests ?? [], domain), [titanRequests, hahiRequests, domain]);
   const invoiceDays = useMemo(() => aggregateIssuedInvoices(invoiceDocs ?? [], domain), [invoiceDocs, domain]);
-  const requestsAvailable = (domain === "hahitantsoa" || titanRequests !== null) && (domain === "titan" || hahiRequests !== null);
+  const requestsAvailable = hasDossierMilestoneData(titanRequests, hahiRequests, domain, "proforma_requested_at");
   const signedDays = useMemo(() => aggregateDossierMilestones(titanRequests ?? [], hahiRequests ?? [], domain, "contract_signed_at"), [titanRequests, hahiRequests, domain]);
   const confirmedDays = useMemo(() => aggregateDossierMilestones(titanRequests ?? [], hahiRequests ?? [], domain, "confirmed_at"), [titanRequests, hahiRequests, domain]);
   const expiredDays = useMemo(() => aggregateExpiredProformas(docs ?? [], domain, observedAt), [docs, domain, observedAt]);
-  const scopedDossiers = [...(domain === "hahitantsoa" ? [] : titanRequests ?? []), ...(domain === "titan" ? [] : hahiRequests ?? [])];
-  const signedAvailable = requestsAvailable && scopedDossiers.every((d) => d.contract_signed_at !== undefined);
-  const confirmedAvailable = requestsAvailable && scopedDossiers.every((d) => d.confirmed_at !== undefined);
+  const signedAvailable = hasDossierMilestoneData(titanRequests, hahiRequests, domain, "contract_signed_at");
+  const confirmedAvailable = hasDossierMilestoneData(titanRequests, hahiRequests, domain, "confirmed_at");
   const expiredAvailable = docs !== null && docs.filter((d) => domain === "all" || d.business_scope === domain).every((d) => d.valid_until !== undefined);
   const [year, monthNumber] = month.split("-").map(Number);
   const count = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();

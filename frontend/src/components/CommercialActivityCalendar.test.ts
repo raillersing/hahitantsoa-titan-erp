@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activityDate, aggregateActivity, aggregateDossierMilestones, aggregateExpiredProformas, aggregateIssuedInvoices, aggregateRequests, summarizeActivity } from "./CommercialActivityCalendar";
+import { activityDate, aggregateActivity, aggregateDossierMilestones, aggregateExpiredProformas, aggregateIssuedInvoices, aggregateRequests, hasDossierMilestoneData, summarizeActivity } from "./CommercialActivityCalendar";
 import type { DocumentInstanceListItem, Payment } from "../types";
 
 const doc = (overrides: Partial<DocumentInstanceListItem> = {}) => ({
@@ -119,4 +119,23 @@ it("counts elapsed validity of issued non-voided proformas without treating futu
   expect(aggregateExpiredProformas(docs, "all", now).get("2026-12-06")).toBe(2);
   expect(aggregateExpiredProformas(docs, "titan", now).get("2026-12-06")).toBe(1);
   expect(aggregateExpiredProformas(docs, "all", new Date(expiry)).size).toBe(0);
+});
+
+it("distinguishes a genuine zero from missing or malformed milestone data", () => {
+  const field = "proforma_requested_at";
+  expect(hasDossierMilestoneData([], [], "all", field)).toBe(true);
+  expect(hasDossierMilestoneData([{ id: "a", proforma_requested_at: null }], [], "all", field)).toBe(true);
+  expect(hasDossierMilestoneData([{ id: "a" }], [], "all", field)).toBe(false);
+  expect(hasDossierMilestoneData([{ id: "a", proforma_requested_at: "invalid" }], [], "all", field)).toBe(false);
+  expect(hasDossierMilestoneData([{ id: "a", proforma_requested_at: "" }], [], "all", field)).toBe(false);
+  expect(hasDossierMilestoneData(null, [], "all", field)).toBe(false);
+});
+
+it("requires data only from the selected scope and evaluates milestones independently", () => {
+  const titan = [{ id: "a", contract_signed_at: null, confirmed_at: "2026-12-05T21:30:00Z" }];
+  expect(hasDossierMilestoneData(titan, null, "titan", "contract_signed_at")).toBe(true);
+  expect(hasDossierMilestoneData(titan, null, "titan", "confirmed_at")).toBe(true);
+  expect(hasDossierMilestoneData(titan, null, "titan", "proforma_requested_at")).toBe(false);
+  expect(hasDossierMilestoneData(titan, null, "all", "confirmed_at")).toBe(false);
+  expect(hasDossierMilestoneData(null, [], "hahitantsoa", "proforma_requested_at")).toBe(true);
 });
