@@ -90,7 +90,7 @@ describe("StockMovementsPage", () => {
     render(<StockMovementsPage onNavigate={navigate} />);
 
     expect(await screen.findByText("Ajustement général")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Réservation", exact: true }));
+    fireEvent.click(screen.getByRole("button", { name: /^Réservation$/ }));
     expect(screen.queryByText("Ajustement général")).not.toBeInTheDocument();
     expect(screen.getByText("Sortie événement Titan")).toBeInTheDocument();
     expect(screen.getByText("Sortie Hahitantsoa")).toBeInTheDocument();
