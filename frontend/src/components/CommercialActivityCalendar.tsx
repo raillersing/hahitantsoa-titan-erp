@@ -30,6 +30,19 @@ export function aggregateRequests(titan: RequestDossier[], hahitantsoa: RequestD
   return days;
 }
 
+export function aggregateIssuedInvoices(documents: DocumentInstanceListItem[], domain: Domain) {
+  const days = new Map<string, number>();
+  for (const doc of new Map(documents.map((d) => [d.id, d])).values()) {
+    if (doc.document_type !== "invoice") continue;
+    if (doc.template_key !== "titan.invoice.v1" && doc.template_key !== "hahitantsoa.invoice.v1") continue;
+    if (doc.status !== "generated" && doc.status !== "issued") continue;
+    if (domain !== "all" && doc.business_scope !== domain) continue;
+    const key = activityDate(doc.pdf_generated_at);
+    if (key) days.set(key, (days.get(key) ?? 0) + 1);
+  }
+  return days;
+}
+
 type Activity = { proformas: number; transactions: number; received: number; refunds: number };
 
 export function aggregateActivity(documents: DocumentInstanceListItem[], payments: Payment[], domain: Domain) {
@@ -79,6 +92,7 @@ export default function CommercialActivityCalendar() {
   const [selected, setSelected] = useState<string | null>(null);
   const [docs, setDocs] = useState<DocumentInstanceListItem[] | null>(null);
   const [payments, setPayments] = useState<Payment[] | null>(null);
+  const [invoiceDocs, setInvoiceDocs] = useState<DocumentInstanceListItem[] | null>(null);
   const [titanRequests, setTitanRequests] = useState<RequestDossier[] | null>(null);
   const [hahiRequests, setHahiRequests] = useState<RequestDossier[] | null>(null);
   const [loading, setLoading] = useState(false);
@@ -89,6 +103,7 @@ export default function CommercialActivityCalendar() {
     setLoading(true);
     setDocs(null);
     setPayments(null);
+    setInvoiceDocs(null);
     setTitanRequests(null);
     setHahiRequests(null);
     void Promise.allSettled([
@@ -96,12 +111,14 @@ export default function CommercialActivityCalendar() {
       getPayments(controller.signal),
       getReservationDrafts(undefined, controller.signal),
       getHahitantsoaEventDrafts(undefined, controller.signal),
-    ]).then(([d, p, t, h]) => {
+      getDocumentInstances({ document_type: "invoice" }, controller.signal),
+    ]).then(([d, p, t, h, f]) => {
       if (controller.signal.aborted) return;
       if (d.status === "fulfilled") setDocs(d.value);
       if (p.status === "fulfilled") setPayments(p.value);
       if (t.status === "fulfilled") setTitanRequests(t.value);
       if (h.status === "fulfilled") setHahiRequests(h.value);
+      if (f.status === "fulfilled") setInvoiceDocs(f.value);
       setLoading(false);
     });
     return () => controller.abort();
@@ -109,6 +126,7 @@ export default function CommercialActivityCalendar() {
 
   const days = useMemo(() => aggregateActivity(docs ?? [], payments ?? [], domain), [docs, payments, domain]);
   const requestDays = useMemo(() => aggregateRequests(titanRequests ?? [], hahiRequests ?? [], domain), [titanRequests, hahiRequests, domain]);
+  const invoiceDays = useMemo(() => aggregateIssuedInvoices(invoiceDocs ?? [], domain), [invoiceDocs, domain]);
   const requestsAvailable = (domain === "hahitantsoa" || titanRequests !== null) && (domain === "titan" || hahiRequests !== null);
   const [year, monthNumber] = month.split("-").map(Number);
   const count = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
@@ -118,6 +136,7 @@ export default function CommercialActivityCalendar() {
   const validRange = Boolean(rangeStart && rangeEnd && rangeStart <= rangeEnd);
   const totals = validRange ? summarizeActivity(days, rangeStart, rangeEnd) : blank;
   const requestTotal = [...requestDays.entries()].filter(([key]) => key >= rangeStart && key <= rangeEnd).reduce((sum, [, n]) => sum + n, 0);
+  const invoiceTotal = [...invoiceDays.entries()].filter(([key]) => key >= rangeStart && key <= rangeEnd).reduce((sum, [, n]) => sum + n, 0);
   const reportDocs = docs !== null && validRange;
   const reportPayments = payments !== null && validRange;
 
@@ -137,12 +156,13 @@ export default function CommercialActivityCalendar() {
         <button type="button" className="text-sm text-indigo-700 underline" onClick={() => setRetry((n) => n + 1)}>Actualiser</button>
       </div>
       {loading ? <p className="text-sm">Chargement du calendrier…</p> : <>
-        {(!docs || !payments || !requestsAvailable) && <p className="text-sm text-amber-700" role="alert">Certaines données sont indisponibles. Les indicateurs concernés ne sont pas calculés.</p>}
+        {(!docs || !payments || !invoiceDocs || !requestsAvailable) && <p className="text-sm text-amber-700" role="alert">Certaines données sont indisponibles. Les indicateurs concernés ne sont pas calculés.</p>}
         {!validRange && <p role="alert" className="text-sm text-rose-700">Choisissez une période valide : la date de début doit précéder ou égaler la date de fin.</p>}
         {validRange && <p className="text-sm font-medium">Statistiques du {rangeStart} au {rangeEnd} inclus.</p>}
         <div className="grid grid-cols-2 gap-2 text-sm md:grid-cols-4">
           <div>Demandes enregistrées <strong className="block">{requestsAvailable && validRange ? requestTotal : "—"}</strong></div>
           <div>Proformas émis <strong className="block">{reportDocs ? totals.proformas : "—"}</strong></div>
+          <div>Factures finales PDF émises <strong className="block">{invoiceDocs !== null && validRange ? invoiceTotal : "—"}</strong></div>
           <div>Transactions validées <strong className="block">{reportPayments ? totals.transactions : "—"}</strong></div>
           <div>Encaissements bruts <strong className="block">{reportPayments ? money(totals.received) : "—"}</strong></div>
           <div>Remboursements <strong className="block">{reportPayments ? money(totals.refunds) : "—"}</strong></div>
@@ -155,12 +175,12 @@ export default function CommercialActivityCalendar() {
             const key = `${month}-${String(i + 1).padStart(2, "0")}`;
             const row = days.get(key) ?? blank;
             return <button type="button" key={key} aria-pressed={selected === key} aria-label={`Activité du ${key}`} onClick={() => setSelected(key)} className={`min-h-16 rounded border p-1 text-left text-xs ${selected === key ? "border-indigo-600 bg-indigo-50" : "border-slate-100"}`}>
-              <strong>{i + 1}</strong><span className="block text-slate-700">D {requestsAvailable ? requestDays.get(key) ?? 0 : "—"}</span><span className="block text-indigo-700">P {docs ? row.proformas : "—"}</span><span className="block text-emerald-700">T {payments ? row.transactions : "—"}</span>
+              <strong>{i + 1}</strong><span className="block text-slate-700">D {requestsAvailable ? requestDays.get(key) ?? 0 : "—"}</span><span className="block text-indigo-700">P {docs ? row.proformas : "—"}</span><span className="block text-emerald-700">T {payments ? row.transactions : "—"}</span><span className="block text-slate-700">F {invoiceDocs ? invoiceDays.get(key) ?? 0 : "—"}</span>
             </button>;
           })}
         </div>
-        {selected && <p className="text-sm">Le {selected} : {requestsAvailable ? requestDays.get(selected) ?? 0 : "—"} demande(s), {docs ? (days.get(selected) ?? blank).proformas : "—"} proforma(s), {payments ? (days.get(selected) ?? blank).transactions : "—"} transaction(s), {payments ? money((days.get(selected) ?? blank).received) : "—"} encaissés, {payments ? money((days.get(selected) ?? blank).refunds) : "—"} remboursés.</p>}
-        <p className="text-xs text-slate-500">D : première demande explicitement enregistrée par dossier non supprimé, sans estimation des anciennes demandes. P : documents proforma émis non annulés (révisions incluses). T : paiements confirmés ou rapprochés, datés du paiement. Fuseau Madagascar. Les encaissements bruts incluent les cautions et autres entrées de fonds ; ils ne constituent pas le chiffre d’affaires.</p>
+        {selected && <p className="text-sm">Le {selected} : {requestsAvailable ? requestDays.get(selected) ?? 0 : "—"} demande(s), {docs ? (days.get(selected) ?? blank).proformas : "—"} proforma(s), {payments ? (days.get(selected) ?? blank).transactions : "—"} transaction(s), {invoiceDocs ? invoiceDays.get(selected) ?? 0 : "—"} facture(s) PDF, {payments ? money((days.get(selected) ?? blank).received) : "—"} encaissés, {payments ? money((days.get(selected) ?? blank).refunds) : "—"} remboursés.</p>}
+        <p className="text-xs text-slate-500">D : première demande explicitement enregistrée par dossier non supprimé, sans estimation des anciennes demandes. P : documents proforma émis non annulés (révisions incluses). T : paiements confirmés ou rapprochés, datés du paiement. F : documents de facture finale avec date de génération PDF, non annulés (révisions incluses), indépendamment de leur comptabilisation. Fuseau Madagascar. Les encaissements bruts incluent les cautions et autres entrées de fonds ; ils ne constituent pas le chiffre d’affaires.</p>
       </>}
     </div>}
   </section>;

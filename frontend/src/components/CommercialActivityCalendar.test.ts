@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activityDate, aggregateActivity, aggregateRequests, summarizeActivity } from "./CommercialActivityCalendar";
+import { activityDate, aggregateActivity, aggregateIssuedInvoices, aggregateRequests, summarizeActivity } from "./CommercialActivityCalendar";
 import type { DocumentInstanceListItem, Payment } from "../types";
 
 const doc = (overrides: Partial<DocumentInstanceListItem> = {}) => ({
@@ -68,4 +68,26 @@ it("counts only explicitly recorded requests, once per dossier and by local day"
   expect(aggregateRequests(titan, hahi, "titan").get("2026-12-06")).toBe(1);
   expect(aggregateRequests(titan, hahi, "hahitantsoa").get("2026-12-06")).toBe(1);
   expect(aggregateRequests(titan, hahi, "all").has("2026-12-05")).toBe(false);
+});
+
+it("counts final invoice PDFs by Madagascar date and scope without counting drafts or duplicate IDs", () => {
+  const invoice = (overrides: Partial<DocumentInstanceListItem> = {}) => doc({
+    document_type: "invoice", template_key: "titan.invoice.v1", status: "generated",
+    pdf_generated_at: "2026-12-05T21:30:00Z", issued_at: null, ...overrides,
+  });
+  const documents = [
+    invoice(), invoice(),
+    invoice({ id: "h", business_scope: "hahitantsoa", template_key: "hahitantsoa.invoice.v1", status: "issued" }),
+    invoice({ id: "draft", status: "prepared" }),
+    invoice({ id: "voided", status: "voided" }),
+    invoice({ id: "html-only", pdf_generated_at: null }),
+    invoice({ id: "other", template_key: "other.invoice.v1" }),
+    invoice({ id: "earlier", pdf_generated_at: "2026-12-05T18:00:00Z" }),
+    doc({ id: "quote" }),
+  ];
+  const all = aggregateIssuedInvoices(documents, "all");
+  expect(all.get("2026-12-06")).toBe(2);
+  expect(all.get("2026-12-05")).toBe(1);
+  expect(aggregateIssuedInvoices(documents, "titan").get("2026-12-06")).toBe(1);
+  expect(aggregateIssuedInvoices(documents, "hahitantsoa").get("2026-12-06")).toBe(1);
 });
