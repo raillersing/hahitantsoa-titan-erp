@@ -861,6 +861,13 @@ export function getReservationDrafts(
   return getAuthenticatedJson(url, signal);
 }
 
+export function registerProformaRequest(domain: "titan", id: string): Promise<ReservationDraft>;
+export function registerProformaRequest(domain: "hahitantsoa", id: string): Promise<HahitantsoaEventDraft>;
+export function registerProformaRequest(domain: "titan" | "hahitantsoa", id: string): Promise<ReservationDraft | HahitantsoaEventDraft> {
+  const prefix = domain === "titan" ? "/api/v1/reservations/drafts/" : "/api/v1/hahitantsoa/event-drafts/";
+  return postAuthenticatedJson(`${prefix}${encodeURIComponent(id)}/proforma-request/`, {});
+}
+
 export function getReservationDraft(
   draftId: string,
   signal?: AbortSignal,
