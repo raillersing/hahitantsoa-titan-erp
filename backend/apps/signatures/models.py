@@ -131,12 +131,14 @@ class SignatureConsumptionReceipt(models.Model):
     session = models.OneToOneField(SignatureSession, on_delete=models.PROTECT, primary_key=True)
     idempotency_key = models.UUIDField()
     fingerprint = models.CharField(max_length=64)
+    consent_sha256 = models.CharField(max_length=64)
     created_at = models.DateTimeField(default=timezone.now)
 
     class Meta:
         constraints = [
             models.CheckConstraint(
-                condition=models.Q(fingerprint__regex=_DIGEST),
+                condition=models.Q(fingerprint__regex=_DIGEST)
+                & models.Q(consent_sha256__regex=_DIGEST),
                 name="ts_receipt_fingerprint_valid",
             ),
         ]
