@@ -67,6 +67,22 @@ class Command(BaseCommand):
             )
             if linked:
                 if (
+                    doc.invoice_amount_snapshot is not None
+                    and linked.amount != doc.invoice_amount_snapshot
+                ):
+                    issues.append(
+                        {
+                            "code": "invoice_link_amount_mismatch",
+                            "document_id": str(doc.pk),
+                            "billing_invoice_id": str(linked.pk),
+                            "domain": domain,
+                            "dossier_id": str(dossier_id),
+                            "invoice_amount_snapshot": str(doc.invoice_amount_snapshot),
+                            "billing_amount": str(linked.amount),
+                            "requires_review": True,
+                        }
+                    )
+                if (
                     linked.reservation_draft_id != doc.reservation_draft_id
                     or linked.hahitantsoa_event_draft_id != doc.hahitantsoa_event_draft_id
                 ):
