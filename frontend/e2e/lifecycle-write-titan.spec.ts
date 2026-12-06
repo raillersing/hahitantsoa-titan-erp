@@ -384,8 +384,16 @@ test('Hahitantsoa : contrat et décharge, signature avant versement et confirmat
   const finalPayments = await finalPaymentsResponse.json();
   expect(finalPayments).toHaveLength(2);
   expect(finalPayments).toEqual(expect.arrayContaining([
-    expect.objectContaining({ id: payment.id, receipt_document: { id: payment.receipt_document.id } }),
-    expect.objectContaining({ id: balancePayment.id, receipt_document: { id: balancePayment.receipt_document.id } }),
+    expect.objectContaining({
+      id: payment.id,
+      payment_status: 'confirmed',
+      receipt_document: expect.objectContaining({ id: payment.receipt_document.id }),
+    }),
+    expect.objectContaining({
+      id: balancePayment.id,
+      payment_status: 'confirmed',
+      receipt_document: expect.objectContaining({ id: balancePayment.receipt_document.id }),
+    }),
   ]));
   expect(finalPayments.reduce((sum: number, row: { amount: string }) => sum + Math.round(Number(row.amount) * 100), 0)).toBe(Math.round(total * 100));
   expect((await readDraft()).status).toBe('confirmed');
