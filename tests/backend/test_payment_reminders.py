@@ -243,3 +243,82 @@ def test_payment_reminder_dispatch_detail_rejects_unauthorized_user(client, djan
     response = client.get(f"/api/v1/notifications/payment-reminders/{dispatch.id}/")
 
     assert response.status_code == 403
+
+
+@pytest.mark.parametrize("domain", ["titan", "hahitantsoa"])
+@pytest.mark.parametrize("change", ["phone", "payment", "deleted", "customer_deleted"])
+def test_prepared_reminder_cannot_be_reopened_after_source_changes(
+    client, django_user_model, domain, change
+):
+    actor = django_user_model.objects.create_user(username="stale-reminder", is_staff=True)
+    customer = _customer()
+    start_at, end_at = _period()
+    if domain == "titan":
+        draft = ReservationDraft.objects.create(customer=customer, start_at=start_at, end_at=end_at)
+        scope = {"reservation_draft": draft}
+        body = {"reservation_draft_id": str(draft.id)}
+    else:
+        draft = HahitantsoaEventDraft.objects.create(
+            customer=customer, event_name="Test event", start_at=start_at, end_at=end_at
+        )
+        scope = {"hahitantsoa_event_draft": draft}
+        body = {"hahitantsoa_event_draft_id": str(draft.id)}
+    dispatch = prepare_payment_reminder_dispatch(actor=actor, **scope)
+    previous_message = dispatch.message
+    previous_url = dispatch.whatsapp_url
+    previous_prepared_at = dispatch.prepared_at
+    client.force_login(actor)
+    url = f"/api/v1/notifications/payment-reminders/{dispatch.id}/"
+    assert client.get(url).status_code == 200
+
+    if change == "phone":
+        customer.phone = "033 00 00 444"
+        customer.save(update_fields=["phone"])
+    elif change == "payment":
+        _confirmed_payment(actor=actor, **scope)
+    elif change == "deleted":
+        type(draft).objects.filter(pk=draft.pk).update(is_deleted=True, deleted_at=timezone.now())
+    else:
+        Customer.objects.filter(pk=customer.pk).update(is_deleted=True, deleted_at=timezone.now())
+
+    response = client.get(url)
+    deleted = change in ("deleted", "customer_deleted")
+    if deleted:
+        assert response.status_code == 404
+        rejected = client.post(
+            "/api/v1/notifications/payment-reminders/",
+            body,
+            content_type="application/json",
+        )
+        assert rejected.status_code == 404
+    else:
+        assert response.status_code == 409
+        assert response.json()["code"] == "payment_reminder_stale"
+    assert "whatsapp_url" not in response.json()
+    assert "message" not in response.json()
+    dispatch.refresh_from_db()
+    assert dispatch.message == previous_message
+    assert dispatch.whatsapp_url == previous_url
+    assert dispatch.prepared_at == previous_prepared_at
+
+    if not deleted:
+        refreshed = client.post(
+            "/api/v1/notifications/payment-reminders/",
+            body,
+            content_type="application/json",
+        )
+        assert refreshed.status_code == 201
+        payload = refreshed.json()
+        assert payload["id"] == str(dispatch.id)
+        assert payload["whatsapp_url"] == payload["reminder"]["whatsapp_url"]
+        assert payload["message"] == payload["reminder"]["message"]
+        if change == "phone":
+            assert payload["whatsapp_url"].startswith("https://wa.me/261330000444?")
+        else:
+            assert payload["reminder"]["confirmed_amount"] == "125000.00"
+        assert client.get(url).status_code == 200
+        assert PaymentReminderDispatch.objects.filter(**scope).count() == 1
+        notifications = SystemNotification.objects.filter(
+            recipient=actor, link=f"/payment-reminders/{dispatch.id}"
+        )
+        assert notifications.count() == 1

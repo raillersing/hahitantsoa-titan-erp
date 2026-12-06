@@ -19,6 +19,37 @@ async function login(page: Page, username: string) {
   await expect(page.getByRole('heading', { name: 'Assistant de Création' })).toBeVisible();
 }
 
+// PRE-SYNC: verify the financial posting against the actual generated PDF and existing receipts.
+async function assertFinalInvoicePosting(
+  page: Page,
+  scope: 'reservation_draft_id' | 'hahitantsoa_event_draft_id',
+  dossierId: string,
+  documentId: string,
+  total: number,
+  paymentIds: string[],
+) {
+  const response = await page.request.get(
+    `/api/v1/billing/invoices/?${scope}=${encodeURIComponent(dossierId)}&source_kind=commercial_closeout`,
+  );
+  expect(response.ok()).toBe(true);
+  const invoices = await response.json();
+  expect(invoices).toHaveLength(1);
+  const invoice = invoices[0];
+  expect(invoice).toMatchObject({
+    document_instance: { id: documentId },
+    invoice_status: 'settled',
+    source_kind: 'commercial_closeout',
+  });
+  expect(Math.round(Number(invoice.amount) * 100)).toBe(Math.round(total * 100));
+  expect(Math.round(Number(invoice.amount_settled) * 100)).toBe(Math.round(total * 100));
+  expect(Number(invoice.remaining_balance)).toBe(0);
+  const linkedPaymentIds = invoice.settlement
+    ? [invoice.settlement.payment.id]
+    : invoice.installments.flatMap((row: { allocations: Array<{ payment: { id: string } }> }) =>
+        row.allocations.map(allocation => allocation.payment.id));
+  expect([...linkedPaymentIds].sort()).toEqual([...paymentIds].sort());
+}
+
 test('Titan : l’assistant émet le contrat, signe avant le versement et persiste le dossier', async ({ page }) => {
   await login(page, 'runtime-titan');
 
@@ -179,12 +210,17 @@ test('Titan : l’assistant émet le contrat, signe avant le versement et persis
     `/api/v1/documents/reservation-drafts/${persistedDraft.id}/instances/`,
   );
   expect(persistedDocuments.ok()).toBe(true);
-  await expect(persistedDocuments.json()).resolves.toEqual(expect.arrayContaining([
+  const documents = await persistedDocuments.json();
+  expect(documents).toEqual(expect.arrayContaining([
     expect.objectContaining({ template_key: 'titan.proforma.v1' }),
     expect.objectContaining({ template_key: 'titan.material_contract.v1' }),
     expect.objectContaining({ template_key: 'titan.invoice.v1' }),
     expect.objectContaining({ template_key: 'titan.delivery_note.v1' }),
   ]));
+  const finalInvoice = documents.find((row: { template_key: string; pdf_generated_at?: string }) =>
+    row.template_key === 'titan.invoice.v1' && row.pdf_generated_at);
+  expect(finalInvoice?.id).toBeTruthy();
+  await assertFinalInvoicePosting(page, 'reservation_draft_id', persistedDraft.id, finalInvoice.id, Number(fullAmount), [payment.id]);
 });
 
 test('Hahitantsoa : contrat et décharge, signature avant versement et confirmation', async ({ page }) => {
@@ -397,4 +433,7 @@ test('Hahitantsoa : contrat et décharge, signature avant versement et confirmat
   ]));
   expect(finalPayments.reduce((sum: number, row: { amount: string }) => sum + Math.round(Number(row.amount) * 100), 0)).toBe(Math.round(total * 100));
   expect((await readDraft()).status).toBe('confirmed');
+  const finalInvoice = issued(await readDocuments(), invoiceKey);
+  expect(finalInvoice?.id).toBeTruthy();
+  await assertFinalInvoicePosting(page, 'hahitantsoa_event_draft_id', draft.id, finalInvoice!.id, total, [payment.id, balancePayment.id]);
 });

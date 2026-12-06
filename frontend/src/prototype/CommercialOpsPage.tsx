@@ -286,40 +286,6 @@ L'équipe ${relanceTarget.domainLabel}.` : "";
     const settledInvoicesCount = invoices.filter((i) => i.invoice_status === "settled").length;
     const openInvoicesCount = invoices.filter((i) => i.invoice_status === "open").length;
 
-    // Calculate total pending from reservations
-    let totalDossiersValue = 0;
-    let totalDossiersPaid = 0;
-    let urgentScheduleCount = 0;
-
-    const now = new Date();
-    const allDossiers = [
-      ...titanReservations.map((r) => ({ ...r, domain: "titan" as const })),
-      ...hahitantsoaReservations.map((r) => ({ ...r, domain: "hahitantsoa" as const })),
-    ];
-
-    allDossiers.forEach((d) => {
-      const tot = Number.parseFloat(String((d as any).total_amount || (d as any).space_rental_amount || "0"));
-      totalDossiersValue += tot;
-
-      // Find payments matching this draft
-      const pays = payments.filter((p) =>
-        d.domain === "titan"
-          ? p.reservation_draft === d.id
-          : p.hahitantsoa_event_draft === d.id,
-      );
-      const paid = pays.filter((p) => (p.payment_status === "confirmed" || p.payment_status === "reconciled") && ["deposit", "date_reservation", "balance", "night_security"].includes(p.payment_kind)).reduce((sum, p) => sum + (Number.parseFloat(String(p.amount)) || 0), 0);
-      totalDossiersPaid += paid;
-
-      const remaining = Math.max(0, tot - paid);
-      if (remaining > 0 && d.start_at) {
-        const eventDate = new Date(d.start_at);
-        const diffDays = (eventDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24);
-        if (diffDays <= 7) {
-          urgentScheduleCount++;
-        }
-      }
-    });
-
     const totalOutstanding = activeInvoices.reduce((sum, invoice) => {
       if (invoice.invoice_status === "settled") return sum;
       return sum + Math.max(0, Number(invoice.remaining_balance ?? invoice.amount) || 0);
@@ -335,10 +301,9 @@ L'équipe ${relanceTarget.domainLabel}.` : "";
       totalOutstanding,
       settledInvoicesCount,
       openInvoicesCount,
-      urgentScheduleCount,
       recoveryRate,
     };
-  }, [invoices, payments, titanReservations, hahitantsoaReservations]);
+  }, [invoices, payments]);
 
   /* -------------------------------------------------------------------------- */
   /* Filtered Invoices                                                          */
@@ -470,6 +435,9 @@ L'équipe ${relanceTarget.domainLabel}.` : "";
       return a.daysRemaining - b.daysRemaining;
     });
   }, [titanReservations, hahitantsoaReservations, payments]);
+
+  // The badge and KPI must use the same eligible dossiers and urgency rules as the schedule.
+  const urgentScheduleCount = scheduleItems.filter((item) => item.status === "urgent" || item.status === "overdue").length;
 
   const filteredScheduleItems = useMemo(() => {
     return scheduleItems.filter((item) => {
@@ -839,11 +807,11 @@ L'équipe ${relanceTarget.domainLabel}.` : "";
             </div>
             <div className="mt-3">
               <p className="text-2xl font-black text-rose-600 dark:text-rose-400 tracking-tight">
-                {kpis.urgentScheduleCount}{" "}
+                {urgentScheduleCount}{" "}
                 <span className="text-sm font-semibold text-slate-500 dark:text-slate-400">dossier(s)</span>
               </p>
               <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-                Dossiers Titan &amp; Hahitantsoa à ≤ 7 j avec solde dû
+                Dossiers Titan &amp; Hahitantsoa à ≤ 7 j ou en retard, avec solde dû
               </p>
             </div>
           </div>
@@ -887,9 +855,9 @@ L'équipe ${relanceTarget.domainLabel}.` : "";
             >
               <i className="fa-solid fa-calendar-check" aria-hidden="true"></i>
               Échéancier & Relances
-              {kpis.urgentScheduleCount > 0 && (
+              {urgentScheduleCount > 0 && (
                 <span className="w-5 h-5 rounded-full bg-rose-600 text-white text-[10px] flex items-center justify-center font-bold">
-                  {kpis.urgentScheduleCount}
+                  {urgentScheduleCount}
                 </span>
               )}
             </button>
