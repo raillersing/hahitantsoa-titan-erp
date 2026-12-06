@@ -334,6 +334,7 @@ class ReservationDraftSerializer(serializers.ModelSerializer):
             "public_reference",
             "status",
             "commercial_status",
+            "proforma_requested_at",
             "customer_id",
             "customer_display_name",
             "start_at",
