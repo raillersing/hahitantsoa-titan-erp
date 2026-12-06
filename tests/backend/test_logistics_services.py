@@ -746,7 +746,9 @@ def test_direct_delivery_stock_issue_rechecks_document_gate(
     if domain == "titan":
         draft = _reservation_draft()
         scope = {"reservation_draft": draft}
-        ReservationDraftLine.objects.create(reservation_draft=draft, inventory_item=item, quantity=2)
+        ReservationDraftLine.objects.create(
+            reservation_draft=draft, inventory_item=item, quantity=2
+        )
     else:
         draft = HahitantsoaEventDraft.objects.create(
             customer=Customer.objects.create(display_name="Stock gate client"),
