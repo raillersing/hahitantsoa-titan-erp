@@ -20,10 +20,13 @@ from apps.signatures.evidence import (
     evidence_manifest_fingerprint,
     require_artifact_integrity,
 )
+from apps.signatures.evidence_crypto import EvidenceBinding
+from apps.signatures.evidence_keys import EvidenceKeyProvider, encrypt_with_provider
 from apps.signatures.idempotency import completion_fingerprint
 from apps.signatures.lifecycle import RequestState, SessionState, SignatureLifecycleError
 from apps.signatures.models import (
     SignatureConsumptionReceipt,
+    SignatureEvidenceEnvelope,
     SignatureParticipant,
     SignatureRecord,
     SignatureRequest,
@@ -225,9 +228,10 @@ def stage_signature_record(
     consent_locale: str,
     evidence: EvidenceReference,
     artifact: bytes,
+    key_provider: EvidenceKeyProvider,
     using: str = "default",
 ) -> None:
-    """Stage an unverified proof reference atomically with receipt and consumption.
+    """Stage encrypted, unverified proof atomically with receipt and consumption.
 
     No signature is validated here. The caller must not expose this primitive
     until the vault, authorization, evidence verification and migrations exist.
@@ -260,10 +264,30 @@ def stage_signature_record(
             receipt_fingerprint=receipt.fingerprint,
             consent_sha256=receipt.consent_sha256,
         )
-        SignatureRecord.objects.using(using).create(
+        record = SignatureRecord.objects.using(using).create(
             receipt=receipt,
             evidence_id=evidence.evidence_id,
             artifact_sha256=evidence.artifact_sha256,
             artifact_size=evidence.artifact_size,
             manifest_sha256=manifest_digest,
+        )
+        binding = EvidenceBinding(
+            scope=expected_scope,
+            reference=evidence,
+            receipt_fingerprint=receipt.fingerprint,
+            consent_sha256=receipt.consent_sha256,
+            manifest_sha256=manifest_digest,
+        )
+        envelope = encrypt_with_provider(
+            provider=key_provider,
+            binding=binding,
+            artifact=artifact,
+        )
+        SignatureEvidenceEnvelope.objects.using(using).create(
+            record=record,
+            version=envelope.version,
+            key_ref=envelope.key_ref,
+            nonce=envelope.nonce,
+            wrapped_key=envelope.wrapped_key,
+            ciphertext=envelope.ciphertext,
         )

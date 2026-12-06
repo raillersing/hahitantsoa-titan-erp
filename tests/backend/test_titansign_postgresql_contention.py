@@ -44,10 +44,12 @@ from django.utils import timezone
 from apps.signatures.challenge import ChallengeScope, issue_challenge
 from apps.signatures.consent import ConsentAcceptance, consent_fingerprint
 from apps.signatures.evidence import EvidenceReference, evidence_manifest_fingerprint
+from apps.signatures.evidence_crypto import EncryptedEvidence, EvidenceBinding
+from apps.signatures.evidence_keys import KeyState, ScopedWrappingKey, decrypt_with_provider
 from apps.signatures.idempotency import completion_fingerprint
 from apps.signatures.lifecycle import SignatureLifecycleError
 from apps.signatures.models import (
-    SignatureConsumptionReceipt, SignatureParticipant, SignatureRecord,
+    SignatureConsumptionReceipt, SignatureEvidenceEnvelope, SignatureParticipant, SignatureRecord,
     SignatureRequest, SignatureSession,
 )
 from apps.signatures.transactions import (
@@ -74,7 +76,7 @@ try:
 
     with primary.schema_editor() as editor:
         for model in (SignatureRequest, SignatureParticipant, SignatureSession,
-                      SignatureConsumptionReceipt, SignatureRecord):
+                      SignatureConsumptionReceipt, SignatureRecord, SignatureEvidenceEnvelope):
             editor.create_model(model)
 
     now = timezone.now()
@@ -113,6 +115,20 @@ try:
         ),
         consent_version='v1', consent_text_sha256='9' * 64, consent_locale='fr',
     )
+    class TestKeys:
+        def active_key(self, tenant_id):
+            return ScopedWrappingKey(tenant_id, 'test-v1', KeyState.ACTIVE, b'k' * 32)
+
+        def historical_key(self, tenant_id, key_ref):
+            assert key_ref == 'test-v1'
+            return self.active_key(tenant_id)
+
+    class MissingKeys:
+        def active_key(self, tenant_id):
+            raise RuntimeError('synthetic key unavailable')
+
+    key_provider = TestKeys()
+
     rejected('signature_transaction_required')
     with transaction.atomic():
         rejected('signature_challenge_invalid', token='0' * 64)
@@ -138,7 +154,10 @@ try:
         artifact = b'synthetic evidence'
         reference = EvidenceReference(uuid4(), hashlib.sha256(artifact).hexdigest(), len(artifact))
         try:
-            stage_signature_record(**receipt_facts, evidence=reference, artifact=b'bad content')
+            stage_signature_record(
+                **receipt_facts, evidence=reference, artifact=b'bad content',
+                key_provider=key_provider,
+            )
         except SignatureLifecycleError as exc:
             assert exc.code == 'signature_evidence_integrity_failed', exc.code
         else:
@@ -146,14 +165,31 @@ try:
         session.refresh_from_db()
         assert session.state == 'active' and session.consumed_at is None
         assert not SignatureConsumptionReceipt.objects.filter(session=session).exists()
-        stage_signature_record(**receipt_facts, evidence=reference, artifact=artifact)
+        try:
+            stage_signature_record(
+                **receipt_facts, evidence=reference, artifact=artifact, key_provider=MissingKeys(),
+            )
+        except SignatureLifecycleError as exc:
+            assert exc.code == 'signature_evidence_key_unavailable', exc.code
+        else:
+            raise AssertionError('Missing key accepted')
+        session.refresh_from_db()
+        assert session.state == 'active' and session.consumed_at is None
+        assert not SignatureConsumptionReceipt.objects.filter(session=session).exists()
+        assert not SignatureRecord.objects.filter(pk=session.pk).exists()
+        assert not SignatureEvidenceEnvelope.objects.filter(pk=session.pk).exists()
+        stage_signature_record(
+            **receipt_facts, evidence=reference, artifact=artifact, key_provider=key_provider,
+        )
         assert SignatureConsumptionReceipt.objects.filter(session=session).exists()
         assert SignatureRecord.objects.filter(pk=session.pk).exists()
+        assert SignatureEvidenceEnvelope.objects.filter(pk=session.pk).exists()
         transaction.set_rollback(True)
     session.refresh_from_db()
     assert session.state == 'active' and session.consumed_at is None
     assert not SignatureConsumptionReceipt.objects.filter(session=session).exists()
     assert not SignatureRecord.objects.filter(pk=session.pk).exists()
+    assert not SignatureEvidenceEnvelope.objects.filter(pk=session.pk).exists()
 
     # Seed a deliberately inconsistent receipt to force a real unique violation.
     # The inner savepoint must roll back consumption without poisoning the caller.
@@ -214,7 +250,9 @@ try:
         else:
             raise AssertionError('Second connection unexpectedly acquired the row lock')
 
-        stage_signature_record(**receipt_facts, evidence=reference, artifact=artifact)
+        stage_signature_record(
+            **receipt_facts, evidence=reference, artifact=artifact, key_provider=key_provider,
+        )
 
     # After the first commit, the contender sees the consumed state.
     with transaction.atomic(using='contender'):
@@ -237,6 +275,21 @@ try:
             scope=scope, reference=reference, receipt_fingerprint=receipt.fingerprint,
             consent_sha256=receipt.consent_sha256,
         )
+        stored = SignatureEvidenceEnvelope.objects.using('contender').get(pk=session.pk)
+        envelope = EncryptedEvidence(
+            stored.version, stored.key_ref, bytes(stored.nonce),
+            bytes(stored.wrapped_key), bytes(stored.ciphertext),
+        )
+        assert bytes(stored.ciphertext) != artifact
+        assert len(stored.ciphertext) == len(artifact) + 16
+        binding = EvidenceBinding(
+            scope, reference, receipt.fingerprint, receipt.consent_sha256,
+            record.manifest_sha256,
+        )
+        assert decrypt_with_provider(
+            provider=key_provider, binding=binding, envelope=envelope,
+            expected_key_ref=stored.key_ref,
+        ) == artifact
         submission = completion_fingerprint(scope, 'f' * 64)
         assert receipt.fingerprint == hashlib.sha256(
             f'titansign-consumption-v2:{submission}:{consent_digest}'.encode('ascii')
@@ -253,7 +306,9 @@ try:
     assert session.state == 'consumed' and now <= session.consumed_at < end
     with transaction.atomic():
         try:
-            stage_signature_record(**second_facts, evidence=reference, artifact=artifact)
+            stage_signature_record(
+                **second_facts, evidence=reference, artifact=artifact, key_provider=key_provider,
+            )
         except IntegrityError as exc:
             assert getattr(exc.__cause__, 'sqlstate', None) == '23505', str(exc)
         else:
@@ -263,11 +318,13 @@ try:
         assert not SignatureConsumptionReceipt.objects.filter(session=second_session).exists()
         stage_signature_record(
             **second_facts, evidence=replace(reference, evidence_id=uuid4()), artifact=artifact,
+            key_provider=key_provider,
         )
     second_session.refresh_from_db()
     assert second_session.state == 'consumed'
     assert SignatureConsumptionReceipt.objects.count() == 2
     assert SignatureRecord.objects.count() == 2
+    assert SignatureEvidenceEnvelope.objects.count() == 2
     request.refresh_from_db()
     assert request.state == 'in_progress'  # No finalization from a staged reference.
 finally:
