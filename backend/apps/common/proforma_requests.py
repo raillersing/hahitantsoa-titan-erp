@@ -22,9 +22,8 @@ def register_proforma_request(*, draft, actor):
         raise ProformaRequestError(
             "La demande initiale doit être enregistrée avant l'émission du proforma."
         )
-    if draft.document_instances.filter(
-        document_type="proforma", issued_at__isnull=False
-    ).exists():
+    issued = draft.document_instances.filter(document_type="proforma", issued_at__isnull=False)
+    if issued.exists():
         raise ProformaRequestError("Une émission antérieure existe déjà pour ce dossier.")
     draft.proforma_requested_at = timezone.now()
     draft.save(update_fields=["proforma_requested_at", "updated_at"])
