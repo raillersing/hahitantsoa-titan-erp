@@ -156,7 +156,12 @@ jobs:
 
   browser-runtime-acceptance:
     name: Browser runtime acceptance
-    if: github.event_name == 'workflow_dispatch' && inputs.run_browser_runtime_acceptance
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.run_browser_runtime_acceptance) ||
+      (github.event_name == 'pull_request' &&
+      github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'test/ret-f08-combined-968-956')
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -234,6 +239,9 @@ jobs:
           python backend/manage.py seed_all_demo
           python backend/manage.py seed_browser_acceptance_titan_fixture
           python backend/manage.py seed_dev_admin
+          # Dedicated DEBUG-only identities isolate lifecycle tests from R5 and login throttling.
+          DJANGO_ADMIN_USERNAME=runtime-titan DJANGO_ADMIN_EMAIL=runtime-titan@example.test python backend/manage.py seed_dev_admin
+          DJANGO_ADMIN_USERNAME=runtime-hahit DJANGO_ADMIN_EMAIL=runtime-hahit@example.test python backend/manage.py seed_dev_admin
           python backend/manage.py seed_dev_user
 
       - name: Run backend for browser acceptance

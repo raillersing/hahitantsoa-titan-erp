@@ -323,7 +323,7 @@ def compute_reservation_financial_closeout_summary(
         reservation_draft=reservation_draft,
         payment_status__in=CONFIRMED_PAYMENT_STATUS_VALUES,
     ).exclude(
-        payment_kind=PaymentKind.CAUTION,
+        payment_kind__in=(PaymentKind.CAUTION, PaymentKind.REFUND),
     ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
 
     cashbox_movements = CashboxMovement.objects.filter(
@@ -429,7 +429,7 @@ def compute_hahitantsoa_financial_closeout_summary(
         hahitantsoa_event_draft=hahitantsoa_event_draft,
         payment_status__in=CONFIRMED_PAYMENT_STATUS_VALUES,
     ).exclude(
-        payment_kind=PaymentKind.CAUTION,
+        payment_kind__in=(PaymentKind.CAUTION, PaymentKind.REFUND),
     ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
     cashbox_movements = CashboxMovement.objects.filter(
         Q(payment__hahitantsoa_event_draft=hahitantsoa_event_draft)
@@ -684,6 +684,22 @@ def issue_billing_invoice_for_commercial_closeout(
             code="dossier_already_closed",
         )
 
+    draft_model = type(reservation_draft)
+    reservation_draft = draft_model.objects.select_for_update().get(pk=reservation_draft.pk)
+    if (
+        BillingInvoice.objects.filter(
+            reservation_draft=reservation_draft,
+            source_kind=BillingInvoiceSourceKind.COMMERCIAL_CLOSEOUT,
+            document_instance__template_key__in=("titan.invoice.v1", "hahitantsoa.invoice.v1"),
+        )
+        .exclude(invoice_status=BillingInvoiceStatus.CANCELLED)
+        .exists()
+    ):
+        raise BillingLifecycleError(
+            "Une facture finale est déjà comptabilisée pour ce dossier.",
+            code=BILLING_INVOICE_ALREADY_EXISTS,
+        )
+
     actor_id = getattr(actor, "pk", None)
     invoice = BillingInvoice.objects.create(
         excess_receivable=None,
@@ -735,6 +751,23 @@ def issue_billing_invoice_for_hahitantsoa_closeout(
         raise BillingLifecycleError(
             "Cet événement est clôturé. Aucune facture ne peut être émise post-clôture.",
             code="dossier_already_closed",
+        )
+
+    draft_model = type(hahitantsoa_event_draft)
+    locked_draft = draft_model.objects.select_for_update().get(pk=hahitantsoa_event_draft.pk)
+    hahitantsoa_event_draft = locked_draft
+    if (
+        BillingInvoice.objects.filter(
+            hahitantsoa_event_draft=hahitantsoa_event_draft,
+            source_kind=BillingInvoiceSourceKind.COMMERCIAL_CLOSEOUT,
+            document_instance__template_key__in=("titan.invoice.v1", "hahitantsoa.invoice.v1"),
+        )
+        .exclude(invoice_status=BillingInvoiceStatus.CANCELLED)
+        .exists()
+    ):
+        raise BillingLifecycleError(
+            "Une facture finale est déjà comptabilisée pour ce dossier.",
+            code=BILLING_INVOICE_ALREADY_EXISTS,
         )
 
     actor_id = getattr(actor, "pk", None)
@@ -795,6 +828,11 @@ def settle_billing_invoice(
             code="dossier_already_closed",
         )
 
+    if locked_payment.payment_kind == PaymentKind.REFUND:
+        raise BillingLifecycleError(
+            "Un remboursement ne peut pas être imputé au règlement d'une facture.",
+            code=INVALID_BILLING_SETTLEMENT_PAYMENT,
+        )
     if locked_payment.payment_kind == PaymentKind.CAUTION:
         raise BillingLifecycleError(
             "Un paiement de caution ne peut pas être imputé au règlement d'une facture.",
@@ -1150,6 +1188,11 @@ def allocate_payment_to_installment(
             code="dossier_already_closed",
         )
 
+    if locked_payment.payment_kind == PaymentKind.REFUND:
+        raise BillingLifecycleError(
+            "Un remboursement ne peut pas être imputé au règlement d'une facture.",
+            code=INVALID_BILLING_INSTALLMENT_ALLOCATION,
+        )
     if locked_payment.payment_kind == PaymentKind.CAUTION:
         raise BillingLifecycleError(
             "Un paiement de caution ne peut pas être imputé au règlement d'une facture.",

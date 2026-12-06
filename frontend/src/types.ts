@@ -322,7 +322,11 @@ export type ReservationDraftLine = {
   notes: string;
 };
 
+export type DossierCommercialStatus = "draft" | "proforma_requested" | "proforma_issued" | "proforma_expired" | "contract_issued" | "contract_expired" | "contract_signed" | "confirmation_pending" | "confirmation_incomplete" | "confirmed" | "cancelled" | "archived";
+
 export type ReservationDraft = {
+  commercial_status?: DossierCommercialStatus;
+  proforma_requested_at?: string | null;
   id: string;
   public_reference: string;
   status: "draft" | "confirmed" | "cancelled";
@@ -476,6 +480,11 @@ export type HahitantsoaEventDraftLine = {
 };
 
 export type HahitantsoaEventDraft = {
+  prerequisite_status?: HahitantsoaEventDraftPrerequisiteStatus;
+  commercial_status?: DossierCommercialStatus;
+  proforma_requested_at?: string | null;
+  contract_signed_at?: string | null;
+  confirmed_at?: string | null;
   bare_rental_composition?: BareRentalCompositionItem[];
   id: string;
   public_reference: string;
@@ -846,6 +855,9 @@ export type DocumentInstanceListItem = {
   customer_email: string;
   customer_phone: string;
   status: "prepared" | "generated" | "issued" | "voided";
+  issued_at?: string | null;
+  valid_until?: string | null;
+  pdf_generated_at?: string | null;
   created_at: string;
   updated_at: string;
   reservation_draft_id: string | null;

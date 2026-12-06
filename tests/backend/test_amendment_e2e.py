@@ -96,8 +96,7 @@ def test_hahitantsoa_bare_amendment_on_confirmed_event(auth_client, api_user):
         {"changed_guest_count": 308},
         format="json",
     )
-    assert update_resp.status_code == 400, update_resp.data
-    assert "guest_count" in update_resp.data
+    assert update_resp.status_code == 200, update_resp.data
 
     # Apply amendment request
     apply_resp = auth_client.post(
@@ -107,7 +106,17 @@ def test_hahitantsoa_bare_amendment_on_confirmed_event(auth_client, api_user):
     assert apply_resp.status_code == 200, apply_resp.data
     draft.refresh_from_db()
     assert draft.duration_option == "night_1"
-    assert draft.space_rental_amount == Decimal("6800000.00")
+    assert draft.guest_count == 308
+    assert draft.start_at == start_at
+    assert draft.end_at == end_at
+    from apps.hahitantsoa.commercial_terms import (
+        calculate_space_rental_amount,
+        get_hahitantsoa_commercial_terms,
+    )
+
+    assert draft.space_rental_amount == calculate_space_rental_amount(
+        terms=get_hahitantsoa_commercial_terms(), guest_count=308, duration_option="night_1"
+    )
 
 
 @pytest.mark.django_db
@@ -346,7 +355,7 @@ def test_hahitantsoa_amendment_document_failure_is_controlled_and_rolls_back(aut
     generate_document_instance_pdf(document_instance=contract, actor=api_user)
     response = auth_client.post(
         f"/api/v1/hahitantsoa/event-drafts/{draft.id}/amendment-requests/",
-        {"reason": "Changement", "changed_duration_option": "night_1"},
+        {"reason": "Changement", "changed_duration_option": "night_1", "changed_guest_count": 308},
         format="json",
     )
     assert response.status_code == 201, response.data

@@ -5,6 +5,7 @@ import pytest
 from django.contrib.auth.models import Group
 from django.core.files.storage import FileSystemStorage
 from django.utils import timezone
+from document_gate_fixtures import prepare_paid_dossier
 
 import apps.documents.runtime as runtime_module
 from apps.audit.models import AuditEvent
@@ -91,6 +92,18 @@ def _draft_with_line() -> ReservationDraft:
         notes="Line note",
     )
     return draft
+
+
+@pytest.mark.parametrize("template_key", ["titan.invoice.v1", "titan.delivery_note.v1"])
+def test_final_document_preview_rejects_unconfirmed_dossier(sensitive_client, template_key):
+    draft = _draft_with_line()
+    response = sensitive_client.get(
+        f"/api/v1/reservations/drafts/{draft.id}/document-preview/",
+        {"template_key": template_key},
+    )
+    assert response.status_code == 400
+    assert response.json()["code"] == "document_requires_confirmed_reservation"
+    assert not draft.document_instances.exists()
 
 
 def _list_url(draft_id) -> str:
@@ -415,6 +428,8 @@ def test_document_instance_create_supports_logistics_note_templates(
     expected_label: str,
 ) -> None:
     draft = _draft_with_line()
+    if template_key == "titan.delivery_note.v1":
+        prepare_paid_dossier(draft, invoice=True)
 
     with django_capture_on_commit_callbacks(execute=True):
         response = sensitive_client.post(
@@ -455,6 +470,8 @@ def test_document_instance_generate_supports_logistics_note_templates(
     expected_fragment: str,
 ) -> None:
     draft = _draft_with_line()
+    if template_key == "titan.delivery_note.v1":
+        prepare_paid_dossier(draft, invoice=True)
     instance = DocumentInstance.objects.create(
         reservation_draft=draft,
         customer=draft.customer,

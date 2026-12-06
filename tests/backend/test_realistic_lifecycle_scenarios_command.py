@@ -49,22 +49,38 @@ def test_realistic_scenarios_cover_prospect_confirmation_closeout_and_damage(
             content_checksum=document_instance.content_checksum,
         )
 
+    def emitted_pdf(*, document_instance, actor):
+        from django.utils import timezone
+
+        document_instance.pdf_generated_at = timezone.now()
+        document_instance.pdf_storage_path = f"tests/{document_instance.id}.pdf"
+        document_instance.pdf_content_checksum = "b" * 64
+        document_instance.save(
+            update_fields=[
+                "pdf_generated_at",
+                "pdf_storage_path",
+                "pdf_content_checksum",
+                "updated_at",
+            ]
+        )
+        return document_instance
+
     # PDF rendering is separately exercised by the mounted simulation. This unit
     # test keeps the lifecycle proof focused on persisted service transitions.
     monkeypatch.setattr(
         seed_realistic_lifecycle_scenarios,
         "generate_document_instance_pdf",
-        lambda *, document_instance, actor: document_instance,
+        emitted_pdf,
     )
     monkeypatch.setattr(
         document_services,
         "generate_document_instance_pdf",
-        lambda *, document_instance, actor: document_instance,
+        emitted_pdf,
     )
     monkeypatch.setattr(
         hahitantsoa_services,
         "generate_document_instance_pdf",
-        lambda *, document_instance, actor: document_instance,
+        emitted_pdf,
     )
     monkeypatch.setattr(document_services, "generate_document_instance_html", generated_result)
     monkeypatch.setattr(payment_services, "generate_document_instance_html", generated_result)

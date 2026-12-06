@@ -164,14 +164,14 @@ export default function StockPreparationPage({ onNavigate }: { onNavigate: (scop
         );
 
         // Confirmed Titan reservations
-        const confirmedDrafts = drafts.filter((d) => d.status === "confirmed");
+        const confirmedDrafts = drafts.filter((d) => (d.commercial_status ?? d.status) === "confirmed");
         const mappedTitan = confirmedDrafts.map((d) =>
           draftToPreparation(d, inventoryMap, preparationEvents.get(d.id) ?? null)
         );
 
         // Confirmed Hahitantsoa events with material lines
         const confirmedHahitantsoa = hahitantsoaEvents.filter(
-          (ev) => ev.status === "confirmed" && (ev.lines || []).some((l) => l.inventory_item_id && l.quantity > 0)
+          (ev) => (ev.commercial_status ?? ev.status) === "confirmed" && (ev.lines || []).some((l) => l.inventory_item_id && l.quantity > 0)
         );
         const mappedHahitantsoa = confirmedHahitantsoa.map((ev) =>
           hahitantsoaEventToPreparation(ev, inventoryMap, preparationEvents.get(ev.id) ?? null)
