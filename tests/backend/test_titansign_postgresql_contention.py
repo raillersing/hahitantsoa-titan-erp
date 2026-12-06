@@ -41,9 +41,14 @@ django.setup()
 from django.db import DatabaseError, connections, transaction
 from django.utils import timezone
 from apps.signatures.challenge import ChallengeScope, issue_challenge
+from apps.signatures.idempotency import completion_fingerprint
 from apps.signatures.lifecycle import SignatureLifecycleError
-from apps.signatures.models import SignatureParticipant, SignatureRequest, SignatureSession
-from apps.signatures.transactions import consume_session_in_transaction
+from apps.signatures.models import (
+    SignatureConsumptionReceipt, SignatureParticipant, SignatureRequest, SignatureSession,
+)
+from apps.signatures.transactions import (
+    consume_session_in_transaction, record_session_consumption,
+)
 
 primary = connections['default']
 contender = connections['contender']
@@ -64,7 +69,8 @@ try:
     assert backend_pids[0] != backend_pids[1]
 
     with primary.schema_editor() as editor:
-        for model in (SignatureRequest, SignatureParticipant, SignatureSession):
+        for model in (SignatureRequest, SignatureParticipant, SignatureSession,
+                      SignatureConsumptionReceipt):
             editor.create_model(model)
 
     now = timezone.now()
@@ -96,6 +102,7 @@ try:
         else:
             raise AssertionError('Invalid consumption was accepted')
 
+    receipt_facts = facts | dict(idempotency_key=uuid4(), submission_sha256='f' * 64)
     rejected('signature_transaction_required')
     with transaction.atomic():
         rejected('signature_challenge_invalid', token='0' * 64)
@@ -104,10 +111,12 @@ try:
                  expected_scope=replace(scope, document_sha256='f' * 64))
         rejected('signature_challenge_invalid',
                  expected_scope=replace(scope, tenant_id=str(uuid4())))
-        consume_session_in_transaction(**facts)
+        record_session_consumption(**receipt_facts)
+        assert SignatureConsumptionReceipt.objects.filter(session=session).exists()
         transaction.set_rollback(True)
     session.refresh_from_db()
     assert session.state == 'active' and session.consumed_at is None
+    assert not SignatureConsumptionReceipt.objects.filter(session=session).exists()
 
     with transaction.atomic(using='default'):
         locked = SignatureSession.objects.select_for_update().get(pk=session.pk)
@@ -122,7 +131,7 @@ try:
         else:
             raise AssertionError('Second connection unexpectedly acquired the row lock')
 
-        consume_session_in_transaction(**facts)
+        record_session_consumption(**receipt_facts)
 
     # After the first commit, the contender sees the consumed state.
     with transaction.atomic(using='contender'):
@@ -131,6 +140,16 @@ try:
         )
         assert locked.state == 'consumed'
         rejected('signature_session_already_consumed', using='contender')
+        receipt = SignatureConsumptionReceipt.objects.using('contender').get(session=session)
+        assert receipt.idempotency_key == receipt_facts['idempotency_key']
+        assert receipt.fingerprint == completion_fingerprint(scope, 'f' * 64)
+        try:
+            record_session_consumption(**receipt_facts, using='contender')
+        except SignatureLifecycleError as exc:
+            assert exc.code == 'signature_session_already_consumed'
+        else:
+            raise AssertionError('Replay was accepted')
+        assert SignatureConsumptionReceipt.objects.using('contender').count() == 1
 
     session.refresh_from_db()
     assert session.state == 'consumed' and now <= session.consumed_at < end

@@ -6,13 +6,21 @@ immutability and evidence verification remain mandatory before production use.
 All future writers must acquire locks in request, participant, session order.
 """
 
-from django.db import connections
+from uuid import UUID
+
+from django.db import connections, transaction
 from django.utils import timezone
 
 from apps.signatures.challenge import ChallengeScope
 from apps.signatures.completion import require_completion_preconditions
+from apps.signatures.idempotency import completion_fingerprint
 from apps.signatures.lifecycle import RequestState, SessionState, SignatureLifecycleError
-from apps.signatures.models import SignatureParticipant, SignatureRequest, SignatureSession
+from apps.signatures.models import (
+    SignatureConsumptionReceipt,
+    SignatureParticipant,
+    SignatureRequest,
+    SignatureSession,
+)
 
 
 def consume_session_in_transaction(
@@ -35,19 +43,16 @@ def consume_session_in_transaction(
         raise SignatureLifecycleError("signature_challenge_invalid")
 
     try:
-        request = SignatureRequest.objects.using(using).select_for_update().get(
+        requests = SignatureRequest.objects.using(using).select_for_update()
+        request = requests.get(
             pk=expected_scope.request_id,
             tenant_id=expected_scope.tenant_id,
             revision_id=expected_scope.revision_id,
         )
-        participant = SignatureParticipant.objects.using(using).select_for_update().get(
-            pk=expected_scope.participant_id,
-            request=request,
-        )
-        session = SignatureSession.objects.using(using).select_for_update().get(
-            pk=expected_scope.session_id,
-            participant=participant,
-        )
+        participants = SignatureParticipant.objects.using(using).select_for_update()
+        participant = participants.get(pk=expected_scope.participant_id, request=request)
+        sessions = SignatureSession.objects.using(using).select_for_update()
+        session = sessions.get(pk=expected_scope.session_id, participant=participant)
     except (
         SignatureRequest.DoesNotExist,
         SignatureParticipant.DoesNotExist,
@@ -98,3 +103,41 @@ def consume_session_in_transaction(
     )
     if updated != 1:
         raise SignatureLifecycleError("signature_session_already_consumed")
+
+
+def record_session_consumption(
+    *,
+    expected_scope: ChallengeScope,
+    expected_policy_sha256: str,
+    token: str,
+    idempotency_key: UUID,
+    submission_sha256: str,
+    using: str = "default",
+) -> None:
+    """Persist a fingerprint alongside consumption within the caller's transaction.
+
+    The key is scoped to a session. This is not evidence of a signature or an
+    authorization to return a prior result. Retries still fail closed until the
+    evidence and authorized result lookup are implemented.
+    """
+    db = connections[using]
+    if db.vendor != "postgresql" or not db.in_atomic_block:
+        raise SignatureLifecycleError("signature_transaction_required")
+    if not isinstance(idempotency_key, UUID) or not idempotency_key.int:
+        raise SignatureLifecycleError("signature_idempotency_key_invalid")
+    fingerprint = completion_fingerprint(expected_scope, submission_sha256)
+
+    # Savepoint: a failed receipt insert must undo consumption even if the caller
+    # catches the database exception and continues its outer transaction.
+    with transaction.atomic(using=using):
+        consume_session_in_transaction(
+            expected_scope=expected_scope,
+            expected_policy_sha256=expected_policy_sha256,
+            token=token,
+            using=using,
+        )
+        SignatureConsumptionReceipt.objects.using(using).create(
+            session_id=expected_scope.session_id,
+            idempotency_key=idempotency_key,
+            fingerprint=fingerprint,
+        )
