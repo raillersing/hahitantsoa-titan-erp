@@ -151,19 +151,43 @@ def test_final_document_preview_rejects_unconfirmed_dossier(authenticated_client
 def test_hahitantsoa_final_invoice_create_api_respects_payment_gate(
     authenticated_client, state, expected_code
 ):
+    from decimal import Decimal
+
     from django.contrib.auth.models import Group
+
+    from apps.payments.models import Payment
+    from apps.payments.services import confirm_payment
 
     actor = authenticated_client.test_user
     group, _ = Group.objects.get_or_create(name="reservation_sensitive_operator")
     actor.groups.add(group)
     draft = _event_draft(user=actor)
-    draft.total_amount = 100
-    draft.space_rental_amount = 100
-    draft.save(update_fields=["total_amount", "space_rental_amount"])
     if state != "draft":
-        prepare_paid_dossier(draft, actor=actor)
-        if state == "unpaid":
-            draft.payments.all().delete()
+        now = timezone.now()
+        HahitantsoaEventDraft.objects.filter(pk=draft.pk).update(
+            status="confirmed",
+            contract_signed_at=now,
+            contract_signed_by=actor,
+            required_deposit_received_at=now,
+            required_deposit_received_by=actor,
+            confirmed_at=now,
+            confirmed_by=actor,
+        )
+    draft.total_amount = Decimal("100.00")
+    draft.space_rental_amount = Decimal("100.00")
+    draft.save(update_fields=["total_amount", "space_rental_amount"])
+    draft.refresh_from_db()
+    if state == "paid":
+        payment = Payment.objects.create(
+            hahitantsoa_event_draft=draft,
+            payment_kind="balance",
+            payment_method="cash",
+            payment_status="pending",
+            amount=draft.total_amount,
+        )
+        confirmed = confirm_payment(payment=payment, actor=actor).payment
+        assert confirmed.receipt_document_id is not None
+        assert confirmed.payment_status == "confirmed"
 
     response = authenticated_client.post(
         _documents_url(draft.id),
