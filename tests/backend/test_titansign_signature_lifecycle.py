@@ -35,7 +35,7 @@ LIVE_SESSION_EDGES = {
 }
 
 
-@pytest.mark.parametrize("current,target", product(RequestState, repeat=2))
+@pytest.mark.parametrize("current,target", tuple(product(RequestState, repeat=2)))
 def test_request_transition_matrix(current, target):
     if target.value in REQUEST_EDGES.get(current.value, set()):
         assert require_request_transition(current, target) is target
@@ -44,7 +44,7 @@ def test_request_transition_matrix(current, target):
             require_request_transition(current, target)
 
 
-@pytest.mark.parametrize("current,target", product(SessionState, repeat=2))
+@pytest.mark.parametrize("current,target", tuple(product(SessionState, repeat=2)))
 def test_live_session_transition_matrix(current, target):
     if target.value in LIVE_SESSION_EDGES.get(current.value, set()):
         actual = require_session_transition(current, target, now=NOW, expires_at=DEADLINE)
