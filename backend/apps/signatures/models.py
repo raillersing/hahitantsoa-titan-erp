@@ -186,3 +186,33 @@ class SignatureEvidenceEnvelope(models.Model):
                 name="ts_envelope_metadata_valid",
             ),
         ]
+
+
+class SignatureEvidenceAccessEvent(models.Model):
+    """Draft audit metadata; distinct privileges and retention remain required."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    attempt_id = models.UUIDField()
+    actor_id = models.PositiveBigIntegerField(null=True)
+    tenant_id = models.UUIDField(null=True)
+    evidence_id = models.UUIDField(null=True)
+    outcome = models.CharField(max_length=16)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(outcome__in=["attempt", "denied", "failed", "release_ready"]),
+                name="ts_access_outcome_valid",
+            ),
+            models.UniqueConstraint(
+                fields=["attempt_id"],
+                condition=models.Q(outcome="attempt"),
+                name="ts_access_one_attempt",
+            ),
+            models.UniqueConstraint(
+                fields=["attempt_id"],
+                condition=~models.Q(outcome="attempt"),
+                name="ts_access_one_result",
+            ),
+        ]

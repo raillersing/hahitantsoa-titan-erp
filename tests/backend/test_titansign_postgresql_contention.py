@@ -56,7 +56,7 @@ from apps.signatures.idempotency import completion_fingerprint
 from apps.signatures.lifecycle import SignatureLifecycleError
 from apps.signatures.models import (
     SignatureConsumptionReceipt, SignatureEvidenceEnvelope, SignatureParticipant, SignatureRecord,
-    SignatureRequest, SignatureSession,
+    SignatureRequest, SignatureSession, SignatureEvidenceAccessEvent,
 )
 from apps.signatures.transactions import (
     consume_session_in_transaction, record_session_consumption, stage_signature_record,
@@ -82,7 +82,8 @@ try:
 
     with primary.schema_editor() as editor:
         for model in (SignatureRequest, SignatureParticipant, SignatureSession,
-                      SignatureConsumptionReceipt, SignatureRecord, SignatureEvidenceEnvelope):
+                      SignatureConsumptionReceipt, SignatureRecord, SignatureEvidenceEnvelope,
+                      SignatureEvidenceAccessEvent):
             editor.create_model(model)
 
     now = timezone.now()
@@ -311,20 +312,57 @@ try:
             1, request.tenant_id, scope, reference.evidence_id,
             True, True, True, True, True, True, timezone.now(),
         )
-        assert read_authorized_evidence(grant=grant, **read_facts) == artifact
+        result = read_authorized_evidence(grant=grant, audit_using='default', **read_facts)
+        assert result == artifact
         for change in (
             {'read_allowed': False}, {'object_allowed': False}, {'membership_active': False},
             {'step_up_verified': False}, {'tenant_id': uuid4()},
         ):
             try:
                 read_authorized_evidence(
-                    grant=replace(grant, **change),
+                    grant=replace(grant, **change), audit_using='default',
                     **(read_facts | {'key_provider': NoLookup()}),
                 )
             except SignatureLifecycleError as exc:
                 assert exc.code == 'signature_evidence_access_denied', exc.code
             else:
                 raise AssertionError('Unauthorized evidence read accepted')
+
+        events = SignatureEvidenceAccessEvent.objects.using('default')
+        assert events.filter(outcome='attempt').count() == 6
+        assert events.filter(outcome='release_ready').count() == 1
+        assert events.filter(outcome='denied').count() == 5
+        for started in events.filter(outcome='attempt'):
+            assert events.filter(attempt_id=started.attempt_id).count() == 2
+        assert events.filter(actor_id=1).count() == 12
+
+        try:
+            read_authorized_evidence(grant=grant, audit_using='contender', **read_facts)
+        except SignatureLifecycleError as exc:
+            assert exc.code == 'signature_evidence_audit_unavailable'
+        else:
+            raise AssertionError('Read succeeded without independent audit')
+
+        # Force a real DB error on the final audit write, without altering proof data.
+        audit_table = primary.ops.quote_name(SignatureEvidenceAccessEvent._meta.db_table)
+        with primary.cursor() as cursor:
+            cursor.execute(
+                f'ALTER TABLE {audit_table} ADD CONSTRAINT test_block_release '
+                "CHECK (outcome <> 'release_ready') NOT VALID"
+            )
+        try:
+            try:
+                read_authorized_evidence(grant=grant, audit_using='default', **read_facts)
+            except SignatureLifecycleError as exc:
+                assert exc.code == 'signature_evidence_audit_unavailable'
+            else:
+                raise AssertionError('Read succeeded after terminal audit failure')
+            assert events.filter(outcome='attempt').count() == 7
+            assert events.filter(outcome='release_ready').count() == 1
+        finally:
+            with primary.cursor() as cursor:
+                cursor.execute(f'ALTER TABLE {audit_table} DROP CONSTRAINT test_block_release')
+        assert events.count() == 13
 
         # A provider exception is normalized to a different error code.
         # Thus these invalid scopes must be rejected before key resolution.

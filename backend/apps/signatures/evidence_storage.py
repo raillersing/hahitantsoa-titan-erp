@@ -4,13 +4,14 @@ Only a trusted caller may supply the scope, evidence ID and expected key
 reference after establishing access rights. No signature authenticity is inferred.
 """
 
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from django.utils import timezone
 
 from apps.signatures.challenge import ChallengeScope
 from apps.signatures.evidence import EvidenceReference, require_manifest_integrity
 from apps.signatures.evidence_access import EvidenceReadGrant, require_evidence_read
+from apps.signatures.evidence_audit import append_read_event
 from apps.signatures.evidence_crypto import EncryptedEvidence, EvidenceBinding
 from apps.signatures.evidence_keys import EvidenceKeyProvider, decrypt_with_provider
 from apps.signatures.lifecycle import SessionState, SignatureLifecycleError
@@ -118,24 +119,48 @@ def read_authorized_evidence(
     expected_policy_sha256: str,
     expected_key_ref: str,
     key_provider: EvidenceKeyProvider,
+    audit_using: str,
     using: str = "default",
 ) -> bytes:
-    """Draft employee-only read boundary; requires server-resolved grant facts.
+    """Draft employee-only read boundary with mandatory committed audit events.
 
-    Not an HTTP endpoint. A trusted caller must resolve current identity and
-    object permissions, and record the access attempt before bytes are released.
+    The caller must resolve current identity/object permissions and trusted DB
+    aliases. release_ready records the decision to return, not client receipt.
     """
-    require_evidence_read(
-        grant=grant,
-        scope=expected_scope,
-        evidence_id=expected_evidence_id,
-        now=timezone.now(),
-    )
-    return read_staged_evidence(
-        expected_scope=expected_scope,
-        expected_evidence_id=expected_evidence_id,
-        expected_policy_sha256=expected_policy_sha256,
-        expected_key_ref=expected_key_ref,
-        key_provider=key_provider,
-        using=using,
-    )
+    audit_facts = {
+        "audit_using": audit_using,
+        "read_using": using,
+        "attempt_id": uuid4(),
+        "grant": grant,
+    }
+    append_read_event(**audit_facts, outcome="attempt")
+    try:
+        require_evidence_read(
+            grant=grant,
+            scope=expected_scope,
+            evidence_id=expected_evidence_id,
+            now=timezone.now(),
+        )
+        artifact = read_staged_evidence(
+            expected_scope=expected_scope,
+            expected_evidence_id=expected_evidence_id,
+            expected_policy_sha256=expected_policy_sha256,
+            expected_key_ref=expected_key_ref,
+            key_provider=key_provider,
+            using=using,
+        )
+        require_evidence_read(
+            grant=grant,
+            scope=expected_scope,
+            evidence_id=expected_evidence_id,
+            now=timezone.now(),
+        )
+    except SignatureLifecycleError as exc:
+        outcome = "denied" if exc.code == "signature_evidence_access_denied" else "failed"
+        append_read_event(**audit_facts, outcome=outcome)
+        raise
+    except Exception:
+        append_read_event(**audit_facts, outcome="failed")
+        raise SignatureLifecycleError(_ERROR) from None
+    append_read_event(**audit_facts, outcome="release_ready")
+    return artifact
