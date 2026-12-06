@@ -170,6 +170,7 @@ export default function ReservationsPage({
 
   const formatStatusBadge = (status: string) => {
     switch (status) {
+      case "proforma_requested":
       case "proforma_issued":
       case "proforma_expired":
       case "contract_issued":
@@ -178,7 +179,7 @@ export default function ReservationsPage({
       case "confirmation_pending":
       case "confirmation_incomplete":
       case "archived":
-        return <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-700">{({proforma_issued: "Proforma émis", proforma_expired: "Proforma expiré", contract_issued: "Contrat émis", contract_expired: "Contrat expiré", contract_signed: "Contrat signé — versement attendu", confirmation_pending: "Confirmation en attente", confirmation_incomplete: "À vérifier", archived: "Archivé"} as Record<string, string>)[status]}</span>;
+        return <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-700">{({proforma_requested: "Demande de proforma", proforma_issued: "Proforma émis", proforma_expired: "Proforma expiré", contract_issued: "Contrat émis", contract_expired: "Contrat expiré", contract_signed: "Contrat signé — versement attendu", confirmation_pending: "Confirmation en attente", confirmation_incomplete: "À vérifier", archived: "Archivé"} as Record<string, string>)[status]}</span>;
       case "draft":
         return (
           <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-700">
@@ -301,6 +302,7 @@ export default function ReservationsPage({
               [
                 { key: "all", label: "Tous statuts" },
                 { key: "draft", label: "Brouillon" },
+                { key: "proforma_requested", label: "Demande de proforma" },
                 { key: "proforma_issued", label: "Proforma émis" },
                 { key: "proforma_expired", label: "Proforma expiré" },
                 { key: "contract_issued", label: "Contrat émis" },
