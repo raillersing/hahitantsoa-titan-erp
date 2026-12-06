@@ -15,11 +15,13 @@ from django.utils import timezone
 from apps.signatures.challenge import ChallengeScope
 from apps.signatures.completion import require_completion_preconditions
 from apps.signatures.consent import ConsentAcceptance, consent_fingerprint
+from apps.signatures.evidence import EvidenceReference, evidence_manifest_fingerprint
 from apps.signatures.idempotency import completion_fingerprint
 from apps.signatures.lifecycle import RequestState, SessionState, SignatureLifecycleError
 from apps.signatures.models import (
     SignatureConsumptionReceipt,
     SignatureParticipant,
+    SignatureRecord,
     SignatureRequest,
     SignatureSession,
 )
@@ -202,4 +204,59 @@ def record_session_consumption(
             idempotency_key=idempotency_key,
             fingerprint=fingerprint,
             consent_sha256=consent_digest,
+        )
+
+
+def stage_signature_record(
+    *,
+    expected_scope: ChallengeScope,
+    expected_policy_sha256: str,
+    token: str,
+    idempotency_key: UUID,
+    submission_sha256: str,
+    ordered_roles: tuple[str, ...],
+    acceptance: ConsentAcceptance,
+    consent_version: str,
+    consent_text_sha256: str,
+    consent_locale: str,
+    evidence: EvidenceReference,
+    using: str = "default",
+) -> None:
+    """Stage an unverified proof reference atomically with receipt and consumption.
+
+    No signature is validated here. The caller must not expose this primitive
+    until the vault, authorization, evidence verification and migrations exist.
+    """
+    db = connections[using]
+    if db.vendor != "postgresql" or not db.in_atomic_block:
+        raise SignatureLifecycleError("signature_transaction_required")
+
+    with transaction.atomic(using=using):
+        record_session_consumption(
+            expected_scope=expected_scope,
+            expected_policy_sha256=expected_policy_sha256,
+            token=token,
+            idempotency_key=idempotency_key,
+            submission_sha256=submission_sha256,
+            ordered_roles=ordered_roles,
+            acceptance=acceptance,
+            consent_version=consent_version,
+            consent_text_sha256=consent_text_sha256,
+            consent_locale=consent_locale,
+            using=using,
+        )
+        receipts = SignatureConsumptionReceipt.objects.using(using)
+        receipt = receipts.get(pk=expected_scope.session_id)
+        manifest_digest = evidence_manifest_fingerprint(
+            scope=expected_scope,
+            reference=evidence,
+            receipt_fingerprint=receipt.fingerprint,
+            consent_sha256=receipt.consent_sha256,
+        )
+        SignatureRecord.objects.using(using).create(
+            receipt=receipt,
+            evidence_id=evidence.evidence_id,
+            artifact_sha256=evidence.artifact_sha256,
+            artifact_size=evidence.artifact_size,
+            manifest_sha256=manifest_digest,
         )

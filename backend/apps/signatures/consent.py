@@ -60,10 +60,8 @@ def consent_fingerprint(
     identifiers = (version, locale, acceptance.actor_ref, signer_ref)
     if any(not isinstance(x, str) or not _IDENTIFIER.fullmatch(x) for x in identifiers):
         raise SignatureLifecycleError(error)
-    if any(
-        not isinstance(x, str) or not _DIGEST.fullmatch(x)
-        for x in (policy_sha256, text_sha256)
-    ):
+    digests = (policy_sha256, text_sha256)
+    if any(not isinstance(x, str) or not _DIGEST.fullmatch(x) for x in digests):
         raise SignatureLifecycleError(error)
     try:
         times = (starts_at, acceptance.accepted_at, ends_at)

@@ -43,13 +43,15 @@ from django.db import DatabaseError, IntegrityError, connections, transaction
 from django.utils import timezone
 from apps.signatures.challenge import ChallengeScope, issue_challenge
 from apps.signatures.consent import ConsentAcceptance, consent_fingerprint
+from apps.signatures.evidence import EvidenceReference, evidence_manifest_fingerprint
 from apps.signatures.idempotency import completion_fingerprint
 from apps.signatures.lifecycle import SignatureLifecycleError
 from apps.signatures.models import (
-    SignatureConsumptionReceipt, SignatureParticipant, SignatureRequest, SignatureSession,
+    SignatureConsumptionReceipt, SignatureParticipant, SignatureRecord,
+    SignatureRequest, SignatureSession,
 )
 from apps.signatures.transactions import (
-    consume_session_in_transaction, record_session_consumption,
+    consume_session_in_transaction, record_session_consumption, stage_signature_record,
 )
 
 primary = connections['default']
@@ -72,7 +74,7 @@ try:
 
     with primary.schema_editor() as editor:
         for model in (SignatureRequest, SignatureParticipant, SignatureSession,
-                      SignatureConsumptionReceipt):
+                      SignatureConsumptionReceipt, SignatureRecord):
             editor.create_model(model)
 
     now = timezone.now()
@@ -133,12 +135,24 @@ try:
             session.refresh_from_db()
             assert session.state == 'active' and session.consumed_at is None
             assert not SignatureConsumptionReceipt.objects.filter(session=session).exists()
-        record_session_consumption(**receipt_facts)
+        reference = EvidenceReference(uuid4(), '7' * 64, 128)
+        try:
+            stage_signature_record(**receipt_facts, evidence=replace(reference, artifact_size=0))
+        except SignatureLifecycleError as exc:
+            assert exc.code == 'signature_evidence_integrity_failed', exc.code
+        else:
+            raise AssertionError('Invalid evidence reference accepted')
+        session.refresh_from_db()
+        assert session.state == 'active' and session.consumed_at is None
+        assert not SignatureConsumptionReceipt.objects.filter(session=session).exists()
+        stage_signature_record(**receipt_facts, evidence=reference)
         assert SignatureConsumptionReceipt.objects.filter(session=session).exists()
+        assert SignatureRecord.objects.filter(pk=session.pk).exists()
         transaction.set_rollback(True)
     session.refresh_from_db()
     assert session.state == 'active' and session.consumed_at is None
     assert not SignatureConsumptionReceipt.objects.filter(session=session).exists()
+    assert not SignatureRecord.objects.filter(pk=session.pk).exists()
 
     # Seed a deliberately inconsistent receipt to force a real unique violation.
     # The inner savepoint must roll back consumption without poisoning the caller.
@@ -199,7 +213,7 @@ try:
         else:
             raise AssertionError('Second connection unexpectedly acquired the row lock')
 
-        record_session_consumption(**receipt_facts)
+        stage_signature_record(**receipt_facts, evidence=reference)
 
     # After the first commit, the contender sees the consumed state.
     with transaction.atomic(using='contender'):
@@ -216,6 +230,12 @@ try:
             starts_at=now, ends_at=locked.consumed_at,
         )
         assert receipt.consent_sha256 == consent_digest
+        record = SignatureRecord.objects.using('contender').get(pk=session.pk)
+        assert record.evidence_id == reference.evidence_id
+        assert record.manifest_sha256 == evidence_manifest_fingerprint(
+            scope=scope, reference=reference, receipt_fingerprint=receipt.fingerprint,
+            consent_sha256=receipt.consent_sha256,
+        )
         submission = completion_fingerprint(scope, 'f' * 64)
         assert receipt.fingerprint == hashlib.sha256(
             f'titansign-consumption-v2:{submission}:{consent_digest}'.encode('ascii')
@@ -231,10 +251,22 @@ try:
     session.refresh_from_db()
     assert session.state == 'consumed' and now <= session.consumed_at < end
     with transaction.atomic():
-        record_session_consumption(**second_facts)
+        try:
+            stage_signature_record(**second_facts, evidence=reference)
+        except IntegrityError as exc:
+            assert getattr(exc.__cause__, 'sqlstate', None) == '23505', str(exc)
+        else:
+            raise AssertionError('Duplicate evidence identifier accepted')
+        second_session.refresh_from_db()
+        assert second_session.state == 'active' and second_session.consumed_at is None
+        assert not SignatureConsumptionReceipt.objects.filter(session=second_session).exists()
+        stage_signature_record(**second_facts, evidence=replace(reference, evidence_id=uuid4()))
     second_session.refresh_from_db()
     assert second_session.state == 'consumed'
     assert SignatureConsumptionReceipt.objects.count() == 2
+    assert SignatureRecord.objects.count() == 2
+    request.refresh_from_db()
+    assert request.state == 'in_progress'  # No finalization from a staged reference.
 finally:
     contender.close()
     with primary.cursor() as cursor:
