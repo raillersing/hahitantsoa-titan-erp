@@ -181,9 +181,8 @@ def test_hahitantsoa_final_invoice_create_api_respects_payment_gate(
     assert payload["template_key"] == "hahitantsoa.invoice.v1"
     assert payload["hahitantsoa_event_draft"] == str(draft.id)
     assert payload["reservation_draft"] is None
-    assert authenticated_client.post(
-        _document_generate_url(draft.id, payload["id"])
-    ).status_code == 200
+    html_response = authenticated_client.post(_document_generate_url(draft.id, payload["id"]))
+    assert html_response.status_code == 200
     pdf = authenticated_client.post(_document_generate_pdf_url(draft.id, payload["id"]))
     assert pdf.status_code == 200, pdf.json()
     detail = authenticated_client.get(_document_detail_url(draft.id, payload["id"]))
