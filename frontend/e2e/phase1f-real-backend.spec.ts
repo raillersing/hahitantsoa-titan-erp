@@ -248,7 +248,7 @@ test('R5 réel : reprise privée sur un autre appareil, fichiers et conflit de d
     const first = await openOperator();
     const recovery = first.page.getByRole('dialog', { name: 'Parcours de réservation en cours' });
     if (await recovery.isVisible()) {
-      await recovery.getByRole('button', { name: 'Nouvelle réservation', exact: true }).click();
+      await recovery.getByRole('button', { name: /Nouvelle réservation$/ }).click();
     }
     await expect(first.page.getByRole('heading', { name: 'Assistant de Création', exact: true })).toBeVisible();
     await first.page.getByText('Commencer par le client', { exact: true }).click();

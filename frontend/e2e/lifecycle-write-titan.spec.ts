@@ -3,10 +3,9 @@ import { expect, test, type Page } from '@playwright/test';
 // The browser acceptance environment provisions this DEBUG-only admin via
 // seed_dev_admin. The journey performs reservation-sensitive writes, so using
 // the standard session fixture would correctly be denied by the application.
-const username = 'admin';
 const password = 'admin';
 
-async function login(page: Page) {
+async function login(page: Page, username: string) {
   await page.goto('/#reservation-new', { waitUntil: 'domcontentloaded' });
   await expect(page.getByRole('heading', { name: 'Connexion opérateur' })).toBeVisible();
   await page.getByRole('textbox', { name: 'Nom d’utilisateur' }).fill(username);
@@ -15,13 +14,13 @@ async function login(page: Page) {
   await expect(page.getByRole('heading', { name: 'Assistant de Création' }).or(page.getByRole('heading', { name: 'Parcours de réservation en cours' }))).toBeVisible({ timeout: 15_000 });
   const recovery = page.getByRole('dialog', { name: 'Parcours de réservation en cours' });
   if (await recovery.isVisible()) {
-    await recovery.getByRole('button', { name: 'Nouvelle réservation', exact: true }).click();
+    await recovery.getByRole('button', { name: /Nouvelle réservation$/ }).click();
   }
   await expect(page.getByRole('heading', { name: 'Assistant de Création' })).toBeVisible();
 }
 
 test('Titan : l’assistant émet le contrat, signe avant le versement et persiste le dossier', async ({ page }) => {
-  await login(page);
+  await login(page, 'runtime-titan');
 
   const prematurePayments: string[] = [];
   let signatureAccepted = false;
@@ -189,7 +188,7 @@ test('Titan : l’assistant émet le contrat, signe avant le versement et persis
 });
 
 test('Hahitantsoa : contrat et décharge, signature avant versement et confirmation', async ({ page }) => {
-  await login(page);
+  await login(page, 'runtime-hahit');
   const prematurePayments: string[] = [];
   let signatureAccepted = false;
   page.on('request', request => {
