@@ -272,6 +272,39 @@ describe("CommercialOpsPage", () => {
     expect(screen.getByText(/Remboursements : 200 000 Ar · Net : 2 300 000 Ar/)).toBeInTheDocument();
   });
 
+  it("counts only urgent or overdue dossiers actually eligible for the payment schedule", async () => {
+    const soon = new Date(Date.now() + 2 * 86400000).toISOString();
+    const later = new Date(Date.now() + 20 * 86400000).toISOString();
+    const past = new Date(Date.now() - 2 * 86400000).toISOString();
+    const titan = MOCK_TITAN_DRAFTS[0];
+    const hahi = MOCK_HAHITANTSOA_DRAFTS[0];
+    vi.mocked(api.getReservationDrafts).mockResolvedValue([
+      { ...titan, id: "urgent-titan", public_reference: "URG-TITAN", commercial_status: "confirmed", status: "confirmed", start_at: soon },
+      { ...titan, id: "draft-only", public_reference: "DRAFT-ONLY", commercial_status: "draft", start_at: past },
+      { ...titan, id: "cancelled", public_reference: "CANCELLED", commercial_status: "cancelled", status: "cancelled", start_at: soon },
+      { ...titan, id: "expired", public_reference: "EXPIRED", commercial_status: "proforma_expired", start_at: soon },
+      { ...titan, id: "unsigned", public_reference: "UNSIGNED", commercial_status: "contract_issued", start_at: soon },
+      { ...titan, id: "later", public_reference: "LATER", commercial_status: "confirmed", status: "confirmed", start_at: later },
+      { ...titan, commercial_status: "confirmed", status: "confirmed", start_at: soon },
+    ]);
+    vi.mocked(api.getHahitantsoaEventDrafts).mockResolvedValue([
+      { ...hahi, id: "overdue-hahi", public_reference: "OVERDUE-HAHI", start_at: past },
+      { ...hahi, id: "hahi-option", public_reference: "HAHI-OPTION", commercial_status: "proforma_issued", start_at: soon },
+    ]);
+    render(<CommercialOpsPage onNavigate={mockNavigate} />);
+    await screen.findByText("Opérations Commerciales & Facturation");
+    const label = screen.getByText("Relances Urgentes (<7j)");
+    expect(label.parentElement?.parentElement).toHaveTextContent(/2\\s+dossier\\(s\\)/);
+    const tab = screen.getByRole("button", { name: /Échéancier & Relances/i });
+    expect(tab).toHaveTextContent("2");
+    fireEvent.click(tab);
+    expect(screen.getByText("URG-TITAN")).toBeInTheDocument();
+    expect(screen.getByText("OVERDUE-HAHI")).toBeInTheDocument();
+    for (const ref of ["DRAFT-ONLY", "CANCELLED", "EXPIRED", "UNSIGNED", "HAHI-OPTION"]) {
+      expect(screen.queryByText(ref)).not.toBeInTheDocument();
+    }
+  });
+
   it("filters invoices by domain (Hahitantsoa vs Titan)", async () => {
     render(<CommercialOpsPage onNavigate={mockNavigate} />);
     await screen.findByText("Opérations Commerciales & Facturation");
