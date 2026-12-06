@@ -123,3 +123,20 @@ class SignatureSession(models.Model):
                 name="ts_session_one_live_or_consumed",
             ),
         ]
+
+
+class SignatureConsumptionReceipt(models.Model):
+    """Draft idempotency metadata, not proof of a completed signature."""
+
+    session = models.OneToOneField(SignatureSession, on_delete=models.PROTECT, primary_key=True)
+    idempotency_key = models.UUIDField()
+    fingerprint = models.CharField(max_length=64)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(fingerprint__regex=_DIGEST),
+                name="ts_receipt_fingerprint_valid",
+            ),
+        ]
