@@ -156,12 +156,7 @@ jobs:
 
   browser-runtime-acceptance:
     name: Browser runtime acceptance
-    if: >-
-      (github.event_name == 'workflow_dispatch' && inputs.run_browser_runtime_acceptance) ||
-      (github.event_name == 'pull_request' &&
-      github.event.pull_request.draft &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.head_ref == 'test/ret-f08-combined-968-956')
+    if: github.event_name == 'workflow_dispatch' && inputs.run_browser_runtime_acceptance
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
