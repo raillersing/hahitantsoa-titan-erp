@@ -140,6 +140,60 @@ def test_final_document_preview_rejects_unconfirmed_dossier(authenticated_client
     assert not draft.document_instances.exists()
 
 
+@pytest.mark.parametrize(
+    ("state", "expected_code"),
+    [
+        ("draft", "document_requires_confirmed_reservation"),
+        ("unpaid", "document_requires_full_payment"),
+        ("paid", None),
+    ],
+)
+def test_hahitantsoa_final_invoice_create_api_respects_payment_gate(
+    authenticated_client, state, expected_code
+):
+    from django.contrib.auth.models import Group
+
+    actor = authenticated_client.test_user
+    group, _ = Group.objects.get_or_create(name="reservation_sensitive_operator")
+    actor.groups.add(group)
+    draft = _event_draft(user=actor)
+    draft.total_amount = 100
+    draft.space_rental_amount = 100
+    draft.save(update_fields=["total_amount", "space_rental_amount"])
+    if state != "draft":
+        prepare_paid_dossier(draft, actor=actor)
+        if state == "unpaid":
+            draft.payments.all().delete()
+
+    response = authenticated_client.post(
+        _documents_url(draft.id),
+        data={"template_key": "hahitantsoa.invoice.v1"},
+        content_type="application/json",
+    )
+    if expected_code:
+        assert response.status_code == 400
+        assert response.json()["code"] == expected_code
+        assert not draft.document_instances.exists()
+        return
+
+    assert response.status_code == 201, response.json()
+    payload = response.json()
+    assert payload["template_key"] == "hahitantsoa.invoice.v1"
+    assert payload["hahitantsoa_event_draft"] == str(draft.id)
+    assert payload["reservation_draft"] is None
+    assert authenticated_client.post(
+        _document_generate_url(draft.id, payload["id"])
+    ).status_code == 200
+    pdf = authenticated_client.post(_document_generate_pdf_url(draft.id, payload["id"]))
+    assert pdf.status_code == 200, pdf.json()
+    detail = authenticated_client.get(_document_detail_url(draft.id, payload["id"]))
+    assert detail.status_code == 200
+    assert detail.json()["pdf_generated_at"]
+    assert detail.json()["pdf_storage_path"]
+    assert detail.json()["pdf_content_checksum"]
+    assert draft.payments.count() == 1
+
+
 def test_hahitantsoa_document_preview_uses_live_draft_data_without_creating_instance(
     authenticated_client,
 ) -> None:
