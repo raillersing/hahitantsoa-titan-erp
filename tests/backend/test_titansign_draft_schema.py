@@ -83,27 +83,31 @@ def run_cases():
     session_data = dict(participant=participant, provider='web', capabilities_sha256='c' * 64,
                         challenge_digest='d' * 64, created_at=now, expires_at=end)
     session = SignatureSession.objects.create(**session_data)
-    rejected(lambda: SignatureSession.objects.create(**(session_data | {'challenge_digest': 'e' * 64})))
+    rejected(lambda: SignatureSession.objects.create(
+        **(session_data | {'challenge_digest': 'e' * 64})))
     rejected(lambda: SignatureSession.objects.create(**(session_data | {'participant': other})))
     rejected(lambda: SignatureSession.objects.create(**(session_data | {
         'participant': other, 'challenge_digest': 'e' * 64, 'state': 'consumed'})))
     rejected(lambda: SignatureSession.objects.create(**(session_data | {
         'participant': other, 'challenge_digest': 'e' * 64, 'consumed_at': now})))
     rejected(lambda: SignatureSession.objects.create(**(session_data | {
-        'participant': other, 'challenge_digest': 'e' * 64, 'state': 'consumed', 'consumed_at': end})))
+        'participant': other, 'challenge_digest': 'e' * 64,
+        'state': 'consumed', 'consumed_at': end})))
     SignatureSession.objects.filter(pk=session.pk).update(state='cancelled')
     replacement = SignatureSession.objects.create(**(session_data | {'challenge_digest': 'e' * 64}))
     SignatureSession.objects.filter(pk=replacement.pk).update(state='active')
     try:
         with transaction.atomic():
-            SignatureSession.objects.filter(pk=replacement.pk).update(state='consumed', consumed_at=now)
+            SignatureSession.objects.filter(pk=replacement.pk).update(
+                state='consumed', consumed_at=now)
             raise RuntimeError('synthetic rollback')
     except RuntimeError as exc:
         assert str(exc) == 'synthetic rollback'
     replacement.refresh_from_db()
     assert replacement.state == 'active' and replacement.consumed_at is None
     SignatureSession.objects.filter(pk=replacement.pk).update(state='consumed', consumed_at=now)
-    rejected(lambda: SignatureSession.objects.create(**(session_data | {'challenge_digest': 'f' * 64})))
+    rejected(lambda: SignatureSession.objects.create(
+        **(session_data | {'challenge_digest': 'f' * 64})))
     assert SignatureSession.objects.filter(participant=participant).count() == 2
     assert not SignatureSession.objects.filter(participant=other).exists()
 
