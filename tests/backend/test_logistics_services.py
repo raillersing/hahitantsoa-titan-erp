@@ -767,6 +767,8 @@ def test_direct_delivery_stock_issue_rechecks_document_gate(
         document_type="delivery_note",
         business_scope=domain,
         status="voided" if scenario == "voided" else "generated",
+        voided_at=now if scenario == "voided" else None,
+        voided_by=actor if scenario == "voided" else None,
         document_reference="TEST-STOCK-GATE",
         reservation_public_reference=draft.public_reference,
         reservation_status=draft.status,
