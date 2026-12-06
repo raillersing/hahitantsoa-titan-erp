@@ -135,9 +135,10 @@ try:
             session.refresh_from_db()
             assert session.state == 'active' and session.consumed_at is None
             assert not SignatureConsumptionReceipt.objects.filter(session=session).exists()
-        reference = EvidenceReference(uuid4(), '7' * 64, 128)
+        artifact = b'synthetic evidence'
+        reference = EvidenceReference(uuid4(), hashlib.sha256(artifact).hexdigest(), len(artifact))
         try:
-            stage_signature_record(**receipt_facts, evidence=replace(reference, artifact_size=0))
+            stage_signature_record(**receipt_facts, evidence=reference, artifact=b'bad content')
         except SignatureLifecycleError as exc:
             assert exc.code == 'signature_evidence_integrity_failed', exc.code
         else:
@@ -145,7 +146,7 @@ try:
         session.refresh_from_db()
         assert session.state == 'active' and session.consumed_at is None
         assert not SignatureConsumptionReceipt.objects.filter(session=session).exists()
-        stage_signature_record(**receipt_facts, evidence=reference)
+        stage_signature_record(**receipt_facts, evidence=reference, artifact=artifact)
         assert SignatureConsumptionReceipt.objects.filter(session=session).exists()
         assert SignatureRecord.objects.filter(pk=session.pk).exists()
         transaction.set_rollback(True)
@@ -213,7 +214,7 @@ try:
         else:
             raise AssertionError('Second connection unexpectedly acquired the row lock')
 
-        stage_signature_record(**receipt_facts, evidence=reference)
+        stage_signature_record(**receipt_facts, evidence=reference, artifact=artifact)
 
     # After the first commit, the contender sees the consumed state.
     with transaction.atomic(using='contender'):
@@ -252,7 +253,7 @@ try:
     assert session.state == 'consumed' and now <= session.consumed_at < end
     with transaction.atomic():
         try:
-            stage_signature_record(**second_facts, evidence=reference)
+            stage_signature_record(**second_facts, evidence=reference, artifact=artifact)
         except IntegrityError as exc:
             assert getattr(exc.__cause__, 'sqlstate', None) == '23505', str(exc)
         else:
@@ -260,7 +261,9 @@ try:
         second_session.refresh_from_db()
         assert second_session.state == 'active' and second_session.consumed_at is None
         assert not SignatureConsumptionReceipt.objects.filter(session=second_session).exists()
-        stage_signature_record(**second_facts, evidence=replace(reference, evidence_id=uuid4()))
+        stage_signature_record(
+            **second_facts, evidence=replace(reference, evidence_id=uuid4()), artifact=artifact,
+        )
     second_session.refresh_from_db()
     assert second_session.state == 'consumed'
     assert SignatureConsumptionReceipt.objects.count() == 2

@@ -15,7 +15,11 @@ from django.utils import timezone
 from apps.signatures.challenge import ChallengeScope
 from apps.signatures.completion import require_completion_preconditions
 from apps.signatures.consent import ConsentAcceptance, consent_fingerprint
-from apps.signatures.evidence import EvidenceReference, evidence_manifest_fingerprint
+from apps.signatures.evidence import (
+    EvidenceReference,
+    evidence_manifest_fingerprint,
+    require_artifact_integrity,
+)
 from apps.signatures.idempotency import completion_fingerprint
 from apps.signatures.lifecycle import RequestState, SessionState, SignatureLifecycleError
 from apps.signatures.models import (
@@ -220,6 +224,7 @@ def stage_signature_record(
     consent_text_sha256: str,
     consent_locale: str,
     evidence: EvidenceReference,
+    artifact: bytes,
     using: str = "default",
 ) -> None:
     """Stage an unverified proof reference atomically with receipt and consumption.
@@ -230,6 +235,8 @@ def stage_signature_record(
     db = connections[using]
     if db.vendor != "postgresql" or not db.in_atomic_block:
         raise SignatureLifecycleError("signature_transaction_required")
+
+    require_artifact_integrity(evidence, artifact)
 
     with transaction.atomic(using=using):
         record_session_consumption(
