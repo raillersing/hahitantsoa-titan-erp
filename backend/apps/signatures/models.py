@@ -165,3 +165,24 @@ class SignatureRecord(models.Model):
                 name="ts_record_evidence_valid",
             ),
         ]
+
+
+class SignatureEvidenceEnvelope(models.Model):
+    """Draft encrypted bytes; not an authorized, immutable evidence vault."""
+
+    record = models.OneToOneField(SignatureRecord, on_delete=models.PROTECT, primary_key=True)
+    version = models.CharField(max_length=32)
+    key_ref = models.CharField(max_length=128)
+    nonce = models.BinaryField(max_length=12)
+    wrapped_key = models.BinaryField(max_length=40)
+    ciphertext = models.BinaryField(max_length=16 * 1024 * 1024 + 16)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(version="titansign-envelope-v1")
+                & models.Q(key_ref__regex=_IDENTIFIER),
+                name="ts_envelope_metadata_valid",
+            ),
+        ]

@@ -6,8 +6,8 @@ import secrets
 from dataclasses import dataclass, field
 
 from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import keywrap
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from cryptography.hazmat.primitives.keywrap import InvalidUnwrap, aes_key_unwrap, aes_key_wrap
 
 from apps.signatures.challenge import ChallengeScope
 from apps.signatures.evidence import (
@@ -58,10 +58,8 @@ def _associated_data(binding: EvidenceBinding, key_ref: str, wrapping_key: bytes
     size = binding.reference.artifact_size
     if not 0 < size <= MAX_ARTIFACT_BYTES:
         raise SignatureLifecycleError(_ERROR)
-    payload = json.dumps(
-        [_VERSION, "AES-256-GCM", "AES-256-KW", key_ref, binding.manifest_sha256],
-        separators=(",", ":"),
-    )
+    values = [_VERSION, "AES-256-GCM", "AES-256-KW", key_ref, binding.manifest_sha256]
+    payload = json.dumps(values, separators=(",", ":"))
     return payload.encode("ascii")
 
 
@@ -81,7 +79,7 @@ def encrypt_evidence(
         version=_VERSION,
         key_ref=key_ref,
         nonce=nonce,
-        wrapped_key=aes_key_wrap(wrapping_key, data_key),
+        wrapped_key=keywrap.aes_key_wrap(wrapping_key, data_key),
         ciphertext=AESGCM(data_key).encrypt(nonce, artifact, aad),
     )
 
@@ -113,9 +111,9 @@ def decrypt_evidence(
     ):
         raise SignatureLifecycleError(_ERROR)
     try:
-        data_key = aes_key_unwrap(wrapping_key, envelope.wrapped_key)
+        data_key = keywrap.aes_key_unwrap(wrapping_key, envelope.wrapped_key)
         artifact = AESGCM(data_key).decrypt(envelope.nonce, envelope.ciphertext, aad)
-    except (InvalidTag, InvalidUnwrap, ValueError):
+    except (InvalidTag, keywrap.InvalidUnwrap, ValueError):
         raise SignatureLifecycleError(_ERROR) from None
     require_artifact_integrity(binding.reference, artifact)
     return artifact
