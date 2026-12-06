@@ -73,11 +73,10 @@ def test_request_cannot_be_backdated_after_issuance(client, django_user_model, r
 
 def test_calendar_proforma_expiration_is_exposed_read_only(request_dossier):
     draft, _, domain = request_dossier
-    scope = (
-        {"reservation_draft": draft}
-        if domain == "titan"
-        else {"hahitantsoa_event_draft": draft}
-    )
+    if domain == "titan":
+        scope = {"reservation_draft": draft}
+    else:
+        scope = {"hahitantsoa_event_draft": draft}
     now = timezone.now()
     document = DocumentInstance.objects.create(
         **scope,
