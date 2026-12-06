@@ -333,7 +333,7 @@ try:
                     assert exc.code == 'signature_evidence_integrity_failed', exc.code
                 else:
                     raise AssertionError('Corrupted stored evidence accepted')
-                transaction.set_rollback(True)
+                transaction.set_rollback(True, using='contender')
         assert read_staged_evidence(**read_facts) == artifact
         submission = completion_fingerprint(scope, 'f' * 64)
         assert receipt.fingerprint == hashlib.sha256(
