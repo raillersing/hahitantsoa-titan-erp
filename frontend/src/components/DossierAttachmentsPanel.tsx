@@ -6,7 +6,11 @@ const categories = ["CIN", "Passeport", "Justificatif domicile", "NIF", "STAT", 
 
 type Props = { domain: "titan" | "hahitantsoa"; dossierId: string; customerId?: string; canWrite: boolean };
 
-export function DossierAttachmentsPanel({ domain, dossierId, customerId, canWrite }: Props) {
+export function DossierAttachmentsPanel(props: Props) {
+  return <DossierAttachmentsContent key={`${props.domain}:${props.dossierId}:${props.customerId ?? ""}`} {...props} />;
+}
+
+function DossierAttachmentsContent({ domain, dossierId, customerId, canWrite }: Props) {
   const [open, setOpen] = useState(false);
   const [files, setFiles] = useState<UploadedAttachment[]>([]);
   const [category, setCategory] = useState("Autre");
@@ -17,11 +21,21 @@ export function DossierAttachmentsPanel({ domain, dossierId, customerId, canWrit
   const [retry, setRetry] = useState(0);
   const [preview, setPreview] = useState<{ url: string; file: UploadedAttachment } | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  const operations = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    operations.current = controller;
+    setSaving(false);
+    return () => { controller.abort(); operations.current = null; };
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
     setLoading(true);
+    setFiles([]);
     setError("");
     void (async () => {
       try {
@@ -39,24 +53,32 @@ export function DossierAttachmentsPanel({ domain, dossierId, customerId, canWrit
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview.url); }, [preview]);
 
   async function add(file: File) {
+    const signal = operations.current?.signal;
+    if (!signal || signal.aborted) return;
     setSaving(true);
     setError("");
     try {
       const scope = domain === "titan" ? { reservationDraftId: dossierId } : { hahitantsoaEventDraftId: dossierId };
-      const saved = await uploadAttachment(file, category, { ...scope, customerId });
+      const saved = await uploadAttachment(file, category, { ...scope, customerId }, signal);
+      if (signal.aborted) return;
       setFiles((current) => [saved, ...current.filter((item) => item.id !== saved.id)]);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Enregistrement impossible.");
+      if (!signal.aborted) setError(e instanceof Error ? e.message : "Enregistrement impossible.");
     } finally {
-      setSaving(false);
-      if (input.current) input.current.value = "";
+      if (!signal.aborted) {
+        setSaving(false);
+        if (input.current) input.current.value = "";
+      }
     }
   }
 
   async function access(file: UploadedAttachment, view: boolean) {
+    const signal = operations.current?.signal;
+    if (!signal || signal.aborted) return;
     setError("");
     try {
-      const blob = await downloadAttachment(file.id);
+      const blob = await downloadAttachment(file.id, signal);
+      if (signal.aborted) return;
       const url = URL.createObjectURL(blob);
       if (view) {
         setPreview({ url, file });
@@ -68,13 +90,13 @@ export function DossierAttachmentsPanel({ domain, dossierId, customerId, canWrit
         window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       }
     } catch {
-      setError("Impossible de récupérer la pièce jointe.");
+      if (!signal.aborted) setError("Impossible de récupérer la pièce jointe.");
     }
   }
 
   return (
     <section className="mb-4 rounded-xl border border-slate-200 bg-white p-4">
-      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="w-full text-left font-bold text-sm text-slate-800">
+      <button type="button" aria-expanded={open} onClick={() => { setPreview(null); setOpen(!open); }} className="w-full text-left font-bold text-sm text-slate-800">
         Pièces jointes du dossier {open ? "−" : "+"}
       </button>
       {open && <div className="mt-3 space-y-3">
