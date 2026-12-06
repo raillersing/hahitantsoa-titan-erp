@@ -58,10 +58,11 @@ def _associated_data(binding: EvidenceBinding, key_ref: str, wrapping_key: bytes
     size = binding.reference.artifact_size
     if not 0 < size <= MAX_ARTIFACT_BYTES:
         raise SignatureLifecycleError(_ERROR)
-    return json.dumps(
+    payload = json.dumps(
         [_VERSION, "AES-256-GCM", "AES-256-KW", key_ref, binding.manifest_sha256],
         separators=(",", ":"),
-    ).encode("ascii")
+    )
+    return payload.encode("ascii")
 
 
 def encrypt_evidence(
