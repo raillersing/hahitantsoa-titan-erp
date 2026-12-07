@@ -480,6 +480,7 @@ export type HahitantsoaEventDraftLine = {
 };
 
 export type HahitantsoaEventDraft = {
+  prerequisite_status?: HahitantsoaEventDraftPrerequisiteStatus;
   commercial_status?: DossierCommercialStatus;
   proforma_requested_at?: string | null;
   contract_signed_at?: string | null;
