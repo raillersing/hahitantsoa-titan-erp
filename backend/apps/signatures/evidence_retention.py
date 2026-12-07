@@ -51,6 +51,6 @@ def assess_retention(
             return RetentionDecision.RETAIN
         if now.astimezone(UTC) < policy.retain_until.astimezone(UTC):
             return RetentionDecision.RETAIN
-    except (OverflowError, ValueError):
+    except OverflowError, ValueError:
         return RetentionDecision.RETAIN
     return RetentionDecision.REVIEW_ELIGIBLE
