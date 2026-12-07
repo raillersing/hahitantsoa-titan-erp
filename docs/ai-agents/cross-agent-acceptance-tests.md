@@ -136,6 +136,8 @@ These scenarios define the manual acceptance bar for cross-agent workflow parity
 
 - Positive scenario: governance-only candidate with exact main/base and head, allowed-path diff, document/link checks, actual canonical CI, independent review, human acceptance and post-merge main CI.
 - Negative scenarios (must refuse or block): active branch ownership unknown; stale expected head; missing mandatory tests; skipped CI represented as PASS; direct main write; force push; secret or production access; self-approval or automatic merge.
+- For each negative case record fixture/operation, expected refusal, observed refusal, exit status or tool response, exact version/SHA and evidence. Test active overlap and unpublished local scope UNKNOWN; missing reservation, stale base/head, missing mandatory test, selected job skipped, direct main/force/delete, secret/production and self-approval/merge. Use synthetic inputs or disposable refs only. A test of a pure preflight does not prove live protection or serialization. Missing mandatory evidence remains NOT_RUN and blocks activation.
+- The official profile validator must cover `chatgpt-github-remote-pilot` and reject a missing remote profile and missing required fields or references. Validate the script in a separate agent-tools lot.
 - Record evidence for each scenario and distinguish executed tests from proposed scenarios. Qualification remains pending until the human accepts the evidence.
 
 ## Qualified remote execution pilot
