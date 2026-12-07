@@ -1,8 +1,15 @@
 # 05 — Suivi opérationnel TitanSign
 
-Dernière mise à jour : 2026-12-03. Baseline main 9be21d0e4992e15a6f06b9aed6deda47eb418cca (#961 fusionnée). [CI PR #961](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/47178116831) success, 2546 tests backend ; [CI main exacte](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/47182339479) success. Aucun lot TitanSign runtime terminé.
+Dernière mise à jour proposée : 2026-12-07. Baseline main inspectée `ee539e1c61ce4ab2a5ab0e005cf2b599d96eee0f`. Aucun lot TitanSign runtime terminé; G0–G7 NON VALIDÉS.
 
-**Prochaine action : clôture G0 (TS-000/001)** — recette navigateur exacte #956, revue des ADR et contrôle des preuves. TS-004B : [PR brouillon #962](https://github.com/raillersing/hahitantsoa-titan-erp/pull/962), contrat de décision pure du contexte tenant (résolution automatique de l'unique appartenance active, proposition V1), sans intégration/migration ; ne pas fusionner avant G0 et revue ownership. TS-002/003 continuent indépendamment. La queue officielle conserve l'allocation des travaux, notamment le Lot 8 matériel. Ne pas activer de fonctionnalité sensible.
+**Prochain chemin critique (pas de nouvelle branche produit avant qualification) :** terminer revue indépendante et décision humaine #970, puis CI exacte main et qualification documentée. G0 reste ouvert : #956 et #968 non fusionnées; la recette combinée #969 TEST ONLY est une preuve partielle, pas une intégration. Ensuite TS-004/G1, TS-005/006, TS-007/008, TS-009/010/G2 selon les dépendances de 03_BACKLOG. TS-002/003 peuvent avancer indépendamment. Aucun clone SaaS ni activation sensible.
+
+## Réconciliation au 7 décembre — preuves exactes
+- [#970](https://github.com/raillersing/hahitantsoa-titan-erp/pull/970) head `8d367fcc4f9dcdd1466fd2bd99709202b1b3c198`: gouvernance proposée, prête pour revue, [CI 47796939013](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/47796939013) success. Demande de revue Copilot tentée via GitHub; aucun réviseur ni résultat observable à ce stade. Ne pas assimiler à une revue indépendante approuvée.
+- [#971](https://github.com/raillersing/hahitantsoa-titan-erp/pull/971) TEST ONLY — NE PAS FUSIONNER. Base intégration `40979f5f89629c921742389bf220393c5dd0fda0`, head `f18acabb5388c2a82b985c60ec46eca2fb523f4d`. [CI 47797715641](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/47797715641) success; checkout merge PR 6fc677b, PostgreSQL 18.7, 46 fichiers formatés, lint OK, Django check OK, aucune dérive migrations, 516 tests réussis en 28,23 s. 478 baseline synchronisée + 38 régressions (14 tenant, 6 intégrité, 13 policy, 5 UTC). Le commit précédent a échoué au formatage Python 3.14, corrigé ensuite. Preuve de recette ciblée, non équivalente à une validation des migrations ou de l'activation produit.
+- [#956](https://github.com/raillersing/hahitantsoa-titan-erp/pull/956) `bb260fd096216ae699c6ec5466ca172e3ca9591e`: [CI 47543579951](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/47543579951) success, navigateur ignoré. [#969](https://github.com/raillersing/hahitantsoa-titan-erp/pull/969) TEST ONLY `37d9eeb7108eedd82c0ed611e5d6e9f0e4f2b412` [CI 47764290494](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/47764290494) 9/9 jobs, navigateur 3+11+1+2 = 17 tests réussis. #968 ouverte head `ca3dd1e84aef1284bc9a06e3ad4daa43429d7785`; #957 ouverte. Ne pas fusionner #969; reporter les corrections approuvées dans les PR propriétaires, revalider leurs SHA et main.
+- Les 4 PR de livraison originales restent inchangées: #962 95c69313, #964 5f6665b0, #965 e678f243, #966 1c0066d8. Ne pas refaire les 36 fichiers initialement identiques. Les cinq fichiers repris de #966 et les quatre corrections de #971 sont des candidats à transférer par le propriétaire des branches, après gates. Transférer les régressions avec leur source exacte, pas le commit combiné de recette entier.
+- TS-009 et TS-010 : candidats locaux non publiés; archive consolidée du 7 décembre, 29 tests ressources PDF + 27 gel + 17 événement = 73 tests isolés; WeasyPrint 68 vs version projet 63, pas de preuve ORM/PostgreSQL pour ces modules. Pas de sandbox complet, gel persistant, outbox durable ni projection métier. Ne pas refaire ces modules; qualifier leur intégration après les prérequis.
 
 États : TODO, IN_PROGRESS, BLOCKED, REVIEW, MERGED_PENDING_MAIN_CI, DONE. DONE exige PR fusionnée, CI main exacte verte et preuves/cleanup selon gouvernance. Une validation externe peut rester BLOCKED alors que les tâches indépendantes avancent.
 
@@ -13,12 +20,12 @@ Dernière mise à jour : 2026-12-03. Baseline main 9be21d0e4992e15a6f06b9aed6ded
 | TS-002 Licence et matériel Wacom | BLOCKED | Produit/contrat/matériel client à identifier |
 | TS-003 Menaces et conformité | IN_PROGRESS | [Modèle de menaces initial](08_TS003_THREAT_MODEL_DRAFT.md) ; revue technique et juridique à effectuer après TS-000 |
 | TS-004 Tenant foundation | IN_PROGRESS | [TS-004A classification proposée du schéma réel](10_TS004A_SCHEMA_OWNERSHIP.md) ;  [Inventaire et stratégie préparatoire](09_TS004_TENANT_MODEL_INVENTORY.md) ; brouillon #962 (contrat de contexte isolé, sans modèle ni migration) ; intégration après G0 et revue |
-| TS-005 Document revisions | TODO | 004 |
-| TS-006 Politiques et zones | TODO | 005,001 |
-| TS-007 Signature Core | TODO | 005,006 |
-| TS-008 Evidence Vault | TODO | 007,003 |
-| TS-009 PDF et gel éditeur | TODO | 005,007 |
-| TS-010 Audit/outbox métier | TODO | 007,008,009 |
+| TS-005 Document revisions | IN_PROGRESS | #964 brouillon, primitives SHA-256; corrections #971 testées; modèle, stockage immuable et verrouillage manquants; dépend 004 |
+| TS-006 Politiques et zones | IN_PROGRESS | #965 brouillon, règles pures; corrections #971 testées; politique persistante et intégration après 005/001 |
+| TS-007 Signature Core | IN_PROGRESS | #966 brouillon empilé, cycle/participants/challenge/transactions candidats; dépend 005/006, aucune activation |
+| TS-008 Evidence Vault | IN_PROGRESS | #966 brouillon, coffre/attestation/rétention/recovery candidats; recette #971 verte; autorisations, KMS, restauration et revue légale restent; dépend 007/003 |
+| TS-009 PDF et gel éditeur | IN_PROGRESS | préparation locale seulement: ressources PDF et gel; intégration bloquée par 005/007 |
+| TS-010 Audit/outbox métier | IN_PROGRESS | préparation locale seulement: contrat d'événement/déduplication; persistance atomique/retry/projections après 007/008/009 |
 | TS-011 Capture web universelle | TODO | 007,008,009 |
 | TS-012 Ink engine | TODO | 011 |
 | TS-013 Wacom STU natif | TODO | 012,002 (droits SDK/matériel),003 (données réelles) |
@@ -41,7 +48,7 @@ Dernière mise à jour : 2026-12-03. Baseline main 9be21d0e4992e15a6f06b9aed6ded
 | TS-030 API/SDK partenaires | TODO | 023,024,028,029 |
 | TS-031 Pilote et SaaS readiness | TODO | 016,020,021,023,028,029 (+022/024/025 si proposés; 027 si biométrie active; 030 si API publique) |
 
-G0–G7 : NON VALIDÉS ; preuves partielles de baseline backend/PDF disponibles, pas de recette du moteur TitanSign. La CI du commit de référence est une preuve de baseline GitHub, non une preuve de fonctionnement TitanSign.
+G0–G7 : NON VALIDÉS ; recette ciblée TitanSign #971 disponible, sans intégration runtime. La CI du commit de référence est une preuve de baseline GitHub, non une preuve d'activation TitanSign.
 
 ## Blockers et décisions attendues
 - Client : référence de licence et modèle exact du matériel Wacom, droit d'usage ERP et redistribution ; transmettre uniquement documentation expurgée, pas de clés.
@@ -69,5 +76,7 @@ G0–G7 : NON VALIDÉS ; preuves partielles de baseline backend/PDF disponibles,
 | 2026-12-03 | Responsable confirme Ergon = unique entreprise actuelle ; Titan et Hahitantsoa = activités ; #962 adapté à la résolution sans sélecteur | 95c6931373977d65ed60a9a5180a4a61b15e3d23 ; 14 scénarios écrits ; CI exacte à confirmer | [Politique V1 proposée](09_TS004_TENANT_MODEL_INVENTORY.md), aucune migration ni attribution automatique, G0 et revues ouverts |
 
 | 2026-12-03 | Responsable confirme finalisation ERP Ergon avant clonage vers SaaS générique location/événementiel ; CI révisée #962 verte | [CI 47186232606](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/47186232606), SHA 95c6931373977d65ed60a9a5180a4a61b15e3d23 ; [stratégie](00_MASTER_PLAN.md) | G0 ouvert ; revue ADR pour répartition des lots ; aucun clone ni activation |
+
+| 2026-12-07 | Recette consolidée #971; profil distant #970 en revue | 516 PASS, [CI 47797715641](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/47797715641) ; [CI gouvernance 47796939013](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/47796939013) | Qualification non acquise, G0/G1 ouverts; conserver les PR sources |
 
 Ajouter une ligne après chaque lot/PR. Mettre les preuves à jour au SHA réellement fusionné. Ne jamais cocher un gate sans rapport et approbation. Si un lot est bloqué, indiquer propriétaire de la décision, raison et prochain lot indépendant.
