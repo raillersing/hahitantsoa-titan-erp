@@ -1,0 +1,89 @@
+import json
+from datetime import timedelta
+from decimal import Decimal
+
+import pytest
+from django.utils import timezone
+
+from apps.customers.models import Customer
+from apps.documents.contract_revision_content import verify_contract_revision_chain
+from apps.documents.contract_revision_snapshot import freeze_new_dossier_revision
+from apps.documents.legacy_contract_evidence import inspect_legacy_contract_documents
+from apps.documents.models import DocumentInstance
+from apps.hahitantsoa.models import HahitantsoaEventDraft, HahitantsoaEventDraftLine
+from apps.inventory.models import InventoryItem
+from apps.reservations.models import ReservationDraft, ReservationDraftLine
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("scope", ["titan", "hahitantsoa"])
+def test_contract_revision_helpers_use_real_models_without_writes(scope, django_assert_num_queries):
+    customer = Customer.objects.create(display_name="Revision test customer")
+    item = InventoryItem.objects.create(name="Revision test item", kind="material")
+    start = timezone.now() + timedelta(days=10)
+    kwargs = {
+        "customer": customer,
+        "start_at": start,
+        "end_at": start + timedelta(hours=8),
+        "total_amount": Decimal("100.00"),
+        "required_deposit_amount": Decimal("25.00"),
+    }
+    if scope == "titan":
+        draft = ReservationDraft.objects.create(subtotal_amount=Decimal("100.00"), **kwargs)
+        ReservationDraftLine.objects.create(
+            reservation_draft=draft, inventory_item=item, quantity=2, unit_rental_price=50
+        )
+        owner = {"reservation_draft": draft}
+        key, kind = "titan.material_contract.v1", "material_contract"
+    else:
+        draft = HahitantsoaEventDraft.objects.create(
+            event_name="Revision test", logistics_amount=Decimal("100.00"), **kwargs
+        )
+        HahitantsoaEventDraftLine.objects.create(
+            event_draft=draft, inventory_item=item, quantity=2, unit_rental_price=50
+        )
+        owner = {"hahitantsoa_event_draft": draft}
+        key, kind = "hahitantsoa.contract.v1", "contract"
+    doc = DocumentInstance.objects.create(
+        **owner,
+        customer=customer,
+        template_key=key,
+        template_version="v1",
+        template_label="Revision test",
+        business_scope=scope,
+        document_type=kind,
+        reservation_public_reference=draft.public_reference,
+        reservation_status=draft.status,
+        customer_display_name=customer.display_name,
+        status="generated",
+        pdf_storage_path="synthetic-test.pdf",
+        pdf_generated_at=start,
+        pdf_content_checksum="a" * 64,
+    )
+    draft.refresh_from_db()
+    lines = list(draft.lines.select_related("inventory_item").filter(is_deleted=False))
+    docs = list(draft.document_instances.all())
+    before = draft.updated_at
+    with django_assert_num_queries(0):
+        snapshot = freeze_new_dossier_revision(
+            scope=scope,
+            draft=draft,
+            lines=lines,
+            terms={"caution_amount": "20.00"},
+            revision=1,
+            predecessor_sha256=None,
+        )
+        chain = verify_contract_revision_chain(
+            scope=scope, dossier_id=draft.pk, revisions=[snapshot]
+        )
+        legacy = inspect_legacy_contract_documents(scope=scope, draft=draft, documents=docs)
+    assert chain[0] == json.loads(snapshot[0])
+    assert chain[0]["content"]["lines"][0]["unit_rental_price"] == "50.00"
+    assert legacy["documents"][0]["document_id"] == str(doc.pk)
+    assert legacy["evidence_status"] == "legacy_unverified"
+    assert legacy["signature_marker"] == "missing"
+    draft.refresh_from_db()
+    assert draft.updated_at == before
+    assert draft.lines.count() == 1
+    assert draft.document_instances.count() == 1
+    assert draft.contract_signed_at is None
