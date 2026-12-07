@@ -476,6 +476,7 @@ export type HahitantsoaEventDraftLine = {
 };
 
 export type HahitantsoaEventDraft = {
+  prerequisite_status?: HahitantsoaEventDraftPrerequisiteStatus;
   bare_rental_composition?: BareRentalCompositionItem[];
   id: string;
   public_reference: string;
