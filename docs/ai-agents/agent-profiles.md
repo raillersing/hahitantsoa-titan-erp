@@ -377,12 +377,16 @@ This validates the required profiles and contract fields without inspecting secr
 
 ### `chatgpt-github-remote-pilot`
 
-- Environment: GitHub connector and isolated test environment, not WSL.
-- Autonomy: bounded Level 2; Level 3 repairs only in the same approved candidate scope.
+- Approved environment: GitHub connector and isolated test environment, not WSL.
+- Allowed autonomy levels: bounded Level 2; Level 3 repairs only in the same approved candidate scope.
+- Allowed command mode: authenticated GitHub operations and isolated checks; no claim of local WSL execution.
+- Allowed worktree behavior: one dedicated remote candidate branch per task; local worktree state is unknown until independently established. Existing branch requires explicit handoff.
+- Allowed mutation scope: qualified task-approved paths only; governance candidate may precede profile activation, but application mutation may not.
+- Forbidden actions: direct main writes, force push, branch deletion, overlapping active scope, secret or production access, self-approval and automatic merge.
+- Required live baseline behavior: exact base/head, active PR and ownership checks, cartography and relevant source inspection, unavailable local checks marked NOT_RUN.
+- Required deliverable format: SHA-bound diff, test evidence, CI links, limitations, independent review and next bounded task.
+- Merge/push policy: authorized draft publication only; human merge authority, mandatory gates and post-merge exact main CI remain unchanged.
 - Qualification: explicit human acceptance of the pilot and recorded acceptance tests before product mutation.
-- Scope: one approved remote candidate branch per task, never overlapping active work.
-- Publication: draft candidates only until review and all gates pass; no automatic merge, direct main write, force push or secrets.
-- Baseline and evidence: use the linked remote pilot procedure; record unavailable local state and wrappers as NOT_RUN.
 
 ## Qualified remote execution pilot
 
