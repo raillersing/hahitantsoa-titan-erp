@@ -7,6 +7,8 @@ migration, distinct runtime role and controlled retention/rotation are required.
 
 import re
 
+_AUDIT_TABLE = "signatures_signatureevidenceaccessevent"
+
 _SCHEMA = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 _TABLES = (
     "signatures_signatureconsumptionreceipt",
@@ -83,7 +85,11 @@ def require_evidence_runtime_privileges(cursor, *, schema: str, runtime_role: st
     against trusted catalog state and prevent concurrent privilege changes.
     This is not a general database security audit or actor authorization check.
     """
-    # Reuse identifier validation, but never execute the generated grants here.
+    _require_runtime_privileges(cursor, schema, runtime_role, _TABLES, allow_read=True)
+
+
+def _require_runtime_privileges(cursor, schema, runtime_role, tables, *, allow_read):
+    # Validate identifiers without executing generated grants.
     evidence_runtime_grant_statements(schema, runtime_role)
     cursor.execute(
         """
@@ -119,7 +125,7 @@ def require_evidence_runtime_privileges(cursor, *, schema: str, runtime_role: st
     if namespace is None or namespace[1] or not namespace[2] or any(namespace[3:]):
         raise EvidencePrivilegeError("evidence_runtime_schema_unsafe")
 
-    for table in _TABLES:
+    for table in tables:
         cursor.execute(
             """
             SELECT c.oid, c.relowner = %s
@@ -142,10 +148,49 @@ def require_evidence_runtime_privileges(cursor, *, schema: str, runtime_role: st
                    pg_catalog.has_any_column_privilege(%s, %s, 'UPDATE, REFERENCES'),
                    pg_catalog.has_any_column_privilege(
                        %s, %s, 'SELECT WITH GRANT OPTION, INSERT WITH GRANT OPTION'
-                   )
+                   ),
+                   pg_catalog.has_any_column_privilege(%s, %s, 'SELECT')
             """,
-            [role_oid, target[0]] * 5,
+            [role_oid, target[0]] * 6,
         )
         privileges = cursor.fetchone()
-        if privileges is None or not all(privileges[:2]) or any(privileges[2:]):
+        if (
+            privileges is None
+            or privileges[0] != allow_read
+            or not privileges[1]
+            or any(privileges[2:5])
+            or privileges[5] != allow_read
+        ):
             raise EvidencePrivilegeError("evidence_runtime_table_unsafe")
+
+
+def audit_guard_statements(schema: str) -> tuple[str, ...]:
+    """Candidate statement-level guards for the separate access audit table."""
+    if not isinstance(schema, str) or not _SCHEMA.fullmatch(schema):
+        raise ValueError("Invalid evidence schema")
+    namespace = f'"{schema}"'
+    function = f'{namespace}."ts_reject_audit_mutation"'
+    return (
+        f"CREATE FUNCTION {function}() RETURNS trigger LANGUAGE plpgsql AS $$ "
+        "BEGIN RAISE EXCEPTION 'TitanSign audit is append-only' "
+        "USING ERRCODE = '55000'; END; $$",
+        "CREATE TRIGGER ts_audit_append_only BEFORE UPDATE OR DELETE OR TRUNCATE "
+        f'ON {namespace}."{_AUDIT_TABLE}" FOR EACH STATEMENT EXECUTE FUNCTION {function}()',
+    )
+
+
+def audit_writer_grant_statements(schema: str, writer_role: str) -> tuple[str, ...]:
+    """Prepare explicit INSERT-only privileges; never execute DDL automatically."""
+    schema_grants = evidence_runtime_grant_statements(schema, writer_role)[:2]
+    target = f'"{schema}"."{_AUDIT_TABLE}"'
+    role = f'"{writer_role}"'
+    return (
+        *schema_grants,
+        f"REVOKE ALL PRIVILEGES ON TABLE {target} FROM PUBLIC, {role}",
+        f"GRANT INSERT ON TABLE {target} TO {role}",
+    )
+
+
+def require_audit_writer_privileges(cursor, *, schema: str, writer_role: str) -> None:
+    """Reject unsafe effective privileges on the audit table, including column reads."""
+    _require_runtime_privileges(cursor, schema, writer_role, (_AUDIT_TABLE,), allow_read=False)

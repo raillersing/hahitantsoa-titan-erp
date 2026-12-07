@@ -49,8 +49,9 @@ from apps.signatures.evidence_keys import KeyState, ScopedWrappingKey, decrypt_w
 from apps.signatures.evidence_access import EvidenceReadGrant
 from apps.signatures.evidence_storage import read_authorized_evidence, read_staged_evidence
 from apps.signatures.evidence_guards import (
-    EvidencePrivilegeError, evidence_guard_statements, evidence_runtime_grant_statements,
-    require_evidence_runtime_privileges,
+    EvidencePrivilegeError, audit_guard_statements, audit_writer_grant_statements,
+    evidence_guard_statements, evidence_runtime_grant_statements,
+    require_audit_writer_privileges, require_evidence_runtime_privileges,
 )
 from apps.signatures.idempotency import completion_fingerprint
 from apps.signatures.lifecycle import SignatureLifecycleError
@@ -561,6 +562,72 @@ try:
         cursor.execute('SELECT 1 FROM pg_roles WHERE rolname = %s', [role])
         assert cursor.fetchone() is None
     assert SignatureEvidenceEnvelope.objects.count() == 2
+
+    with transaction.atomic():
+        with primary.cursor() as cursor:
+            for statement in audit_guard_statements(schema):
+                cursor.execute(statement)
+    audit_table = primary.ops.quote_name(SignatureEvidenceAccessEvent._meta.db_table)
+    for statement in (
+        f'UPDATE {audit_table} SET outcome = outcome',
+        f'DELETE FROM {audit_table}',
+        f'TRUNCATE {audit_table}',
+    ):
+        try:
+            with transaction.atomic():
+                with primary.cursor() as cursor:
+                    cursor.execute(statement)
+        except DatabaseError as exc:
+            assert getattr(exc.__cause__, 'sqlstate', None) == '55000', str(exc)
+        else:
+            raise AssertionError('Audit mutation accepted')
+
+    writer = 'ts_audit_' + uuid4().hex
+    with transaction.atomic():
+        with primary.cursor() as cursor:
+            cursor.execute(
+                f'CREATE ROLE "{writer}" NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE '
+                'NOINHERIT NOREPLICATION NOBYPASSRLS'
+            )
+            for statement in audit_writer_grant_statements(schema, writer):
+                cursor.execute(statement)
+            require_audit_writer_privileges(cursor, schema=schema, writer_role=writer)
+        with transaction.atomic():
+            with primary.cursor() as cursor:
+                cursor.execute(f'GRANT SELECT (outcome) ON {audit_table} TO "{writer}"')
+                try:
+                    require_audit_writer_privileges(cursor, schema=schema, writer_role=writer)
+                except EvidencePrivilegeError:
+                    pass
+                else:
+                    raise AssertionError('Audit writer column read accepted')
+            transaction.set_rollback(True)
+
+        with primary.cursor() as cursor:
+            cursor.execute(f'SET LOCAL ROLE "{writer}"')
+        # Use the real ORM insert path under the restricted role.
+        SignatureEvidenceAccessEvent.objects.create(attempt_id=uuid4(), outcome='attempt')
+        for statement in (
+            f'SELECT * FROM {audit_table}',
+            f'UPDATE {audit_table} SET outcome = outcome',
+            f'DELETE FROM {audit_table}',
+            f'TRUNCATE {audit_table}',
+            f'ALTER TABLE {audit_table} DISABLE TRIGGER ts_audit_append_only',
+            f'DROP TABLE {audit_table}',
+        ):
+            try:
+                with transaction.atomic():
+                    with primary.cursor() as cursor:
+                        cursor.execute(statement)
+            except DatabaseError as exc:
+                assert getattr(exc.__cause__, 'sqlstate', None) == '42501', str(exc)
+            else:
+                raise AssertionError('Audit writer exceeded permissions')
+        with primary.cursor() as cursor:
+            cursor.execute('RESET ROLE')
+        assert SignatureEvidenceAccessEvent.objects.count() == 14
+        transaction.set_rollback(True)
+    assert SignatureEvidenceAccessEvent.objects.count() == 13
 
     request.refresh_from_db()
     assert request.state == 'in_progress'  # No finalization from a staged reference.
