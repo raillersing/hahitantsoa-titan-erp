@@ -1,6 +1,10 @@
 import pytest
 
-from apps.signatures.evidence_guards import evidence_runtime_grant_statements
+from apps.signatures.evidence_guards import (
+    audit_guard_statements,
+    audit_writer_grant_statements,
+    evidence_runtime_grant_statements,
+)
 
 
 def test_runtime_grants_are_scoped_and_read_insert_only():
@@ -25,3 +29,32 @@ def test_invalid_runtime_role_rejected(role):
 def test_invalid_schema_rejected(schema):
     with pytest.raises(ValueError, match="Invalid evidence schema"):
         evidence_runtime_grant_statements(schema, "ts_runtime")
+
+
+def test_audit_writer_grants_only_insert():
+    statements = audit_writer_grant_statements("ts_schema", "ts_writer")
+    assert len(statements) == 4
+    assert statements[-1].startswith("GRANT INSERT ON TABLE")
+    assert "signatureevidenceaccessevent" in statements[-1]
+    assert "SELECT" not in statements[-1]
+
+
+def test_audit_guard_covers_three_mutations():
+    statements = audit_guard_statements("ts_schema")
+    assert len(statements) == 2
+    assert "BEFORE UPDATE OR DELETE OR TRUNCATE" in statements[1]
+    assert "signatureevidenceaccessevent" in statements[1]
+
+
+@pytest.mark.parametrize("schema", ["", "x.y", 'x"y', None])
+def test_invalid_audit_schema_rejected(schema):
+    with pytest.raises(ValueError, match="Invalid evidence schema"):
+        audit_guard_statements(schema)
+    with pytest.raises(ValueError, match="Invalid evidence schema"):
+        audit_writer_grant_statements(schema, "ts_writer")
+
+
+@pytest.mark.parametrize("role", ["public", "pg_read_all_data", "", "a;drop"])
+def test_invalid_audit_writer_rejected(role):
+    with pytest.raises(ValueError, match="Invalid evidence runtime role"):
+        audit_writer_grant_statements("ts_schema", role)
