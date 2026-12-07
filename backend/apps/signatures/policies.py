@@ -37,7 +37,7 @@ def validate_policy_snapshot(
     policy: SignaturePolicySnapshot, *, page_count: int
 ) -> SignaturePolicySnapshot:
     """Check a frozen candidate policy against the exact document page count."""
-    if not _valid_identifier(policy.policy_key):
+    if not isinstance(policy, SignaturePolicySnapshot) or not _valid_identifier(policy.policy_key):
         raise SignaturePolicyError("Invalid policy key.")
     if type(policy.version) is not int or policy.version < 1:
         raise SignaturePolicyError("Invalid policy version.")
@@ -80,7 +80,11 @@ def require_same_policy(
     *, frozen: SignaturePolicySnapshot, candidate: SignaturePolicySnapshot
 ) -> None:
     """Reject substitutions, including altered content under the same version."""
-    if frozen != candidate:
+    if (
+        not isinstance(frozen, SignaturePolicySnapshot)
+        or not isinstance(candidate, SignaturePolicySnapshot)
+        or frozen != candidate
+    ):
         raise SignaturePolicyError("Signature policy changed.")
 
 
@@ -89,7 +93,13 @@ def require_signature_method(
 ) -> str:
     """Require an explicitly chosen, allowed and available method; never fallback."""
     if (
-        not _valid_identifier(requested_method)
+        not isinstance(rule, SignatureRoleRule)
+        or not _valid_identifier(rule.role)
+        or type(rule.allowed_methods) is not frozenset
+        or type(available_methods) is not frozenset
+        or any(not _valid_identifier(method) for method in rule.allowed_methods)
+        or any(not _valid_identifier(method) for method in available_methods)
+        or not _valid_identifier(requested_method)
         or requested_method not in rule.allowed_methods
         or requested_method not in available_methods
     ):

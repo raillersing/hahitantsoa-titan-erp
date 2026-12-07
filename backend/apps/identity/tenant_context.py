@@ -42,10 +42,30 @@ def resolve_tenant_context(
     employee policy. Titan and Hahitantsoa are business scopes, not tenants.
     No default tenant, staff bypass, role grant or resource access is inferred.
     """
-    if authenticated_user_id is None or user_active is not True:
+    if (
+        type(authenticated_user_id) is not int
+        or authenticated_user_id <= 0
+        or user_active is not True
+        or not isinstance(memberships, Sequence)
+        or isinstance(memberships, (str, bytes, bytearray))
+        or (
+            requested_tenant_id is not None
+            and (not isinstance(requested_tenant_id, UUID) or not requested_tenant_id.int)
+        )
+    ):
         raise TenantContextDenied("Tenant context unavailable.")
 
-    if any(record.user_id != authenticated_user_id for record in memberships):
+    # Validate every record, including inactive historical memberships.
+    if any(
+        not isinstance(record, TenantMembershipFacts)
+        or type(record.user_id) is not int
+        or record.user_id != authenticated_user_id
+        or not isinstance(record.tenant_id, UUID)
+        or not record.tenant_id.int
+        or type(record.tenant_active) is not bool
+        or type(record.membership_active) is not bool
+        for record in memberships
+    ):
         raise TenantContextDenied("Tenant context unavailable.")
 
     active = [record for record in memberships if record.membership_active is True]
