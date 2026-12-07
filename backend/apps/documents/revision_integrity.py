@@ -34,6 +34,8 @@ def fingerprint_artifact(stream: BinaryIO, *, max_bytes: int) -> ArtifactFingerp
         chunk = stream.read(read_size)
         if not isinstance(chunk, bytes):
             raise RevisionIntegrityError("Expected a binary artifact stream.")
+        if len(chunk) > read_size:
+            raise RevisionIntegrityError("Artifact stream exceeded requested read size.")
         if not chunk:
             break
         size += len(chunk)
@@ -52,7 +54,8 @@ def verify_artifact(
 ) -> ArtifactFingerprint:
     """Reject a missing, malformed or mismatched server-owned fingerprint."""
     if (
-        not isinstance(expected.sha256_hex, str)
+        not isinstance(expected, ArtifactFingerprint)
+        or not isinstance(expected.sha256_hex, str)
         or len(expected.sha256_hex) != 64
         or any(char not in "0123456789abcdef" for char in expected.sha256_hex)
         or type(expected.size_bytes) is not int

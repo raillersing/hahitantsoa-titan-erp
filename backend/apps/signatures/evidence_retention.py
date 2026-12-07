@@ -1,7 +1,7 @@
 """Conservative draft retention decisions for trusted, resolved policy facts."""
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import StrEnum
 from uuid import UUID
 
@@ -44,9 +44,13 @@ def assess_retention(
         or not policy.version.strip()
         or not isinstance(policy.retain_until, datetime)
         or not isinstance(now, datetime)
-        or policy.retain_until.utcoffset() is None
-        or now.utcoffset() is None
-        or now < policy.retain_until
     ):
+        return RetentionDecision.RETAIN
+    try:
+        if now.utcoffset() is None or policy.retain_until.utcoffset() is None:
+            return RetentionDecision.RETAIN
+        if now.astimezone(UTC) < policy.retain_until.astimezone(UTC):
+            return RetentionDecision.RETAIN
+    except (OverflowError, ValueError):
         return RetentionDecision.RETAIN
     return RetentionDecision.REVIEW_ELIGIBLE
