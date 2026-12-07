@@ -62,3 +62,36 @@ def freeze_contract_revision_content(
         "utf-8"
     )
     return frozen, hashlib.sha256(frozen).hexdigest()
+
+
+def verify_contract_revision_chain(*, scope, dossier_id, revisions):
+    """Read an ordered V1..Vn chain; verify structure only, never signature or effectiveness.
+
+    Entries are (canonical bytes, stored SHA-256). The caller supplies all entries from
+    trusted persistence, not a client-chosen subset. Empty history is not evidence.
+    """
+    if scope not in ("titan", "hahitantsoa") or not isinstance(dossier_id, UUID):
+        raise ValueError("Invalid chain identity.")
+    predecessor = None
+    verified = []
+    for number, (frozen, digest) in enumerate(revisions, start=1):
+        if type(frozen) is not bytes or not isinstance(digest, str):
+            raise ValueError("Invalid stored contract content.")
+        if hashlib.sha256(frozen).hexdigest() != digest:
+            raise ValueError("Contract digest mismatch.")
+        try:
+            payload = json.loads(frozen.decode("utf-8"))
+            canonical, expected_digest = freeze_contract_revision_content(
+                scope=scope,
+                dossier_id=dossier_id,
+                revision=number,
+                predecessor_sha256=predecessor,
+                content=payload["content"],
+            )
+        except (ValueError, TypeError, KeyError, UnicodeError, RecursionError) as error:
+            raise ValueError("Invalid contract revision payload.") from error
+        if canonical != frozen or expected_digest != digest:
+            raise ValueError("Contract chain identity or predecessor mismatch.")
+        verified.append(payload)
+        predecessor = digest
+    return tuple(verified)
