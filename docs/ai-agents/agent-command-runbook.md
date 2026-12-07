@@ -1114,3 +1114,7 @@ agents have consulted the current application cartography:
   wrapper for cleaning up agent CI Docker resources. Use it instead of raw
   `docker compose down` or `docker stop` to avoid accidentally affecting n8n or
   non-ERP resources.
+
+## Qualified remote execution pilot
+
+The [ChatGPT remote development pilot](chatgpt-remote-pilot.md) defines the sole bounded exception to local worktree and pre-publication command requirements for the explicitly qualified remote profile. Until human acceptance, the existing execution rules remain in force. Mandatory review, exact-SHA CI, business/security gates and human merge control are unchanged.

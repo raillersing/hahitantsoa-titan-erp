@@ -374,3 +374,16 @@ bash scripts/dev/erp-agent-profile-validate
 ```
 
 This validates the required profiles and contract fields without inspecting secrets.
+
+### `chatgpt-github-remote-pilot`
+
+- Environment: GitHub connector and isolated test environment, not WSL.
+- Autonomy: bounded Level 2; Level 3 repairs only in the same approved candidate scope.
+- Qualification: explicit human acceptance of the pilot and recorded acceptance tests before product mutation.
+- Scope: one approved remote candidate branch per task, never overlapping active work.
+- Publication: draft candidates only until review and all gates pass; no automatic merge, direct main write, force push or secrets.
+- Baseline and evidence: use the linked remote pilot procedure; record unavailable local state and wrappers as NOT_RUN.
+
+## Qualified remote execution pilot
+
+The [ChatGPT remote development pilot](chatgpt-remote-pilot.md) defines the sole bounded exception to local worktree and pre-publication command requirements for the explicitly qualified remote profile. Until human acceptance, the existing execution rules remain in force. Mandatory review, exact-SHA CI, business/security gates and human merge control are unchanged.

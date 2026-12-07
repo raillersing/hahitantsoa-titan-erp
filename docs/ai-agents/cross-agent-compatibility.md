@@ -57,3 +57,7 @@ A non-Codex agent is not mutation-capable by default. Promotion requires all of:
 - acceptance-test evidence from
   [cross-agent-acceptance-tests.md](cross-agent-acceptance-tests.md);
 - unchanged secret, baseline, and CI gate discipline.
+
+## Qualified remote execution pilot
+
+The [ChatGPT remote development pilot](chatgpt-remote-pilot.md) defines the sole bounded exception to local worktree and pre-publication command requirements for the explicitly qualified remote profile. Until human acceptance, the existing execution rules remain in force. Mandatory review, exact-SHA CI, business/security gates and human merge control are unchanged.

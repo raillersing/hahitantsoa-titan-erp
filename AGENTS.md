@@ -49,7 +49,7 @@ Never weaken a higher-priority rule to satisfy a lower-priority request.
 The official system is defined in [`docs/ai-agents/README.md`](docs/ai-agents/README.md).
 No other agent roster or prompt collection is authoritative.
 
-- Use Codex and Codex subagents only.
+- Use Codex and Codex subagents by default; the explicitly qualified ChatGPT remote pilot is a bounded alternative under the linked pilot policy.
 - Use native Codex subagents when available.
 - If native Codex subagents are unavailable, execute the same roles sequentially in
   Codex.
@@ -336,3 +336,7 @@ After each PR, record durable lessons when useful: mistakes, false positives, mi
 tests, unclear scope, repeated environment failures, and new guardrails. Improve the
 relevant official agent document later in a separate small PR. See
 [`skill-improvement-loop.md`](docs/ai-agents/skill-improvement-loop.md).
+
+## Qualified remote execution pilot
+
+The [ChatGPT remote development pilot](docs/ai-agents/chatgpt-remote-pilot.md) defines the sole bounded exception to local worktree and pre-publication command requirements for the explicitly qualified remote profile. Until human acceptance, the existing execution rules remain in force. Mandatory review, exact-SHA CI, business/security gates and human merge control are unchanged.
