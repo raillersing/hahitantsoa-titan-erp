@@ -52,8 +52,10 @@ from apps.signatures.evidence_guards import (
     EvidencePrivilegeError, audit_guard_statements, audit_writer_grant_statements,
     evidence_guard_statements, evidence_runtime_grant_statements,
     require_audit_writer_privileges, require_evidence_runtime_privileges,
+    require_evidence_append_only_guards,
 )
 from apps.signatures.idempotency import completion_fingerprint
+from apps.signatures.evidence_recovery import inspect_evidence_page
 from apps.signatures.lifecycle import SignatureLifecycleError
 from apps.signatures.models import (
     SignatureConsumptionReceipt, SignatureEvidenceEnvelope, SignatureParticipant, SignatureRecord,
@@ -420,6 +422,16 @@ try:
     session.refresh_from_db()
     assert session.state == 'consumed' and now <= session.consumed_at < end
     with transaction.atomic():
+        SignatureSession.objects.filter(pk=second_session.pk).update(
+            state='consumed', consumed_at=now,
+        )
+        first = inspect_evidence_page(tenant_id=request.tenant_id, limit=1)
+        assert first.next_cursor is not None
+        last = inspect_evidence_page(tenant_id=request.tenant_id, after=first.next_cursor, limit=1)
+        assert last.next_cursor is None
+        assert first.findings + last.findings == ((second_session.pk, 'missing_receipt'),)
+        transaction.set_rollback(True)
+    with transaction.atomic():
         try:
             stage_signature_record(
                 **second_facts, evidence=reference, artifact=artifact, key_provider=key_provider,
@@ -567,6 +579,7 @@ try:
         with primary.cursor() as cursor:
             for statement in audit_guard_statements(schema):
                 cursor.execute(statement)
+            require_evidence_append_only_guards(cursor, schema=schema)
     audit_table = primary.ops.quote_name(SignatureEvidenceAccessEvent._meta.db_table)
     for statement in (
         f'UPDATE {audit_table} SET outcome = outcome',
@@ -629,6 +642,8 @@ try:
         transaction.set_rollback(True)
     assert SignatureEvidenceAccessEvent.objects.count() == 13
 
+    assert not inspect_evidence_page(tenant_id=request.tenant_id, limit=1).findings
+    assert inspect_evidence_page(tenant_id=uuid4()).next_cursor is None
     request.refresh_from_db()
     assert request.state == 'in_progress'  # No finalization from a staged reference.
 finally:
