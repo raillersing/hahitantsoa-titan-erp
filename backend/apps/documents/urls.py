@@ -23,6 +23,7 @@ from apps.documents.views import (
     TitanProformaDraftPreviewAPIView,
     UploadedAttachmentDetailAPIView,
     UploadedAttachmentDownloadAPIView,
+    UploadedAttachmentLibraryAPIView,
     UploadedAttachmentListCreateAPIView,
 )
 
@@ -31,6 +32,11 @@ urlpatterns = [
         "attachments/",
         UploadedAttachmentListCreateAPIView.as_view(),
         name="uploaded-attachment-list-create",
+    ),
+    path(
+        "attachments/library/",
+        UploadedAttachmentLibraryAPIView.as_view(),
+        name="uploaded-attachment-library",
     ),
     path(
         "attachments/<uuid:id>/",

@@ -112,7 +112,7 @@ async function login(page: Page, evidence: RuntimeEvidence) {
   await page.goto('/#documents');
   await expect(page.getByRole('heading', { name: 'Connexion opérateur' })).toBeVisible();
   await page.getByRole('textbox', { name: 'Nom d’utilisateur' }).fill(username);
-  await page.getByLabel('Mot de passe').fill(password);
+  await page.getByLabel('Mot de passe', { exact: true }).fill(password);
   const notificationsLoaded = waitForUnreadNotifications(page, evidence);
   await page.getByRole('button', { name: 'Se connecter' }).click();
   await expect(page.getByRole('heading', { name: 'Documents', exact: true })).toBeVisible({ timeout: 15_000 });
@@ -155,7 +155,7 @@ test('recette réelle: expiration de session redirige sans fallback métier', as
   const evidence = collectRuntimeEvidence(page);
   await page.goto('/#profile');
   await page.getByRole('textbox', { name: 'Nom d’utilisateur' }).fill(username);
-  await page.getByLabel('Mot de passe').fill(password);
+  await page.getByLabel('Mot de passe', { exact: true }).fill(password);
   const notificationsLoaded = waitForUnreadNotifications(page, evidence);
   await page.getByRole('button', { name: 'Se connecter' }).click();
   await expect(page.getByRole('heading', { name: 'Profil utilisateur', level: 1 })).toBeVisible({ timeout: 15_000 });
@@ -234,7 +234,7 @@ test('R5 réel : reprise privée sur un autre appareil, fichiers et conflit de d
     await page.goto('/#reservation-new');
     await expect(page.getByRole('heading', { name: 'Connexion opérateur' })).toBeVisible();
     await page.getByRole('textbox', { name: 'Nom d’utilisateur' }).fill('admin');
-    await page.getByLabel('Mot de passe').fill('admin');
+    await page.getByLabel('Mot de passe', { exact: true }).fill('admin');
     await page.getByRole('button', { name: 'Se connecter' }).click();
     await expect(page.getByRole('heading', { name: 'Parcours de réservation en cours', exact: true }).or(page.getByRole('heading', { name: 'Assistant de Création', exact: true }))).toBeVisible();
     return { context, page, evidence };
@@ -246,8 +246,11 @@ test('R5 réel : reprise privée sur un autre appareil, fichiers et conflit de d
   });
   try {
     const first = await openOperator();
-    const fresh = first.page.getByRole('button', { name: 'Nouvelle réservation', exact: true });
-    if (await fresh.isVisible()) await fresh.click();
+    const recovery = first.page.getByRole('dialog', { name: 'Parcours de réservation en cours' });
+    if (await recovery.isVisible()) {
+      await recovery.getByRole('button', { name: /Nouvelle réservation$/ }).click();
+    }
+    await expect(first.page.getByRole('heading', { name: 'Assistant de Création', exact: true })).toBeVisible();
     await first.page.getByText('Commencer par le client', { exact: true }).click();
     await first.page.getByRole('button', { name: 'Nouveau client', exact: true }).click();
     await first.page.getByPlaceholder('Ex: Jean Dupont').fill(marker);

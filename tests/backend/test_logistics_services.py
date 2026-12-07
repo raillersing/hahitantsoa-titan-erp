@@ -3,10 +3,13 @@ from datetime import datetime, timedelta
 
 import pytest
 from django.utils import timezone
+from document_gate_fixtures import prepare_paid_dossier
 
 from apps.customers.models import Customer
 from apps.documents.models import DocumentInstance, DocumentInstanceStatus
+from apps.hahitantsoa.models import HahitantsoaEventDraft, HahitantsoaEventDraftLine
 from apps.inventory.models import InventoryItem, InventoryStockMovement, InventoryStockMovementType
+from apps.inventory.services import InventoryStockMovementError, issue_delivery_note_stock
 from apps.logistics.models import (
     LogisticsEvent,
     LogisticsEventItemLine,
@@ -23,7 +26,7 @@ from apps.logistics.services import (
     transition_logistics_event_status,
     update_logistics_event,
 )
-from apps.reservations.models import ReservationDraft
+from apps.reservations.models import ReservationDraft, ReservationDraftLine
 
 pytestmark = pytest.mark.django_db
 
@@ -147,12 +150,25 @@ def handover_event():
     )
 
 
+def _confirm_draft_for_preparation(draft, actor):
+    now = timezone.now()
+    draft.status = "confirmed"
+    draft.contract_signed_at = now
+    draft.contract_signed_by = actor
+    draft.required_deposit_received_at = now
+    draft.required_deposit_received_by = actor
+    draft.confirmed_at = now
+    draft.confirmed_by = actor
+    draft.save()
+
+
 def test_create_preparation_event_success():
     from django.contrib.auth import get_user_model
 
     User = get_user_model()
     actor = User.objects.create_user(username="staff_prep", password="p", is_staff=True)
     draft = _reservation_draft()
+    _confirm_draft_for_preparation(draft, actor)
     event = create_logistics_event(
         actor=actor,
         reservation_draft=draft,
@@ -160,6 +176,21 @@ def test_create_preparation_event_success():
     )
     assert event.event_type == LogisticsEventType.PREPARATION
     assert event.status == LogisticsEventStatus.PLANNED
+
+
+def test_preparation_rejects_unconfirmed_dossiers(django_user_model):
+    from apps.hahitantsoa.models import HahitantsoaEventDraft
+
+    actor = django_user_model.objects.create_user(username="prep-blocked", is_staff=True)
+    titan = _reservation_draft()
+    hahitantsoa = HahitantsoaEventDraft.objects.create(
+        customer=titan.customer, event_name="Proforma", start_at=titan.start_at, end_at=titan.end_at
+    )
+    for kwargs in ({"reservation_draft": titan}, {"hahitantsoa_event_draft": hahitantsoa}):
+        with pytest.raises(LogisticsServiceError) as error:
+            create_logistics_event(actor=actor, event_type=LogisticsEventType.PREPARATION, **kwargs)
+        assert error.value.code == "preparation_requires_confirmed_reservation"
+    assert not LogisticsEvent.objects.exists()
 
 
 def test_create_event_defaults_to_previous_working_day():
@@ -191,6 +222,7 @@ def test_delivery_note_issuance_creates_one_outbound_movement_and_updates_stock(
     User = get_user_model()
     actor = User.objects.create_user(username="staff_dispatch", password="p", is_staff=True)
     draft = _reservation_draft()
+    prepare_paid_dossier(draft, actor=actor, invoice=True)
     item = InventoryItem.objects.create(
         name="Chaise",
         kind="material",
@@ -236,6 +268,7 @@ def test_delivery_note_issuance_rejects_insufficient_stock_without_movement():
     User = get_user_model()
     actor = User.objects.create_user(username="staff_no_stock", password="p", is_staff=True)
     draft = _reservation_draft()
+    prepare_paid_dossier(draft, actor=actor, invoice=True)
     item = InventoryItem.objects.create(
         name="Table",
         kind="material",
@@ -290,6 +323,7 @@ def test_preparation_full_lifecycle():
     User = get_user_model()
     actor = User.objects.create_user(username="staff_prep_lc", password="p", is_staff=True)
     draft = _reservation_draft()
+    _confirm_draft_for_preparation(draft, actor)
     event = create_logistics_event(
         actor=actor, reservation_draft=draft, event_type=LogisticsEventType.PREPARATION
     )
@@ -561,6 +595,7 @@ def completed_handover_event():
     User = get_user_model()
     actor = User.objects.create_user(username="staff_ho", password="p", is_staff=True)
     draft = _reservation_draft()
+    prepare_paid_dossier(draft, actor=actor, invoice=True)
     event = create_logistics_event(
         actor=actor,
         reservation_draft=draft,
@@ -687,3 +722,70 @@ def test_complete_passation_reuses_preparation_document(completed_handover_event
         template_key="shared.preparation_sheet.v1",
     ).id
     assert preparation_id
+
+
+@pytest.mark.parametrize("domain", ["titan", "hahitantsoa"])
+@pytest.mark.parametrize(
+    ("scenario", "expected_code"),
+    [
+        ("html_only", "stock_issue_requires_issued_delivery_note"),
+        ("voided", "stock_issue_requires_issued_delivery_note"),
+        ("unconfirmed", "document_requires_confirmed_reservation"),
+        ("no_invoice", "delivery_requires_issued_invoice"),
+        ("valid", None),
+    ],
+)
+def test_direct_delivery_stock_issue_rechecks_document_gate(
+    django_user_model, domain, scenario, expected_code
+):
+    actor = django_user_model.objects.create_user(username="stock-gate", is_staff=True)
+    now = timezone.now()
+    item = InventoryItem.objects.create(
+        name="Stock gate chair", kind="material", reported_inventory_quantity=5
+    )
+    if domain == "titan":
+        draft = _reservation_draft()
+        scope = {"reservation_draft": draft}
+        ReservationDraftLine.objects.create(
+            reservation_draft=draft, inventory_item=item, quantity=2
+        )
+    else:
+        draft = HahitantsoaEventDraft.objects.create(
+            customer=Customer.objects.create(display_name="Stock gate client"),
+            event_name="Stock gate event",
+            start_at=now + timedelta(days=2),
+            end_at=now + timedelta(days=3),
+        )
+        scope = {"hahitantsoa_event_draft": draft}
+        HahitantsoaEventDraftLine.objects.create(event_draft=draft, inventory_item=item, quantity=2)
+    if scenario != "unconfirmed":
+        prepare_paid_dossier(draft, actor=actor, invoice=scenario != "no_invoice")
+    document = DocumentInstance.objects.create(
+        **scope,
+        customer=draft.customer,
+        template_key=f"{domain}.delivery_note.v1",
+        document_type="delivery_note",
+        business_scope=domain,
+        status="voided" if scenario == "voided" else "generated",
+        voided_at=now if scenario == "voided" else None,
+        voided_by=actor if scenario == "voided" else None,
+        document_reference="TEST-STOCK-GATE",
+        reservation_public_reference=draft.public_reference,
+        reservation_status=draft.status,
+        pdf_generated_at=None if scenario == "html_only" else now,
+        pdf_storage_path="" if scenario == "html_only" else "test/delivery-note.pdf",
+        pdf_content_checksum="" if scenario == "html_only" else "a" * 64,
+    )
+    movements = InventoryStockMovement.objects.filter(document_instance=document)
+    if expected_code is not None:
+        with pytest.raises(InventoryStockMovementError) as exc:
+            issue_delivery_note_stock(document_instance=document, actor=actor)
+        assert exc.value.code == expected_code
+        assert not movements.exists()
+    else:
+        first = issue_delivery_note_stock(document_instance=document, actor=actor)
+        second = issue_delivery_note_stock(document_instance=document, actor=actor)
+        assert len(first) == len(second) == 1
+        assert first[0].pk == second[0].pk
+        assert movements.count() == 1
+        assert movements.get().quantity == 2

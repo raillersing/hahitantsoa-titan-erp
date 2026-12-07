@@ -13,6 +13,7 @@ from apps.reservations.views import (
     ReservationDraftListCreateAPIView,
     ReservationDraftMarkContractSignedAPIView,
     ReservationDraftMarkRequiredDepositReceivedAPIView,
+    ReservationDraftProformaRequestAPIView,
     ReservationDraftRetrieveAPIView,
     ReservationDraftSoftDeleteAPIView,
     ReservationDraftUpdateReferenceAPIView,
@@ -33,6 +34,11 @@ from apps.reservations.wizard_views import (
 )
 
 urlpatterns = [
+    path(
+        "api/v1/reservations/drafts/<uuid:pk>/proforma-request/",
+        ReservationDraftProformaRequestAPIView.as_view(),
+        name="reservations-proforma-request",
+    ),
     path(
         "api/v1/reservations/drafts/<uuid:pk>/update-reference/",
         ReservationDraftUpdateReferenceAPIView.as_view(),

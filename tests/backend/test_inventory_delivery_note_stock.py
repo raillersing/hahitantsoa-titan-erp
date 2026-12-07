@@ -2,6 +2,7 @@ from datetime import timedelta
 
 import pytest
 from django.utils import timezone
+from document_gate_fixtures import prepare_paid_dossier
 
 from apps.customers.models import Customer
 from apps.documents.models import DocumentInstance, DocumentInstanceStatus
@@ -19,8 +20,9 @@ def _actor(django_user_model):
     )
 
 
-def _document(*, draft=None, event=None):
+def _document(*, actor, draft=None, event=None):
     owner = draft or event
+    prepare_paid_dossier(owner, actor=actor, invoice=True)
     return DocumentInstance.objects.create(
         reservation_draft=draft,
         hahitantsoa_event_draft=event,
@@ -42,6 +44,9 @@ def _document(*, draft=None, event=None):
         storage_path="test/delivery-note.html",
         content_checksum="a" * 64,
         generated_content_size_bytes=1,
+        pdf_generated_at=timezone.now(),
+        pdf_storage_path="test/delivery-note.pdf",
+        pdf_content_checksum="b" * 64,
     )
 
 
@@ -56,7 +61,7 @@ def test_issue_delivery_note_stock_is_idempotent_for_titan(django_user_model):
         name="Chair", kind="material", reported_inventory_quantity=5
     )
     ReservationDraftLine.objects.create(reservation_draft=draft, inventory_item=item, quantity=2)
-    document = _document(draft=draft)
+    document = _document(actor=actor, draft=draft)
 
     first = issue_delivery_note_stock(document_instance=document, actor=actor)
     second = issue_delivery_note_stock(document_instance=document, actor=actor)
@@ -80,7 +85,7 @@ def test_issue_delivery_note_stock_supports_hahitantsoa_without_reservation_link
     )
     item = InventoryItem.objects.create(name="Table", kind="article", reported_inventory_quantity=4)
     HahitantsoaEventDraftLine.objects.create(event_draft=event, inventory_item=item, quantity=1)
-    document = _document(event=event)
+    document = _document(actor=actor, event=event)
 
     issue_delivery_note_stock(document_instance=document, actor=actor)
 
@@ -100,7 +105,7 @@ def test_issue_delivery_note_stock_rolls_back_when_stock_is_insufficient(django_
         name="Limited chair", kind="material", reported_inventory_quantity=1
     )
     ReservationDraftLine.objects.create(reservation_draft=draft, inventory_item=item, quantity=2)
-    document = _document(draft=draft)
+    document = _document(actor=actor, draft=draft)
 
     with pytest.raises(InventoryStockMovementError) as error:
         issue_delivery_note_stock(document_instance=document, actor=actor)

@@ -80,6 +80,27 @@ describe("StockMovementsPage", () => {
     expect(screen.getByRole("button", { name: /Nouveau Mouvement/i })).toBeInTheDocument();
   });
 
+  it("filtre les dossiers des deux volets et ouvre leurs routes officielles", async () => {
+    const navigate = vi.fn();
+    mockGetStockMovements.mockResolvedValue([
+      { ...mockMovements[0], reservation_draft: "T-1", hahitantsoa_event_draft: null, dossier_reference: "TIT-001" },
+      { ...mockMovements[0], id: "mov-h", reservation_draft: null, hahitantsoa_event_draft: "H-1", dossier_reference: "HAH-001", notes: "Sortie Hahitantsoa" },
+      { ...mockMovements[0], id: "mov-general", reservation_draft: null, hahitantsoa_event_draft: null, notes: "Ajustement général", movement_type: "adjustment_out" },
+    ]);
+    render(<StockMovementsPage onNavigate={navigate} />);
+
+    expect(await screen.findByText("Ajustement général")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Réservation$/ }));
+    expect(screen.queryByText("Ajustement général")).not.toBeInTheDocument();
+    expect(screen.getByText("Sortie événement Titan")).toBeInTheDocument();
+    expect(screen.getByText("Sortie Hahitantsoa")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("TIT-001"));
+    expect(navigate).toHaveBeenCalledWith("reservation-detail", "T-1");
+    fireEvent.click(screen.getByText("HAH-001"));
+    expect(navigate).toHaveBeenCalledWith("reservation-detail", "hahitantsoa:H-1");
+  });
+
   it("permet d'enregistrer un nouveau mouvement de stock via la modale", async () => {
     render(<StockMovementsPage onNavigate={vi.fn()} />);
 
