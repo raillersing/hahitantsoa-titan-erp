@@ -477,6 +477,16 @@ def mark_reservation_draft_contract_signed(
                 code=REQUIRED_CONTRACT_DOCUMENT_TRUTH_MISSING,
             )
         latest_contract = contract_docs[-1]
+        from apps.documents.contract_revision_application import require_bound_initial_application
+
+        try:
+            require_bound_initial_application(
+                scope="titan", draft=locked_reservation_draft, document=latest_contract
+            )
+        except ValueError as error:
+            raise ReservationLifecyclePrerequisiteError(
+                str(error), code="bound_contract_application_required"
+            ) from error
         if latest_contract.valid_until is not None and latest_contract.valid_until < timezone.now():
             raise ReservationLifecyclePrerequisiteError(
                 "Le délai de validité du contrat est expiré.",
