@@ -1,6 +1,8 @@
 import json
 from datetime import timedelta
 from decimal import Decimal
+from hashlib import sha256
+from uuid import uuid4
 
 import pytest
 from django.core.files.base import ContentFile
@@ -9,6 +11,7 @@ from django.utils import timezone
 
 from apps.audit.models import AuditEvent
 from apps.customers.models import Customer
+from apps.documents.contract_revision_application import inspect_application_candidate
 from apps.documents.contract_revision_binding import (
     generate_amendment_render_bound_proposal,
     generate_initial_render_bound_proposal,
@@ -20,7 +23,11 @@ from apps.documents.contract_revision_content import verify_contract_revision_ch
 from apps.documents.contract_revision_render import verify_contract_artifact_bytes
 from apps.documents.contract_revision_snapshot import freeze_new_dossier_revision
 from apps.documents.legacy_contract_evidence import inspect_legacy_contract_documents
-from apps.documents.models import ContractRevisionProposal, DocumentInstance
+from apps.documents.models import (
+    ContractRevisionApplication,
+    ContractRevisionProposal,
+    DocumentInstance,
+)
 from apps.documents.runtime import generate_document_instance_html
 from apps.documents.services import generate_document_instance_pdf
 from apps.hahitantsoa.models import HahitantsoaEventDraft, HahitantsoaEventDraftLine
@@ -392,6 +399,66 @@ def test_initial_contract_binding_persists_immutable_evidence(
         str(second_document.pk),
         str(third_document.pk),
     ]
+    # Synthetic trusted-verifier fixtures qualify ERP checks, not real signatures.
+    signed = b"%PDF-1.7\nfixture only\n%%EOF"
+    digest = sha256(signed).hexdigest()
+
+    def application_args(revision):
+        scoped = {**chain_kwargs, "proposal_id": revision.pk}
+        return {
+            **scoped,
+            "operation_id": uuid4(),
+            "signed_pdf_bytes": signed,
+            "verified_claims": {
+                **get_bound_signature_target(**scoped),
+                "provider": "synthetic-verifier",
+                "proof_id": str(uuid4()),
+                "signed_pdf_sha256": digest,
+            },
+        }
+
+    def record_fixture(revision, args, predecessor=None):
+        return ContractRevisionApplication.objects.create(
+            **owner,
+            proposal=revision,
+            revision_number=revision.revision_number,
+            predecessor_application=predecessor,
+            operation_id=args["operation_id"],
+            provider=args["verified_claims"]["provider"],
+            proof_id=args["verified_claims"]["proof_id"],
+            signed_pdf_sha256=digest,
+            applied_by=actor,
+        )
+
+    first_args = application_args(proposal)
+    third_args = application_args(third)
+    with pytest.raises(ValueError, match="predecessor"):
+        inspect_application_candidate(**third_args)
+    assert (
+        inspect_application_candidate(**first_args)["disposition"]
+        == "requires_transactional_application"
+    )
+    assert ContractRevisionApplication.objects.count() == 0
+    first_receipt = record_fixture(proposal, first_args)
+    replay = inspect_application_candidate(**first_args)
+    assert replay["disposition"] == "recorded_replay"
+    assert replay["receipt_id"] == str(first_receipt.pk)
+    with pytest.raises(ValueError, match="Replay"):
+        inspect_application_candidate(**{**first_args, "operation_id": uuid4()})
+    second_args = application_args(second)
+    with pytest.raises(ValueError, match="already recorded"):
+        inspect_application_candidate(
+            **{**second_args, "operation_id": first_args["operation_id"]}
+        )
+    second_receipt = record_fixture(second, second_args, first_receipt)
+    assert (
+        inspect_application_candidate(**third_args)["disposition"]
+        == "requires_transactional_application"
+    )
+    assert ContractRevisionApplication.objects.count() == 2
+    assert second_receipt.predecessor_application_id == first_receipt.pk
+    with pytest.raises(ValueError, match="predecessor"):
+        inspect_application_candidate(**first_args)
     draft.refresh_from_db()
     assert draft.contract_signed_at is None
     assert draft.status == "draft"
