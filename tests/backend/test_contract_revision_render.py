@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from hashlib import sha256
 from types import SimpleNamespace
@@ -26,6 +26,8 @@ def document(scope="titan"):
         document_type="material_contract" if scope == "titan" else "contract",
         template_version="v1",
         document_reference="CT-1",
+        document_date=date(2027, 1, 1),
+        valid_until=datetime.now(UTC) + timedelta(days=15),
         status="prepared",
         storage_path=None,
         content_checksum=None,
@@ -88,7 +90,9 @@ def test_render_capture_preserves_selected_values_and_exact_bytes(scope):
     assert verified["pdf"]["sha256"] == sha256(PDF).hexdigest()
 
 
-@pytest.mark.parametrize("case", ["html", "pdf", "owner", "metadata", "version", "envelope"])
+@pytest.mark.parametrize(
+    "case", ["html", "pdf", "owner", "metadata", "version", "envelope", "validity"]
+)
 def test_artifact_verification_rejects_mismatch(case):
     doc = document()
     evidence = capture(doc)
@@ -104,6 +108,8 @@ def test_artifact_verification_rejects_mismatch(case):
         doc.generated_content_size_bytes += 1
     elif case == "version":
         doc.template_version = "v2"
+    elif case == "validity":
+        doc.valid_until += timedelta(days=1)
     elif case == "envelope":
         pdf_bytes = b"not a PDF"
         doc.pdf_content_checksum = sha256(pdf_bytes).hexdigest()

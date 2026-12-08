@@ -207,6 +207,7 @@ def test_runtime_capture_uses_actual_renderer_input(scope, tmp_path, monkeypatch
         business_scope=scope,
         document_type=kind,
         document_reference="TEST-RENDER",
+        valid_until=timezone.now() + timedelta(days=15),
         reservation_public_reference=draft.public_reference,
         reservation_status=draft.status,
         customer_display_name="Stored customer name",
@@ -235,6 +236,7 @@ def test_runtime_capture_uses_actual_renderer_input(scope, tmp_path, monkeypatch
             document_instance=document, force=True, capture_contract_revision=True
         )
 
+    original_validity = document.valid_until
     original_html = result.html_content.encode()
     storage.delete(document.storage_path)
     storage.save(document.storage_path, ContentFile(original_html + b"changed"))
@@ -253,6 +255,7 @@ def test_runtime_capture_uses_actual_renderer_input(scope, tmp_path, monkeypatch
         document=issued, render_capture=capture, html_bytes=original_html, pdf_bytes=pdf
     )
     assert evidence["pdf"]["sha256"] == issued.pdf_content_checksum
+    assert issued.valid_until == original_validity
     with pytest.raises(ValueError, match="regenerated"):
         generate_document_instance_pdf(document_instance=issued, contract_render_capture=capture)
 
@@ -287,6 +290,7 @@ def test_initial_contract_binding_persists_immutable_evidence(
         business_scope=scope,
         document_type=kind,
         document_reference="TEST-BINDING",
+        valid_until=timezone.now() + timedelta(days=15),
         reservation_public_reference=draft.public_reference,
         reservation_status=draft.status,
         customer_display_name=customer.display_name,

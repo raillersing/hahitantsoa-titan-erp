@@ -1215,6 +1215,10 @@ def generate_document_instance_pdf(
 
         if already_had_pdf or locked_instance.pdf_content_checksum or locked_instance.issued_at:
             raise ValueError("Cannot bind a regenerated or historically issued contract PDF.")
+        if locked_instance.document_type == "contract" and (
+            locked_instance.valid_until is None or locked_instance.valid_until <= timezone.now()
+        ):
+            raise ValueError("Prepared contract validity is missing or expired.")
 
     if (
         locked_instance.template_key in {"titan.invoice.v1", "hahitantsoa.invoice.v1"}
@@ -1326,13 +1330,18 @@ def generate_document_instance_pdf(
         locked_instance.status = DocumentInstanceStatus.ISSUED
         update_fields.extend(["proforma_validity_days", "issued_at", "valid_until", "status"])
     elif locked_instance.document_type == "contract":
-        validity_days = 15
-        if locked_instance.hahitantsoa_event_draft_id is not None:
-            from apps.hahitantsoa.commercial_terms import get_hahitantsoa_commercial_terms
+        if contract_render_capture is not None:
+            # Preserve the exact validity already used in the rendered contract.
+            if locked_instance.valid_until <= issued_at:
+                raise ValueError("Prepared contract expired during PDF generation.")
+        else:
+            validity_days = 15
+            if locked_instance.hahitantsoa_event_draft_id is not None:
+                from apps.hahitantsoa.commercial_terms import get_hahitantsoa_commercial_terms
 
-            validity_days = get_hahitantsoa_commercial_terms().contract_validity_days
+                validity_days = get_hahitantsoa_commercial_terms().contract_validity_days
+            locked_instance.valid_until = issued_at + timedelta(days=validity_days)
         locked_instance.issued_at = issued_at
-        locked_instance.valid_until = issued_at + timedelta(days=validity_days)
         locked_instance.status = DocumentInstanceStatus.ISSUED
         update_fields.extend(["issued_at", "valid_until", "status"])
     locked_instance.save(update_fields=update_fields)

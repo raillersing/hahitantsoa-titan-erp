@@ -6,7 +6,7 @@ Never call them to reconstruct a historical contract from current master data.
 
 import hashlib
 from dataclasses import fields, is_dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from uuid import UUID
 
@@ -55,6 +55,9 @@ def _identity(document):
         raise ValueError("Invalid contract document owner.")
     if not document.template_version or not document.document_reference:
         raise ValueError("Document template version and reference are required.")
+    valid_until = document.valid_until
+    if valid_until is not None and valid_until.utcoffset() is None:
+        raise ValueError("Contract validity must be timezone-aware.")
     return {
         "document_id": str(document.pk),
         "scope": document.business_scope,
@@ -62,6 +65,8 @@ def _identity(document):
         "template_key": document.template_key,
         "template_version": document.template_version,
         "document_reference": document.document_reference,
+        "document_date": _json_value(document.document_date),
+        "valid_until": valid_until.astimezone(UTC).isoformat() if valid_until else None,
     }
 
 
@@ -77,6 +82,8 @@ def capture_render_input(*, document, template_path, render_context):
         or document.issued_at is not None
     ):
         raise ValueError("Render capture requires a new prepared contract.")
+    if document.document_type == "contract" and document.valid_until is None:
+        raise ValueError("An initial Hahitantsoa contract requires explicit validity.")
     if not isinstance(template_path, str) or not template_path:
         raise ValueError("Render template path is required.")
     if type(render_context) is not dict or not render_context:
