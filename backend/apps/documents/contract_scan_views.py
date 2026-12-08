@@ -70,7 +70,7 @@ class ContractScanReviewAPIView(APIView):
             raise Http404() from error
         except PermissionError:
             return self._response({"detail": "Accès refusé."}, status.HTTP_403_FORBIDDEN)
-        except (ValueError, OSError):
+        except ValueError, OSError:
             message = {"detail": "Document ou version non vérifiable."}
             return self._response(message, status.HTTP_409_CONFLICT)
         return self._response(result)
@@ -91,7 +91,7 @@ class ContractScanReviewAPIView(APIView):
             raise Http404() from error
         except PermissionError:
             return self._response({"detail": "Accès refusé."}, status.HTTP_403_FORBIDDEN)
-        except (ValueError, OSError, IntegrityError):
+        except ValueError, OSError, IntegrityError:
             message = {"detail": "Revue refusée : document ou décision incompatible."}
             return self._response(message, status.HTTP_409_CONFLICT)
         return self._response(result, status.HTTP_201_CREATED)
