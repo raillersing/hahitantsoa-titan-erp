@@ -7,6 +7,8 @@ from django.db.models import OuterRef, Q, Subquery, Sum, TextField
 from django.db.models.functions import Cast, Coalesce, JSONObject
 
 from apps.billing.models import (
+    BillingCreditNote,
+    BillingCreditNoteStatus,
     BillingInvoiceSourceKind,
     BillingInvoiceStatus,
     BillingRefundObligation,
@@ -81,14 +83,27 @@ def project_amendment_finance(*, draft, proposed_total):
         .annotate(total=Sum("refund_amount"))
         .values("total")
     )
-    rows, pending_amount = (
+    credited = (
+        BillingCreditNote.objects.filter(
+            invoice__source_kind=BillingInvoiceSourceKind.COMMERCIAL_CLOSEOUT,
+            **{f"invoice__{owner}": OuterRef("pk")},
+        )
+        .exclude(status=BillingCreditNoteStatus.CANCELLED)
+        .exclude(invoice__invoice_status=BillingInvoiceStatus.CANCELLED)
+        .order_by()
+        .values(f"invoice__{owner}")
+        .annotate(total=Sum("amount"))
+        .values("total")
+    )
+    rows, pending_amount, credited_amount = (
         type(draft)
         .objects.filter(pk=draft.pk)
         .annotate(
             payment_rows=ArraySubquery(rows),
             pending_amount=Coalesce(Subquery(pending), ZERO),
+            credited_amount=Coalesce(Subquery(credited), ZERO),
         )
-        .values_list("payment_rows", "pending_amount")
+        .values_list("payment_rows", "pending_amount", "credited_amount")
         .get()
     )
     gross = executed = allocated = caution = night_security = ZERO
@@ -148,7 +163,8 @@ def project_amendment_finance(*, draft, proposed_total):
         else:
             requires_review = True
     net = gross - executed
-    requires_review = requires_review or net < ZERO or allocated > net
+    effective_allocated = max(allocated - credited_amount, ZERO)
+    requires_review = requires_review or net < ZERO or effective_allocated > net
     return {
         "live_dossier_total": draft.total_amount,
         "proposed_total": proposed_total,

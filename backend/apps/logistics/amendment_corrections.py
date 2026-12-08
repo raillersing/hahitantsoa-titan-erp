@@ -14,6 +14,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from uuid import UUID
 
+from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Sum
 from django.utils import timezone
@@ -31,6 +32,7 @@ from apps.inventory.models import (
     InventoryStockMovementType,
 )
 from apps.inventory.services import (
+    InventoryStockMovementError,
     create_inventory_stock_movement,
     get_current_inventory_stock,
 )
@@ -402,17 +404,20 @@ def execute_complementary_outbound_for_amendment(
             created_by=actor,
             updated_by=actor,
         )
-        movement = create_inventory_stock_movement(
-            actor=actor,
-            inventory_item=item,
-            **{owner_field: draft},
-            movement_type=InventoryStockMovementType.OUTBOUND_DELIVERY,
-            quantity=line["quantity"],
-            source_label=source_label,
-            notes=event_notes,
-            effective_at=effective_at,
-            _reconcile_alerts=False,
-        )
+        try:
+            movement = create_inventory_stock_movement(
+                actor=actor,
+                inventory_item=item,
+                **{owner_field: draft},
+                movement_type=InventoryStockMovementType.OUTBOUND_DELIVERY,
+                quantity=line["quantity"],
+                source_label=source_label,
+                notes=event_notes,
+                effective_at=effective_at,
+                _reconcile_alerts=False,
+            )
+        except InventoryStockMovementError as error:
+            raise LogisticsServiceError(str(error), code=error.code) from error
         movements.append(movement)
 
     reconcile_inventory_stock_alerts(item_ids=item_ids)
@@ -613,7 +618,7 @@ def execute_corrective_return_for_amendment(
         if breakage_qty == 0:
             condition = InventoryReturnOperationLineConditionStatus.INTACT
         elif conforming_qty == 0:
-            condition = InventoryReturnOperationLineConditionStatus.BREAKAGE
+            condition = InventoryReturnOperationLineConditionStatus.DAMAGED
         else:
             condition = InventoryReturnOperationLineConditionStatus.MIXED
 
@@ -631,25 +636,34 @@ def execute_corrective_return_for_amendment(
             created_by=actor,
             updated_by=actor,
         )
-        op_line.full_clean()
+        try:
+            op_line.full_clean()
+        except ValidationError as error:
+            raise LogisticsServiceError(
+                "; ".join(error.messages) or "Ligne de retour correctif invalide.",
+                code=AMENDMENT_LOGISTICS_INVALID_RETURN_BREAKDOWN,
+            ) from error
         op_line.save()
 
         # Canonical stock truth: only conforming units re-enter available stock;
         # breakage (casse) stays out of stock without a second outbound movement.
         if conforming_qty > 0:
-            movement = create_inventory_stock_movement(
-                actor=actor,
-                inventory_item=item,
-                **{owner_field: draft},
-                return_operation=return_operation,
-                return_operation_line=op_line,
-                movement_type=InventoryStockMovementType.INBOUND_RETURN,
-                quantity=conforming_qty,
-                source_label=f"amendment_corrective_return:{application.pk}",
-                notes=line_notes or event_notes,
-                effective_at=effective_at,
-                _reconcile_alerts=False,
-            )
+            try:
+                movement = create_inventory_stock_movement(
+                    actor=actor,
+                    inventory_item=item,
+                    **{owner_field: draft},
+                    return_operation=return_operation,
+                    return_operation_line=op_line,
+                    movement_type=InventoryStockMovementType.INBOUND_RETURN,
+                    quantity=conforming_qty,
+                    source_label=f"amendment_corrective_return:{application.pk}",
+                    notes=line_notes or event_notes,
+                    effective_at=effective_at,
+                    _reconcile_alerts=False,
+                )
+            except InventoryStockMovementError as error:
+                raise LogisticsServiceError(str(error), code=error.code) from error
             movements.append(movement)
 
     reconcile_inventory_stock_alerts(item_ids=item_ids)

@@ -25,7 +25,7 @@ from apps.billing.models import (
     BillingRefundObligation,
     BillingRefundObligationStatus,
 )
-from apps.billing.services import BillingLifecycleError
+from apps.billing.services import BillingLifecycleError, assign_invoice_number
 from apps.documents.models import ContractRevisionApplication
 from apps.hahitantsoa.models import HahitantsoaEventDraft
 from apps.identity.authorization import is_financial_operation_actor
@@ -300,8 +300,11 @@ def issue_amendment_credit_note(
             "Le montant net facturé ne dépasse pas le total de l'avenant : aucun avoir requis.",
             code=AMENDMENT_CREDIT_NOTE_NOT_NEEDED,
         )
-    if credit_amount > locked_invoice.amount:
-        credit_amount = locked_invoice.amount
+    if credit_amount > effective_invoiced:
+        raise BillingLifecycleError(
+            "L'avoir calculé dépasse le montant net facturé de la famille de factures.",
+            code=AMENDMENT_INVOICE_NOT_ELIGIBLE,
+        )
 
     actor_id = getattr(actor, "pk", None)
     credit_reason = reason.strip() or (
@@ -389,13 +392,17 @@ def issue_amendment_invoice_correction(
         .first()
     )
     if existing_credit is not None:
-        existing_refund = BillingRefundObligation.objects.filter(
-            contract_revision_application=application
-        ).first()
+        refund_obligation = sync_amendment_refund_obligation(
+            scope=scope,
+            draft=draft,
+            application=application,
+            actor=actor,
+            notes=notes,
+        )
         return AmendmentInvoiceCorrectionResult(
             direction="downward",
             credit_note=existing_credit,
-            refund_obligation=existing_refund,
+            refund_obligation=refund_obligation,
         )
     existing_supplement = (
         BillingInvoice.objects.select_for_update()
@@ -462,6 +469,7 @@ def issue_amendment_invoice_correction(
                 created_by_id=actor_id,
                 updated_by_id=actor_id,
             )
+            assign_invoice_number(invoice=correction_invoice)
     except IntegrityError:
         existing_invoice = (
             BillingInvoice.objects.filter(

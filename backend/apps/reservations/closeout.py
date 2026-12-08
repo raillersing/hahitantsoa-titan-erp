@@ -341,6 +341,14 @@ def validate_reservation_closeable(*, reservation_draft: ReservationDraft) -> li
         if not return_ops:
             blockers.append("return_operation_missing")
 
+    from apps.logistics.amendment_corrections import _physical_dispatch_snapshot
+
+    has_prior_dispatch, net_dispatched = _physical_dispatch_snapshot(
+        scope="titan", draft=reservation_draft
+    )
+    if has_prior_dispatch and net_dispatched:
+        blockers.append(f"unreturned_dispatched_stock:{sum(net_dispatched.values())}")
+
     # Commercial invoicing and settlement completeness
     if reservation_draft.total_amount > Decimal("0.00"):
         total_invoiced = sum(
@@ -381,6 +389,16 @@ def validate_reservation_closeable(*, reservation_draft: ReservationDraft) -> li
     ).count()
     if pending_payments > 0:
         blockers.append(f"payments_pending_resolution:{pending_payments}")
+
+    from apps.billing.models import BillingRefundObligation, BillingRefundObligationStatus
+
+    pending_amendment_refunds = BillingRefundObligation.objects.filter(
+        reservation_draft=reservation_draft,
+        contract_revision_application__isnull=False,
+        status=BillingRefundObligationStatus.PENDING,
+    ).count()
+    if pending_amendment_refunds > 0:
+        blockers.append(f"pending_amendment_refund_obligation:{pending_amendment_refunds}")
 
     from apps.billing.services import (
         RESERVATION_FINANCIAL_CLOSEOUT_COHERENT,

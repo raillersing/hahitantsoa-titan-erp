@@ -212,6 +212,14 @@ def validate_hahitantsoa_event_closeable(
         if not returns:
             blockers.append("return_operation_missing")
 
+    from apps.logistics.amendment_corrections import _physical_dispatch_snapshot
+
+    has_prior_dispatch, net_dispatched = _physical_dispatch_snapshot(
+        scope="hahitantsoa", draft=event_draft
+    )
+    if has_prior_dispatch and net_dispatched:
+        blockers.append(f"unreturned_dispatched_stock:{sum(net_dispatched.values())}")
+
     missing_signature = any(
         event.signature_required
         and not event.signature_received
@@ -279,6 +287,16 @@ def validate_hahitantsoa_event_closeable(
     pending_payments = event_draft.payments.filter(payment_status=PaymentStatus.PENDING).count()
     if pending_payments > 0:
         blockers.append(f"payments_pending_resolution:{pending_payments}")
+
+    from apps.billing.models import BillingRefundObligation, BillingRefundObligationStatus
+
+    pending_amendment_refunds = BillingRefundObligation.objects.filter(
+        hahitantsoa_event_draft=event_draft,
+        contract_revision_application__isnull=False,
+        status=BillingRefundObligationStatus.PENDING,
+    ).count()
+    if pending_amendment_refunds > 0:
+        blockers.append(f"pending_amendment_refund_obligation:{pending_amendment_refunds}")
 
     financial = compute_hahitantsoa_financial_closeout_summary(event_draft)
     if financial.coherence_status != "coherent":

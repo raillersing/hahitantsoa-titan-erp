@@ -128,9 +128,12 @@ class BillingInvoice(UUIDModel, TimestampedModel, AuditableModel):
             ),
             models.UniqueConstraint(
                 fields=["corrected_invoice", "contract_revision_application"],
-                condition=models.Q(
-                    corrected_invoice__isnull=False,
-                    contract_revision_application__isnull=False,
+                condition=(
+                    models.Q(
+                        corrected_invoice__isnull=False,
+                        contract_revision_application__isnull=False,
+                    )
+                    & ~models.Q(invoice_status=BillingInvoiceStatus.CANCELLED)
                 ),
                 name="billing_invoice_unique_correction_per_amendment",
             ),
@@ -489,12 +492,17 @@ class BillingRefundObligation(UUIDModel, TimestampedModel, AuditableModel):
             ),
             models.CheckConstraint(
                 condition=(
-                    (
-                        models.Q(invoice__isnull=False)
-                        & models.Q(contract_revision_application__isnull=True)
+                    models.Q(
+                        invoice__isnull=False,
+                        contract_revision_application__isnull=True,
+                        reservation_draft__isnull=True,
+                        hahitantsoa_event_draft__isnull=True,
                     )
                     | (
-                        models.Q(contract_revision_application__isnull=False)
+                        models.Q(
+                            invoice__isnull=True,
+                            contract_revision_application__isnull=False,
+                        )
                         & (
                             models.Q(
                                 reservation_draft__isnull=False,
@@ -534,6 +542,20 @@ class BillingRefundObligation(UUIDModel, TimestampedModel, AuditableModel):
         if self.reservation_draft_id and self.hahitantsoa_event_draft_id:
             raise ValidationError(
                 "A refund obligation cannot reference both Titan and Hahitantsoa."
+            )
+        if self.invoice_id and self.contract_revision_application_id:
+            raise ValidationError(
+                "A refund obligation cannot link both an invoice and a contract amendment."
+            )
+        if self.invoice_id and (self.reservation_draft_id or self.hahitantsoa_event_draft_id):
+            raise ValidationError(
+                "Invoice-linked refund obligations must not set a direct dossier reference."
+            )
+        if self.contract_revision_application_id and not (
+            self.reservation_draft_id or self.hahitantsoa_event_draft_id
+        ):
+            raise ValidationError(
+                "Amendment refund obligations require a single owning dossier reference."
             )
         if not self.invoice_id and not self.contract_revision_application_id:
             raise ValidationError(
@@ -603,7 +625,10 @@ class BillingCreditNote(UUIDModel, TimestampedModel, AuditableModel):
             ),
             models.UniqueConstraint(
                 fields=["invoice", "contract_revision_application"],
-                condition=models.Q(contract_revision_application__isnull=False),
+                condition=(
+                    models.Q(contract_revision_application__isnull=False)
+                    & ~models.Q(status=BillingCreditNoteStatus.CANCELLED)
+                ),
                 name="billing_credit_note_unique_per_invoice_amendment",
             ),
             models.CheckConstraint(

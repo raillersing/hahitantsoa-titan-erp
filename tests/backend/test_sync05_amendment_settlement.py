@@ -30,12 +30,20 @@ from apps.billing.models import (
     BillingCreditNote,
     BillingCreditNoteStatus,
     BillingInvoice,
+    BillingInvoiceSettlement,
     BillingInvoiceSourceKind,
     BillingInvoiceStatus,
     BillingRefundObligation,
     BillingRefundObligationStatus,
 )
-from apps.billing.services import BillingLifecycleError, execute_billing_refund_obligation
+from apps.billing.services import (
+    BillingLifecycleError,
+    cancel_billing_invoice,
+    cancel_credit_note,
+    compute_hahitantsoa_financial_closeout_summary,
+    compute_reservation_financial_closeout_summary,
+    execute_billing_refund_obligation,
+)
 from apps.customers.models import Customer
 from apps.documents.contract_revision_proposals import persist_contract_revision_proposal
 from apps.documents.models import ContractRevisionApplication, DocumentInstance
@@ -594,3 +602,176 @@ def test_concurrent_sync05_refund_and_invoice_correction_are_idempotent_and_audi
         ).count()
         == 1
     )
+
+
+@pytest.mark.parametrize("scope", ["titan", "hahitantsoa"])
+def test_settled_invoice_downward_refund_keeps_projection_coherent_and_unblocked(
+    scope, django_user_model, django_assert_num_queries
+):
+    """Finding 1: Real BillingInvoiceSettlement + credit note + executed refund stays coherent."""
+    actor = _make_user(django_user_model, f"settled-proj-{scope}")
+    draft, owner = _make_dossier(scope, total_amount=Decimal("1000000.00"), actor=actor)
+    payment = _make_payment(owner, kind=PaymentKind.BALANCE, amount=Decimal("1000000.00"))
+    now = timezone.now()
+    invoice = BillingInvoice.objects.create(
+        **owner,
+        source_kind=BillingInvoiceSourceKind.COMMERCIAL_CLOSEOUT,
+        invoice_status=BillingInvoiceStatus.SETTLED,
+        amount=Decimal("1000000.00"),
+        issued_at=now,
+        settled_at=now,
+        settled_by=actor,
+        created_by=actor,
+        updated_by=actor,
+    )
+    BillingInvoiceSettlement.objects.create(
+        invoice=invoice,
+        payment=payment,
+        amount=Decimal("1000000.00"),
+        settled_at=now,
+        settled_by=actor,
+        created_by=actor,
+        updated_by=actor,
+    )
+    apps = _apply_synthetic_revisions(
+        scope, draft, owner, actor, [Decimal("1000000.00"), Decimal("750000.00")]
+    )
+    amendment = apps[-1]
+
+    correction = issue_amendment_invoice_correction(
+        invoice_id=invoice.pk, application_id=amendment.pk, actor=actor
+    )
+    assert correction.credit_note is not None
+    assert correction.credit_note.amount == Decimal("250000.00")
+    assert correction.refund_obligation is not None
+    execute_billing_refund_obligation(obligation=correction.refund_obligation, actor=actor)
+
+    # Single-query projection must NOT be bricked by allocated > net!
+    with django_assert_num_queries(1):
+        proj = project_amendment_finance(draft=draft, proposed_total=Decimal("750000.00"))
+    assert proj["requires_review"] is False
+    assert proj["commercial_net"] == Decimal("750000.00")
+    assert proj["projected_overpayment"] == Decimal("0.00")
+    assert proj["projected_remaining_due"] == Decimal("0.00")
+
+
+@pytest.mark.parametrize("scope", ["titan", "hahitantsoa"])
+def test_cancel_and_reissue_credit_note_or_supplementary_invoice_and_large_credit(
+    scope, django_user_model
+):
+    """Findings 2 & 3: Cancel+reissue works cleanly; large credit is never silently clamped."""
+    actor = _make_user(django_user_model, f"reissue-{scope}")
+    draft, owner = _make_dossier(scope, total_amount=Decimal("1000000.00"), actor=actor)
+    now = timezone.now()
+    invoice = BillingInvoice.objects.create(
+        **owner,
+        source_kind=BillingInvoiceSourceKind.COMMERCIAL_CLOSEOUT,
+        invoice_status=BillingInvoiceStatus.SETTLED,
+        amount=Decimal("1000000.00"),
+        issued_at=now,
+        settled_at=now,
+        settled_by=actor,
+        created_by=actor,
+        updated_by=actor,
+    )
+    # Rev 2 upward to 2.5M => supplementary invoice 1.5M (numbered!)
+    apps = _apply_synthetic_revisions(
+        scope, draft, owner, actor, [Decimal("1000000.00"), Decimal("2500000.00")]
+    )
+    rev2 = apps[-1]
+    up_res = issue_amendment_invoice_correction(
+        invoice_id=invoice.pk, application_id=rev2.pk, actor=actor
+    )
+    assert up_res.correction_invoice is not None
+    assert up_res.correction_invoice.amount == Decimal("1500000.00")
+    assert up_res.correction_invoice.number
+
+    # Cancel supplementary invoice and re-issue cleanly for same rev2
+    cancel_billing_invoice(invoice=up_res.correction_invoice, actor=actor, notes="Erreur libellé")
+    up_reissued = issue_amendment_invoice_correction(
+        invoice_id=invoice.pk, application_id=rev2.pk, actor=actor
+    )
+    assert up_reissued.correction_invoice is not None
+    assert up_reissued.correction_invoice.pk != up_res.correction_invoice.pk
+    assert up_reissued.correction_invoice.amount == Decimal("1500000.00")
+
+    # Rev 3 large downward to 800k (effective invoiced = 2.5M -> exact credit 1.7M > original 1.0M!)
+    prop3 = persist_contract_revision_proposal(
+        scope=scope,
+        dossier_id=draft.pk,
+        predecessor_id=rev2.proposal_id,
+        content={"total_amount": "800000.00"},
+        actor=actor,
+    )
+    rev3 = ContractRevisionApplication.objects.create(
+        **owner,
+        proposal=prop3,
+        revision_number=prop3.revision_number,
+        predecessor_application=rev2,
+        operation_id=uuid4(),
+        provider="synthetic-sync05",
+        proof_id=str(uuid4()),
+        signed_pdf_sha256="f" * 64,
+        applied_by=actor,
+    )
+    draft.total_amount = Decimal("800000.00")
+    draft.save(update_fields=["total_amount", "updated_at"])
+
+    cn = issue_amendment_credit_note(invoice_id=invoice.pk, application_id=rev3.pk, actor=actor)
+    assert cn.amount == Decimal("1700000.00")
+
+    # Cancel credit note and re-issue cleanly for same rev3
+    cancel_credit_note(credit_note=cn, actor=actor, notes="Correction libellé")
+    cn_reissued = issue_amendment_credit_note(
+        invoice_id=invoice.pk, application_id=rev3.pk, actor=actor
+    )
+    assert cn_reissued.pk != cn.pk
+    assert cn_reissued.amount == Decimal("1700000.00")
+
+
+@pytest.mark.parametrize("scope", ["titan", "hahitantsoa"])
+def test_sync05_missing_dossier_returns_404_and_closeout_reflects_amendment_refund(
+    scope, django_user_model
+):
+    """Findings 4 & 5: Missing dossier -> 404; pending blocks closeout; executed counted."""
+    actor = _make_user(django_user_model, f"closeout-fin-{scope}")
+    draft, owner = _make_dossier(scope, total_amount=Decimal("600000.00"), actor=actor)
+    _make_payment(owner, kind=PaymentKind.DEPOSIT, amount=Decimal("500000.00"))
+    apps = _apply_synthetic_revisions(
+        scope, draft, owner, actor, [Decimal("600000.00"), Decimal("300000.00")]
+    )
+    amendment = apps[-1]
+
+    client = _auth_client(actor)
+    opposite = "hahitantsoa" if scope == "titan" else "titan"
+    not_found = client.post(
+        "/api/v1/billing/amendment-refund-obligations/",
+        {
+            "scope": opposite,
+            "dossier_id": str(draft.pk),
+            "application_id": str(amendment.pk),
+        },
+        format="json",
+    )
+    assert not_found.status_code == 404
+
+    obligation = create_amendment_refund_obligation(
+        scope=scope, dossier_id=draft.pk, application_id=amendment.pk, actor=actor
+    )
+    if scope == "titan":
+        from apps.reservations.closeout import validate_reservation_closeable
+
+        blockers = validate_reservation_closeable(reservation_draft=draft)
+    else:
+        from apps.hahitantsoa.closeout import validate_hahitantsoa_event_closeable
+
+        blockers = validate_hahitantsoa_event_closeable(event_draft=draft)
+    assert "pending_amendment_refund_obligation:1" in blockers
+
+    execute_billing_refund_obligation(obligation=obligation, actor=actor)
+    if scope == "titan":
+        summary = compute_reservation_financial_closeout_summary(draft)
+    else:
+        summary = compute_hahitantsoa_financial_closeout_summary(draft)
+    assert summary.total_refunded == Decimal("200000.00")
+    assert summary.coherence_status == "coherent"

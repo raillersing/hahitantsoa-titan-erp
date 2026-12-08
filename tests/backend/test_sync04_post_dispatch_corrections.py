@@ -568,3 +568,60 @@ def test_concurrent_sync04_complementary_outbound_and_corrective_return_are_idem
         ).count()
         == 1
     )
+
+
+@pytest.mark.parametrize("scope", ["titan", "hahitantsoa"])
+def test_full_breakage_corrective_return_idor_and_closeout_unreturned_blocker(
+    scope, django_user_model
+):
+    """Cover 100% breakage return, cross-scope 404 IDOR, and closeout unreturned stock blocker."""
+    actor = _make_user(django_user_model, f"log-edge-{scope}")
+    chairs = _make_item("Chaise", total_quantity=30, unit_price=Decimal("5000.00"), actor=actor)
+    draft, owner = _make_dossier(scope, actor=actor)
+
+    _set_dossier_lines(scope, draft, [(chairs, 10)])
+    _dispatch_initial_stock(owner, [(chairs, 10)], actor)
+    assert get_current_inventory_stock(inventory_item_id=chairs.id) == 20
+
+    apps = _apply_revisions(scope, draft, owner, actor, count=2)
+    amendment = apps[-1]
+    _set_dossier_lines(scope, draft, [(chairs, 6)])
+
+    # Cross-scope IDOR returns 404
+    client = _auth_client(actor)
+    opposite = "hahitantsoa" if scope == "titan" else "titan"
+    assert (
+        client.get(f"/api/v1/logistics/amendment-corrections/{opposite}/{draft.pk}/").status_code
+        == 404
+    )
+
+    # 100% breakage return of 4 chairs => 0 INBOUND_RETURN movements, stock stays 20, delta = 0
+    res = execute_corrective_return_for_amendment(
+        scope=scope,
+        dossier_id=draft.pk,
+        application_id=amendment.pk,
+        actor=actor,
+        lines=[
+            {
+                "inventory_item_id": chairs.id,
+                "conforming_quantity": 0,
+                "breakage_quantity": 4,
+                "notes": "Casse totale",
+            }
+        ],
+    )
+    assert res.stock_movements == ()
+    assert get_current_inventory_stock(inventory_item_id=chairs.id) == 20
+    after = compute_post_dispatch_amendment_deltas(scope=scope, draft=draft)
+    assert after["corrective_return_lines"] == []
+
+    # 6 chairs remain out at client => closeout MUST stay blocked!
+    if scope == "titan":
+        from apps.reservations.closeout import validate_reservation_closeable
+
+        blockers = validate_reservation_closeable(reservation_draft=draft)
+    else:
+        from apps.hahitantsoa.closeout import validate_hahitantsoa_event_closeable
+
+        blockers = validate_hahitantsoa_event_closeable(event_draft=draft)
+    assert "unreturned_dispatched_stock:6" in blockers

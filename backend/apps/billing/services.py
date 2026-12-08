@@ -303,7 +303,7 @@ def compute_reservation_financial_closeout_summary(
     )
     total_invoiced = sum((inv.amount for inv in invoices), Decimal("0.00"))
     total_settled = Decimal("0.00")
-    total_refunded = Decimal("0.00")
+    invoice_refunded = Decimal("0.00")
     for inv in invoices:
         settlement = getattr(inv, "settlement", None)
         if settlement is not None:
@@ -317,7 +317,14 @@ def compute_reservation_financial_closeout_summary(
         if obligation is not None:
             payments = list(obligation.refund_payments.all())
             if payments:
-                total_refunded += payments[0].amount
+                invoice_refunded += payments[0].amount
+
+    amendment_refunded = BillingRefundObligation.objects.filter(
+        reservation_draft=reservation_draft,
+        contract_revision_application__isnull=False,
+        status=BillingRefundObligationStatus.EXECUTED,
+    ).aggregate(total=Sum("refund_amount"))["total"] or Decimal("0.00")
+    total_refunded = invoice_refunded + amendment_refunded
 
     total_paid = Payment.objects.filter(
         reservation_draft=reservation_draft,
@@ -359,15 +366,15 @@ def compute_reservation_financial_closeout_summary(
         coherence_detail_parts.append(
             f"total_refunded ({total_refunded}) exceeds total_paid ({total_paid})"
         )
-    if total_refunded > total_invoiced:
+    if invoice_refunded > total_invoiced:
         is_coherent = False
         coherence_detail_parts.append(
-            f"total_refunded ({total_refunded}) exceeds total_invoiced ({total_invoiced})"
+            f"total_refunded ({invoice_refunded}) exceeds total_invoiced ({total_invoiced})"
         )
-    if total_refunded > total_settled:
+    if invoice_refunded > total_settled:
         is_coherent = False
         coherence_detail_parts.append(
-            f"total_refunded ({total_refunded}) exceeds total_settled ({total_settled})"
+            f"total_refunded ({invoice_refunded}) exceeds total_settled ({total_settled})"
         )
 
     coherence_status = (
@@ -410,7 +417,7 @@ def compute_hahitantsoa_financial_closeout_summary(
     )
     total_invoiced = sum((invoice.amount for invoice in invoices), Decimal("0.00"))
     total_settled = Decimal("0.00")
-    total_refunded = Decimal("0.00")
+    invoice_refunded = Decimal("0.00")
     for invoice in invoices:
         settlement = getattr(invoice, "settlement", None)
         if settlement is not None:
@@ -424,7 +431,14 @@ def compute_hahitantsoa_financial_closeout_summary(
         if obligation is not None:
             payments = list(obligation.refund_payments.all())
             if payments:
-                total_refunded += payments[0].amount
+                invoice_refunded += payments[0].amount
+
+    amendment_refunded = BillingRefundObligation.objects.filter(
+        hahitantsoa_event_draft=hahitantsoa_event_draft,
+        contract_revision_application__isnull=False,
+        status=BillingRefundObligationStatus.EXECUTED,
+    ).aggregate(total=Sum("refund_amount"))["total"] or Decimal("0.00")
+    total_refunded = invoice_refunded + amendment_refunded
 
     total_paid = Payment.objects.filter(
         hahitantsoa_event_draft=hahitantsoa_event_draft,
@@ -458,13 +472,13 @@ def compute_hahitantsoa_financial_closeout_summary(
         coherence_detail_parts.append(
             f"total_refunded ({total_refunded}) exceeds total_paid ({total_paid})"
         )
-    if total_refunded > total_invoiced:
+    if invoice_refunded > total_invoiced:
         coherence_detail_parts.append(
-            f"total_refunded ({total_refunded}) exceeds total_invoiced ({total_invoiced})"
+            f"total_refunded ({invoice_refunded}) exceeds total_invoiced ({total_invoiced})"
         )
-    if total_refunded > total_settled:
+    if invoice_refunded > total_settled:
         coherence_detail_parts.append(
-            f"total_refunded ({total_refunded}) exceeds total_settled ({total_settled})"
+            f"total_refunded ({invoice_refunded}) exceeds total_settled ({total_settled})"
         )
     coherence_detail = "; ".join(coherence_detail_parts) or "all checks pass"
     return ReservationFinancialCloseoutSummary(

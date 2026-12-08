@@ -1,3 +1,4 @@
+from django.core.exceptions import ObjectDoesNotExist
 from django.http import Http404
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import generics, status
@@ -313,7 +314,7 @@ class BillingInvoiceCorrectAPIView(APIView):
 
 class BillingRefundObligationExecuteAPIView(APIView):
     http_method_names = ["post", "head", "options"]
-    permission_classes = [HasReservationSensitiveAccess]
+    permission_classes = [HasFinancialOperationAccess]
 
     @extend_schema(
         request=BillingRefundObligationExecuteSerializer,
@@ -489,6 +490,8 @@ class BillingAmendmentRefundObligationCreateAPIView(APIView):
                 actor=request.user,
                 notes=serializer.validated_data.get("notes", ""),
             )
+        except ObjectDoesNotExist as error:
+            raise Http404("Dossier not found.") from error
         except BillingLifecycleError as error:
             return Response(
                 {"detail": str(error), "code": error.code},
@@ -517,6 +520,8 @@ class BillingInvoiceAmendmentCreditNoteAPIView(APIView):
                 reason=serializer.validated_data.get("reason", ""),
                 notes=serializer.validated_data.get("notes", ""),
             )
+        except ObjectDoesNotExist as error:
+            raise Http404("Billing invoice not found.") from error
         except BillingLifecycleError as error:
             return Response(
                 {"detail": str(error), "code": error.code},
@@ -545,6 +550,8 @@ class BillingInvoiceAmendmentCorrectionAPIView(APIView):
                 reason=serializer.validated_data.get("reason", ""),
                 notes=serializer.validated_data.get("notes", ""),
             )
+        except ObjectDoesNotExist as error:
+            raise Http404("Billing invoice not found.") from error
         except BillingLifecycleError as error:
             return Response(
                 {"detail": str(error), "code": error.code},
