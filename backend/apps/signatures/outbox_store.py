@@ -106,7 +106,9 @@ def _values(candidate: OutboxCandidate) -> tuple:
     )
 
 
-def stage_outbox_candidate(candidate: OutboxCandidate, *, schema: str, using: str = "default"):
+def stage_outbox_candidate(
+    candidate: OutboxCandidate, *, schema: str, using: str = "default"
+) -> UUID:
     """Idempotently stage one candidate per tenant/request; caller owns commit."""
     _validate(candidate)
     table = _table(schema)
@@ -161,7 +163,11 @@ def consume_next_candidate(
         attempts = row[7] + 1
         try:
             with transaction.atomic(using=using):
-                apply_database_projection(candidate, using)
+                result = apply_database_projection(candidate, using)
+                # A callback must not silently roll back its own writes or signal
+                # failure by returning a value: never acknowledge such a delivery.
+                if result is not None or transaction.get_rollback(using=using):
+                    raise OutboxError("outbox_projection_not_committed")
         except RetryableOutboxError:
             state = "quarantined" if attempts >= MAX_ATTEMPTS else "pending"
             with db.cursor() as cursor:

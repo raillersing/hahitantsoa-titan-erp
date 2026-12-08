@@ -1,6 +1,8 @@
 """PostgreSQL test schemas only; never install outbox DDL in ERP settings."""
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from threading import Barrier
 from uuid import uuid4
 
 import pytest
@@ -161,3 +163,101 @@ def test_staging_requires_caller_owned_transaction(candidate):
     assert not connection.in_atomic_block
     with pytest.raises(OutboxError, match="outbox_transaction_required"):
         stage_outbox_candidate(candidate, schema="test")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("failure", ["rollback", "return_value"])
+def test_callback_must_not_silently_fail(schema, candidate, failure):
+    stage_outbox_candidate(candidate, schema=schema)
+
+    def fail(event, alias):
+        write_projection(schema, event, alias)
+        if failure == "rollback":
+            transaction.set_rollback(True, using=alias)
+            return None
+        return False
+
+    with pytest.raises(OutboxError, match="outbox_projection_not_committed"):
+        consume_next_candidate(schema=schema, apply_database_projection=fail)
+    assert status(schema, candidate) == ("pending", 0)
+    assert projection_count(schema) == 0
+
+
+@pytest.mark.django_db
+def test_global_event_id_collision_across_tenants(schema, candidate):
+    stage_outbox_candidate(candidate, schema=schema)
+    other = replace(candidate, tenant_id=uuid4(), request_id=uuid4())
+    with pytest.raises(OutboxError, match="outbox_event_conflict"):
+        stage_outbox_candidate(other, schema=schema)
+    assert status(schema, candidate) == ("pending", 0)
+
+
+@pytest.fixture
+def committed_schema(schema):
+    # transaction=True tests create a committed schema visible to other connections.
+    # Explicitly remove it; normal ORM flush does not clean arbitrary schemas.
+    try:
+        yield schema
+    finally:
+        with connection.cursor() as cursor:
+            cursor.execute(f'DROP SCHEMA "{schema}" CASCADE')
+
+
+def worker_consume(schema):
+    try:
+        return consume_next_candidate(
+            schema=schema,
+            apply_database_projection=lambda event, alias: write_projection(schema, event, alias),
+        )
+    finally:
+        connections.close_all()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("second_event", [False, True])
+def test_concurrent_worker_skips_locked_event(committed_schema, candidate, second_event):
+    schema = committed_schema
+    other = replace(candidate, event_id=uuid4(), request_id=uuid4())
+    with transaction.atomic():
+        stage_outbox_candidate(candidate, schema=schema)
+        if second_event:
+            stage_outbox_candidate(other, schema=schema)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with transaction.atomic():
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f'SELECT event_id FROM "{schema}".titansign_finalization_outbox '
+                    "WHERE event_id = %s FOR UPDATE",
+                    [candidate.event_id],
+                )
+                assert cursor.fetchone()[0] == candidate.event_id
+            result = pool.submit(worker_consume, schema).result(timeout=15)
+            assert result == ("delivered" if second_event else None)
+            assert status(schema, candidate) == ("pending", 0)
+        assert pool.submit(worker_consume, schema).result(timeout=15) == "delivered"
+        assert pool.submit(worker_consume, schema).result(timeout=15) is None
+    assert status(schema, candidate) == ("delivered", 1)
+    assert projection_count(schema) == (2 if second_event else 1)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_exact_stage_creates_one_event(committed_schema, candidate):
+    schema = committed_schema
+    barrier = Barrier(2, timeout=10)
+
+    def stage():
+        try:
+            with transaction.atomic():
+                barrier.wait()
+                return stage_outbox_candidate(candidate, schema=schema)
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(stage)
+        second = pool.submit(stage)
+        assert first.result(timeout=15) == second.result(timeout=15) == candidate.event_id
+    with connection.cursor() as cursor:
+        cursor.execute(f'SELECT count(*) FROM "{schema}".titansign_finalization_outbox')
+        assert cursor.fetchone()[0] == 1
+    assert status(schema, candidate) == ("pending", 0)
