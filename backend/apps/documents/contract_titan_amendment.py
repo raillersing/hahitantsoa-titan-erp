@@ -112,20 +112,15 @@ def _validate_finance(draft, candidate):
         (row.amount for row in paid_rows if row.payment_kind == PaymentKind.DEPOSIT),
         Decimal("0"),
     )
+    commercial_kinds = (PaymentKind.DEPOSIT, PaymentKind.DATE_RESERVATION, PaymentKind.BALANCE)
     total = sum(
-        (
-            row.amount
-            for row in paid_rows
-            if row.payment_kind
-            in (PaymentKind.DEPOSIT, PaymentKind.DATE_RESERVATION, PaymentKind.BALANCE)
-        ),
-        Decimal("0"),
+        (row.amount for row in paid_rows if row.payment_kind in commercial_kinds), Decimal("0")
     )
     if total > candidate.draft.total_amount:
         raise ValueError("Amendment requires a separate overpayment settlement workflow.")
     deposit_required = draft.status == "confirmed" or draft.required_deposit_received_at is not None
     if deposit_required and deposit < candidate.draft.required_deposit_amount:
-        raise ValueError("Amendment requires settlement of the increased deposit before application.")
+        raise ValueError("Increased deposit must be settled before amendment application.")
 
 
 def _write_lines(draft, candidate, actor):
@@ -197,7 +192,8 @@ def apply_titan_approved_amendment(*, dossier_id, proposal_id, review_id, operat
     current = _effective(draft)
     if current.proposal_id != proposal.predecessor_id:
         raise ValueError("The amendment predecessor is no longer effective.")
-    content = read_proposal_chain(scope=SCOPE, dossier_id=draft.pk, proposal=proposal)[-1]["content"]
+    chain = read_proposal_chain(scope=SCOPE, dossier_id=draft.pk, proposal=proposal)
+    content = chain[-1]["content"]
     candidate = plan_titan_amendment(draft=draft, request=content.get("amendment_request"))
     _assert_effective_base(draft, current, candidate)
     if candidate.base_snapshot != content.get("amendment_base_snapshot"):
@@ -263,6 +259,10 @@ def apply_titan_approved_amendment(*, dossier_id, proposal_id, review_id, operat
         action="contract_revision_application.created",
         target_type="contract_revision_application",
         target_id=str(receipt.pk),
-        metadata={"scope": SCOPE, "dossier_id": str(draft.pk), "revision": proposal.revision_number},
+        metadata={
+            "scope": SCOPE,
+            "dossier_id": str(draft.pk),
+            "revision": proposal.revision_number,
+        },
     )
     return receipt

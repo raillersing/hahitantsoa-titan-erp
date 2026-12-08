@@ -16,11 +16,16 @@ from apps.customers.models import Customer
 from apps.documents.contract_initial_application import apply_initial_approved_paper_contract
 from apps.documents.contract_revision_binding import generate_initial_render_bound_proposal
 from apps.documents.contract_scan_review import review_paper_contract_scan
+from apps.documents.contract_titan_amendment import (
+    apply_titan_approved_amendment,
+    prepare_titan_signed_amendment,
+)
 from apps.documents.models import ContractRevisionApplication, DocumentInstance, UploadedAttachment
 from apps.hahitantsoa.models import HahitantsoaEventDraft
 from apps.hahitantsoa.services import mark_hahitantsoa_event_draft_contract_signed
 from apps.inventory.models import InventoryAvailability, InventoryItem
 from apps.payments.models import Payment
+from apps.reservations.amendments import create_reservation_draft_amendment
 from apps.reservations.confirmation import mark_reservation_draft_contract_signed
 from apps.reservations.models import ReservationDraft, ReservationDraftLine
 
@@ -183,3 +188,104 @@ def test_initial_paper_application_atomic_and_idempotent(
     assert ContractRevisionApplication.objects.count() == 1
     with pytest.raises(ValueError, match="Replay"):
         apply_initial_approved_paper_contract(**{**args, "operation_id": uuid4()})
+
+    if scope != "titan":
+        return
+
+    request = {
+        "reason": "Deux articles au lieu d'un",
+        "notes": "",
+        "lines": [{"inventory_item_id": str(item.pk), "quantity": 2, "notes": ""}],
+    }
+    with pytest.raises(ValueError, match="versionné"):
+        create_reservation_draft_amendment(reservation_draft=draft, actor=actor, reason="Bypass")
+    amendment = prepare_titan_signed_amendment(dossier_id=draft.pk, request=request, actor=actor)
+    alternative = prepare_titan_signed_amendment(
+        dossier_id=draft.pk,
+        request={**request, "reason": "Alternative"},
+        actor=actor,
+    )
+    assert amendment.pk != alternative.pk
+    assert amendment.revision_number == 2
+    assert amendment.predecessor_id == proposal.pk
+    draft.refresh_from_db()
+    assert draft.total_amount == Decimal("100.00")
+    assert draft.lines.get(is_deleted=False).quantity == 1
+    assert draft.amendments.count() == 0
+    assert InventoryAvailability.objects.count() == 0
+
+    def approve_amendment(candidate, filename):
+        content = f"%PDF-1.7\nSynthetic amendment review {filename}\n%%EOF".encode()
+        scan = UploadedAttachment(
+            **owner,
+            customer=customer,
+            category="other",
+            original_name=filename,
+            content_type="application/pdf",
+            size_bytes=len(content),
+            sha256=sha256(content).hexdigest(),
+            created_by=actor,
+            updated_by=actor,
+        )
+        scan.file.save(filename, ContentFile(content), save=False)
+        scan.save()
+        return review_paper_contract_scan(
+            scope=scope,
+            dossier_id=draft.pk,
+            proposal_id=candidate.pk,
+            attachment_id=scan.pk,
+            expected_scan_sha256=scan.sha256,
+            expected_proposal_sha256=candidate.content_sha256,
+            approved=True,
+            compared_all_pages=True,
+            signer_identity_checked=True,
+            review_note="Synthetic amendment fixture.",
+            actor=reviewer,
+        )
+
+    reviewed = approve_amendment(amendment, "amendment.pdf")
+    other_review = approve_amendment(alternative, "alternative.pdf")
+    amend_args = {
+        "dossier_id": draft.pk,
+        "proposal_id": amendment.pk,
+        "review_id": reviewed.pk,
+        "operation_id": uuid4(),
+        "actor": actor,
+    }
+    conflict = InventoryAvailability.objects.create(
+        inventory_item=item,
+        status="reserved",
+        start_at=draft.start_at,
+        end_at=draft.end_at,
+    )
+    with pytest.raises(ValueError, match="unavailable"):
+        apply_titan_approved_amendment(**amend_args)
+    conflict.delete()
+    with monkeypatch.context() as patch:
+        patch.setattr(AuditEvent.objects, "create", fail_application_audit)
+        with pytest.raises(RuntimeError, match="fixture rollback"):
+            apply_titan_approved_amendment(**amend_args)
+    draft.refresh_from_db()
+    assert draft.total_amount == Decimal("100.00")
+    assert draft.amendments.count() == 0
+
+    amended_receipt = apply_titan_approved_amendment(**amend_args)
+    draft.refresh_from_db()
+    assert amended_receipt.predecessor_application_id == receipt.pk
+    assert draft.total_amount == Decimal("200.00")
+    assert draft.required_deposit_amount == Decimal("50.00")
+    assert draft.lines.get(is_deleted=False).quantity == 2
+    assert draft.amendments.get().document_instance_id is not None
+    assert draft.status == "draft"
+    assert Payment.objects.count() == 0
+    assert InventoryAvailability.objects.count() == 0
+    assert apply_titan_approved_amendment(**amend_args).pk == amended_receipt.pk
+    with pytest.raises(ValueError, match="predecessor"):
+        apply_titan_approved_amendment(
+            **{
+                **amend_args,
+                "proposal_id": alternative.pk,
+                "review_id": other_review.pk,
+                "operation_id": uuid4(),
+            }
+        )

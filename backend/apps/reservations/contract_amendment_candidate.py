@@ -95,9 +95,7 @@ def plan_titan_amendment(*, draft, request):
     item_ids = set(normalized) | set(by_item)
     items = {
         item.pk: item
-        for item in InventoryItem.objects.select_for_update()
-        .filter(pk__in=item_ids)
-        .order_by("pk")
+        for item in InventoryItem.objects.select_for_update().filter(pk__in=item_ids).order_by("pk")
     }
     if set(items) != item_ids:
         raise ValueError("An amendment inventory item is missing.")

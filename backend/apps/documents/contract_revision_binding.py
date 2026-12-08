@@ -108,9 +108,7 @@ def generate_initial_render_bound_proposal(*, scope, dossier_id, document_id, ac
     return _generate_bound_proposal(scope=scope, draft=draft, document=document, actor=actor)
 
 
-def _generate_bound_proposal(
-    *, scope, draft, document, actor, predecessor=None, candidate=None
-):
+def _generate_bound_proposal(*, scope, draft, document, actor, predecessor=None, candidate=None):
     lines = lock_contract_business_lines(draft=draft) if candidate is None else candidate.lines
     selected_draft = draft if candidate is None else candidate.draft
     result = generate_document_instance_html(
