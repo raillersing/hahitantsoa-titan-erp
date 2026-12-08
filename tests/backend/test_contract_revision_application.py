@@ -1,10 +1,12 @@
 """Database qualification only: synthetic receipts are not signature evidence."""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Barrier
 from uuid import uuid4
 
 import pytest
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, close_old_connections, connections, transaction
 from django.utils import timezone
 
 from apps.customers.models import Customer
@@ -103,3 +105,31 @@ def test_application_receipts_are_append_only(actor):
         ContractRevisionApplication.objects.filter(pk=applied.pk).delete()
     applied.refresh_from_db()
     assert applied.proof_id != "changed"
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("scope", ["titan", "hahitantsoa"])
+def test_concurrent_competing_receipts_cannot_both_apply(scope, actor):
+    draft = make_dossier(scope)
+    first = persist(scope, draft, actor, amount="100.00")
+    competing = persist(scope, draft, actor, amount="200.00")
+    barrier = Barrier(2)
+
+    def worker(proposal):
+        close_old_connections()
+        try:
+            barrier.wait(timeout=10)
+            try:
+                with transaction.atomic():
+                    receipt(scope, draft, proposal, actor)
+            except IntegrityError:
+                return "rejected"
+            return "recorded"
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [executor.submit(worker, proposal) for proposal in (first, competing)]
+        outcomes = [future.result(timeout=30) for future in futures]
+    assert sorted(outcomes) == ["recorded", "rejected"]
+    assert ContractRevisionApplication.objects.count() == 1
