@@ -37,12 +37,16 @@ settings.configure(
 )
 import django
 django.setup()
-from django.db import connection, transaction
+from django.db import DatabaseError, connection, transaction
 from django.utils import timezone
 from apps.documents.revision_integrity import ArtifactFingerprint
 from apps.signatures.challenge import ChallengeScope, issue_challenge
 from apps.signatures.consent import ConsentAcceptance
 from apps.signatures.evidence import EvidenceReference
+from apps.signatures.evidence_guards import (
+    evidence_guard_statements, evidence_runtime_grant_statements,
+    require_evidence_runtime_privileges,
+)
 from apps.signatures.evidence_keys import KeyState, ScopedWrappingKey
 from apps.signatures.final_document_readback import (
     PDFArtifactRef, PDFReadbackSource, pdf_artifact_key,
@@ -245,11 +249,46 @@ try:
         assert count() == 1
         transaction.set_rollback(True)
 
+    # Install existing append-only guards after destructive negative fixtures.
+    with connection.cursor() as cursor:
+        for statement in evidence_guard_statements(schema):
+            cursor.execute(statement)
+
+    # Both finalization and delivery must work under the actual restricted role.
+    # The test role is created and removed in the outer rolled-back transaction.
+    role_name = 'ts_finalizer_' + uuid4().hex
     seen.clear()
     with transaction.atomic():
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f'CREATE ROLE "{role_name}" NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE '
+                'NOINHERIT NOREPLICATION NOBYPASSRLS'
+            )
+            for statement in evidence_runtime_grant_statements(schema, role_name):
+                cursor.execute(statement)
+            require_evidence_runtime_privileges(cursor, schema=schema, runtime_role=role_name)
+            for model in (SignatureRequest, SignatureParticipant, SignatureSession):
+                table = connection.ops.quote_name(model._meta.db_table)
+                cursor.execute(f'GRANT SELECT, UPDATE ON {table} TO "{role_name}"')
+            cursor.execute(
+                f'GRANT SELECT, INSERT, UPDATE ON titansign_finalization_outbox TO "{role_name}"'
+            )
+            cursor.execute(f'SET LOCAL ROLE "{role_name}"')
         assert finalize_candidate_in_transaction(**args) == event_id
+        for model in (SignatureConsumptionReceipt, SignatureRecord, SignatureEvidenceEnvelope):
+            table = connection.ops.quote_name(model._meta.db_table)
+            try:
+                with transaction.atomic():
+                    with connection.cursor() as cursor:
+                        cursor.execute(f'SELECT * FROM {table} FOR UPDATE')
+            except DatabaseError as exc:
+                assert getattr(exc.__cause__, 'sqlstate', None) == '42501'
+            else:
+                raise AssertionError('Restricted role can lock mutable evidence rows')
         request.refresh_from_db()
         assert request.state == 'completed' and count() == 1
+        with connection.cursor() as cursor:
+            cursor.execute('RESET ROLE')
         transaction.set_rollback(True)
     request.refresh_from_db()
     assert request.state == 'finalizing' and count() == 0

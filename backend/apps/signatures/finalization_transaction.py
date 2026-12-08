@@ -148,7 +148,9 @@ def _verify_locked_request(
     )
     if len(participants) != len(binding.roles):
         raise SignatureLifecycleError(_ERROR)
-    # Request lock serializes all cooperating writers, then participant/session locks.
+    # Request lock serializes cooperating writers, then participant/session locks.
+    # Evidence rows are append-only under independently qualified vault guards.
+    # SELECT FOR UPDATE would require forbidden evidence UPDATE privileges.
     previous_consumed = request.created_at
     for position, (participant, expected) in enumerate(
         zip(participants, binding.roles, strict=True), start=1
@@ -168,7 +170,6 @@ def _verify_locked_request(
             stored = (
                 SignatureEvidenceEnvelope.objects.using(using)
                 .select_related("record__receipt")
-                .select_for_update()
                 .get(pk=session.pk)
             )
         except (
@@ -236,6 +237,8 @@ def finalize_candidate_in_transaction(
 ) -> UUID:
     """Verify the exact complete evidence set, then atomically stage completion.
 
+    The caller must enforce append-only evidence guards and restricted privileges
+    before invoking this candidate; privileged maintenance must be quiesced.
     Verifiers must independently enforce all policy/method/authenticity and
     durable original/final PDF rules and raise on failure. They must have no
     external write side effects. This is a draft dependency contract with
