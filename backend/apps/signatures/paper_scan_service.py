@@ -133,8 +133,7 @@ def inspect_current_paper_scan(
             or attachment.content_type != "application/pdf"
             or not 0 < attachment.size_bytes <= MAX_SCAN_BYTES
             or (
-                attachment.customer_id is not None
-                and attachment.customer_id != dossier.customer_id
+                attachment.customer_id is not None and attachment.customer_id != dossier.customer_id
             )
             or "\\" in name
             or PurePosixPath(name).is_absolute()
