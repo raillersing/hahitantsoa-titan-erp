@@ -64,7 +64,7 @@ class ProviderSelection:
     provider: str
     method: str
     configuration_version: int
-    capabilities_sha256: str
+    selection_sha256: str
 
 
 def require_provider_selection(
@@ -146,5 +146,5 @@ def require_provider_selection(
         provider=definition.key,
         method=method,
         configuration_version=facts.configuration_version,
-        capabilities_sha256=digest.hexdigest(),
+        selection_sha256=digest.hexdigest(),
     )
