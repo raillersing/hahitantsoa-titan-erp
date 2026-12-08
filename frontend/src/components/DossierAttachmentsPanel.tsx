@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { downloadAttachment, getDossierAttachments, uploadAttachment } from "../api";
+import { downloadAttachment, getContractScanTargets, getDossierAttachments, uploadAttachment, type ContractScanTarget } from "../api";
+import { ContractScanReviewPanel } from "./ContractScanReviewPanel";
 import type { UploadedAttachment } from "../types";
 
 const categories = ["CIN", "Passeport", "Justificatif domicile", "NIF", "STAT", "RCS", "Logo", "Pièce jointe email", "Justificatif paiement", "Reçu", "Capture Mobile Money", "Copie chèque", "Bordereau virement", "Preuve carte bancaire", "Autre"];
@@ -12,6 +13,8 @@ export function DossierAttachmentsPanel(props: Props) {
 
 function DossierAttachmentsContent({ domain, dossierId, customerId, canWrite }: Props) {
   const [open, setOpen] = useState(false);
+  const [scanTargets, setScanTargets] = useState<ContractScanTarget[]>([]);
+  const [reviewAttachmentId, setReviewAttachmentId] = useState<string | null>(null);
   const [files, setFiles] = useState<UploadedAttachment[]>([]);
   const [category, setCategory] = useState("Autre");
   const [filter, setFilter] = useState("");
@@ -49,6 +52,17 @@ function DossierAttachmentsContent({ domain, dossierId, customerId, canWrite }: 
     })();
     return () => controller.abort();
   }, [open, domain, dossierId, retry]);
+
+  useEffect(() => {
+    setScanTargets([]);
+    setReviewAttachmentId(null);
+    if (!open || !canWrite) return;
+    const controller = new AbortController();
+    void getContractScanTargets(domain, dossierId, controller.signal)
+      .then((targets) => { if (!controller.signal.aborted) setScanTargets(targets); })
+      .catch(() => { /* Gated qualification endpoint is absent in normal deployments. */ });
+    return () => controller.abort();
+  }, [open, canWrite, domain, dossierId]);
 
   useEffect(() => () => { if (preview) URL.revokeObjectURL(preview.url); }, [preview]);
 
@@ -117,10 +131,12 @@ function DossierAttachmentsContent({ domain, dossierId, customerId, canWrite }: 
               <div className="flex gap-2 text-xs">
                 {(file.content_type === "application/pdf" || ["image/jpeg", "image/png", "image/webp"].includes(file.content_type)) && <button type="button" className="text-indigo-700 underline" onClick={() => void access(file, true)}>Aperçu</button>}
                 <button type="button" className="text-indigo-700 underline" onClick={() => void access(file, false)}>Télécharger</button>
+                {canWrite && scanTargets.length > 0 && file.content_type === "application/pdf" && <button type="button" className="text-indigo-700 underline" onClick={() => { setPreview(null); setReviewAttachmentId(file.id); }}>Examiner comme contrat signé</button>}
               </div>
             </li>)}
           </ul>
         </>}
+        {reviewAttachmentId && canWrite && <ContractScanReviewPanel domain={domain} dossierId={dossierId} attachmentId={reviewAttachmentId} targets={scanTargets} onClose={() => setReviewAttachmentId(null)} />}
         {preview && <div role="dialog" aria-label="Aperçu de la pièce jointe" className="rounded-xl border p-3">
           <div className="flex justify-between gap-2"><span className="text-sm font-bold">{preview.file.original_name}</span><button type="button" onClick={() => setPreview(null)} className="underline text-sm">Fermer</button></div>
           {preview.file.content_type === "application/pdf" ? <iframe title={preview.file.original_name} src={preview.url} sandbox="" className="mt-2 h-96 w-full" /> : <img src={preview.url} alt={preview.file.original_name} className="mt-2 max-h-96 object-contain" />}

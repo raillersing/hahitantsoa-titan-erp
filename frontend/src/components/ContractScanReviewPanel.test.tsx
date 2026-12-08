@@ -1,0 +1,48 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as api from "../api";
+import { ContractScanReviewPanel } from "./ContractScanReviewPanel";
+
+const target = { proposal_id: "p1", revision: 1, document_reference: "CT-1" };
+const comparison: api.ContractScanComparison = {
+  proposal_id: "p1", revision: 1, proposal_sha256: "a".repeat(64),
+  unsigned_document_id: "d1", unsigned_pdf_sha256: "b".repeat(64),
+  attachment_id: "a1", scan_sha256: "c".repeat(64), scan_size_bytes: 42,
+  can_review: true, review_id: null, review_status: "pending",
+};
+
+afterEach(() => vi.restoreAllMocks());
+
+describe("ContractScanReviewPanel", () => {
+  it("requires exact files and explicit checks for approval; allows motivated rejection", async () => {
+    vi.spyOn(api, "getContractScanComparison").mockResolvedValue(comparison);
+    const submit = vi.spyOn(api, "submitContractScanReview").mockResolvedValue({
+      ...comparison, can_review: false, review_id: "r1", review_status: "rejected",
+    });
+    render(<ContractScanReviewPanel domain="titan" dossierId="t1" attachmentId="a1" targets={[target]} onClose={() => {}} />);
+    fireEvent.change(screen.getByLabelText("Version contractuelle"), { target: { value: "p1" } });
+    await screen.findByText("État : En attente de revue");
+    const approve = screen.getByRole("button", { name: "Approuver le scan" });
+    expect(approve).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Motif de la décision"), { target: { value: "Page manquante" } });
+    expect(approve).toBeDisabled();
+    expect(screen.getByLabelText("J'ai comparé toutes les pages.")).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Rejeter le scan" }));
+    await screen.findByText("État : Rejeté");
+    expect(submit).toHaveBeenCalledWith("titan", "t1", comparison, {
+      approved: false, compared_all_pages: false, signer_identity_checked: false, review_note: "Page manquante",
+    }, expect.any(AbortSignal));
+  });
+
+  it("hides decisions from the uploader and clears previous dossier state", async () => {
+    const load = vi.spyOn(api, "getContractScanComparison").mockResolvedValue({ ...comparison, can_review: false });
+    const props = { domain: "titan" as const, dossierId: "t1", attachmentId: "a1", targets: [target], onClose: () => {} };
+    const { rerender } = render(<ContractScanReviewPanel {...props} />);
+    fireEvent.change(screen.getByLabelText("Version contractuelle"), { target: { value: "p1" } });
+    await screen.findByText("Une autre personne autorisée doit examiner ce scan.");
+    expect(screen.queryByRole("button", { name: "Approuver le scan" })).not.toBeInTheDocument();
+    rerender(<ContractScanReviewPanel {...props} domain="hahitantsoa" dossierId="h1" attachmentId="a2" />);
+    expect(screen.queryByText("État : En attente de revue")).not.toBeInTheDocument();
+    await waitFor(() => expect(load.mock.calls[0][4]?.aborted).toBe(true));
+  });
+});

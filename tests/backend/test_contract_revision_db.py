@@ -496,7 +496,17 @@ def test_initial_contract_binding_persists_immutable_evidence(
     url = f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/{proposal.pk}/{scan.pk}/"
     api.force_authenticate(user=reviewer)
     assert api.get(url).status_code == 404
+    targets_url = f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/targets/"
+    assert api.get(targets_url).status_code == 404
     settings.CONTRACT_SCAN_REVIEW_API_ENABLED = True
+    targets = api.get(targets_url)
+    assert targets.status_code == 200
+    assert targets["Cache-Control"] == "private, no-store"
+    assert [row["proposal_id"] for row in targets.data] == [
+        str(third.pk),
+        str(second.pk),
+        str(proposal.pk),
+    ]
     api.force_authenticate(user=None)
     assert api.get(url).status_code in (401, 403)
     api.force_authenticate(user=actor)
