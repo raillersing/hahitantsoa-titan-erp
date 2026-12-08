@@ -118,10 +118,12 @@ class DocumentGenerationResult:
     contract_render_capture: dict | None = None
 
 
-def _reservation_document_context(*, document_instance: DocumentInstance):
+def _reservation_document_context(*, document_instance: DocumentInstance, candidate=None):
+    draft = document_instance.reservation_draft if candidate is None else candidate.draft
     context = build_reservation_draft_commercial_document_context(
-        reservation_draft=document_instance.reservation_draft,
+        reservation_draft=draft,
         template_key=document_instance.template_key,
+        selected_lines=None if candidate is None else candidate.lines,
     )
     contact_points = tuple(
         CommercialDocumentCustomerContactPointContext(
@@ -752,7 +754,15 @@ def generate_document_instance_html(
     actor: object | None = None,
     force: bool = False,
     capture_contract_revision: bool = False,
+    contract_candidate=None,
 ) -> DocumentGenerationResult:
+    if contract_candidate is not None and (
+        not capture_contract_revision
+        or force
+        or document_instance.template_key != "titan.material_amendment.v1"
+        or document_instance.reservation_draft_id != contract_candidate.draft.pk
+    ):
+        raise ValueError("Candidate rendering is restricted to a new bound Titan amendment.")
     if document_instance.template_key == "hahitantsoa.house_rules.v1":
         raise DocumentRuntimeGenerationError(
             "The Hahitantsoa house rules are not generated as a document template.",
@@ -1010,7 +1020,9 @@ def generate_document_instance_html(
             context = _reservation_document_context(document_instance=document_instance)
         template_path = resolve_document_template_path(document_instance.template_key)
     else:
-        context = _reservation_document_context(document_instance=document_instance)
+        context = _reservation_document_context(
+            document_instance=document_instance, candidate=contract_candidate
+        )
         template_path = context.template.template_path
 
     canonical_template_path = resolve_document_template_path(document_instance.template_key)

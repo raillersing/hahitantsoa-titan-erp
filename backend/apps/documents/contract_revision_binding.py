@@ -108,10 +108,16 @@ def generate_initial_render_bound_proposal(*, scope, dossier_id, document_id, ac
     return _generate_bound_proposal(scope=scope, draft=draft, document=document, actor=actor)
 
 
-def _generate_bound_proposal(*, scope, draft, document, actor, predecessor=None):
-    lines = lock_contract_business_lines(draft=draft)
+def _generate_bound_proposal(
+    *, scope, draft, document, actor, predecessor=None, candidate=None
+):
+    lines = lock_contract_business_lines(draft=draft) if candidate is None else candidate.lines
+    selected_draft = draft if candidate is None else candidate.draft
     result = generate_document_instance_html(
-        document_instance=document, actor=actor, capture_contract_revision=True
+        document_instance=document,
+        actor=actor,
+        capture_contract_revision=True,
+        contract_candidate=candidate,
     )
     capture = result.contract_render_capture
     if _render_period(scope, capture) != (draft.start_at, draft.end_at):
@@ -124,17 +130,21 @@ def _generate_bound_proposal(*, scope, draft, document, actor, predecessor=None)
     evidence = _read_artifacts(issued, capture)
     snapshot = capture_locked_business_snapshot(
         scope=scope,
-        draft=draft,
+        draft=selected_draft,
         lines=lines,
         capture=capture,
         revision=predecessor.revision_number + 1 if predecessor else 1,
         predecessor_sha256=predecessor.content_sha256 if predecessor else None,
     )
+    content = {"render_capture": capture, "artifacts": evidence, "business_snapshot": snapshot}
+    if candidate is not None:
+        content["amendment_request"] = candidate.request
+        content["amendment_base_snapshot"] = candidate.base_snapshot
     return persist_contract_revision_proposal(
         scope=scope,
         dossier_id=draft.pk,
         predecessor_id=predecessor.pk if predecessor else None,
-        content={"render_capture": capture, "artifacts": evidence, "business_snapshot": snapshot},
+        content=content,
         actor=actor,
     )
 
