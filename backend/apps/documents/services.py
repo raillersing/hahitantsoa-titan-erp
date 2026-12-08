@@ -16,6 +16,7 @@ from apps.documents.commercial import (
 from apps.documents.models import DocumentInstance, DocumentInstanceStatus
 from apps.documents.pdf import (
     DocumentPDFGenerationError,
+    MockPDFGenerator,
     build_pdf_artifact_storage_path,
     calculate_pdf_checksum,
     get_pdf_generator,
@@ -1284,6 +1285,8 @@ def generate_document_instance_pdf(
 
     # Generate PDF via configured generator
     generator = get_pdf_generator()
+    if contract_render_capture is not None and isinstance(generator, MockPDFGenerator):
+        raise ValueError("Render-bound contract generation requires a real PDF generator.")
     pdf_bytes = generator.generate_pdf(html_content)
     if not pdf_bytes:
         raise DocumentPDFGenerationError(

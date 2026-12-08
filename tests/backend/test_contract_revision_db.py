@@ -7,12 +7,17 @@ from django.core.files.base import ContentFile
 from django.core.files.storage import FileSystemStorage
 from django.utils import timezone
 
+from apps.audit.models import AuditEvent
 from apps.customers.models import Customer
+from apps.documents.contract_revision_binding import (
+    generate_initial_render_bound_proposal,
+    verify_initial_bound_proposal,
+)
 from apps.documents.contract_revision_content import verify_contract_revision_chain
 from apps.documents.contract_revision_render import verify_contract_artifact_bytes
 from apps.documents.contract_revision_snapshot import freeze_new_dossier_revision
 from apps.documents.legacy_contract_evidence import inspect_legacy_contract_documents
-from apps.documents.models import DocumentInstance
+from apps.documents.models import ContractRevisionProposal, DocumentInstance
 from apps.documents.runtime import generate_document_instance_html
 from apps.documents.services import generate_document_instance_pdf
 from apps.hahitantsoa.models import HahitantsoaEventDraft, HahitantsoaEventDraftLine
@@ -250,3 +255,67 @@ def test_runtime_capture_uses_actual_renderer_input(scope, tmp_path, monkeypatch
     assert evidence["pdf"]["sha256"] == issued.pdf_content_checksum
     with pytest.raises(ValueError, match="regenerated"):
         generate_document_instance_pdf(document_instance=issued, contract_render_capture=capture)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("scope", ["titan", "hahitantsoa"])
+def test_initial_contract_binding_persists_immutable_evidence(
+    scope, tmp_path, monkeypatch, settings, django_user_model
+):
+    storage = FileSystemStorage(location=str(tmp_path))
+    monkeypatch.setattr("apps.documents.runtime.default_storage", storage)
+    monkeypatch.setattr("django.core.files.storage.default_storage", storage)
+    settings.DOCUMENT_PDF_GENERATOR_CLASS = "apps.documents.pdf.WeasyPrintPDFGenerator"
+    actor = django_user_model.objects.create_user(username="binding-staff", is_staff=True)
+    customer = Customer.objects.create(display_name="Private fixture identity")
+    start = timezone.now() + timedelta(days=10)
+    fields = {"customer": customer, "start_at": start, "end_at": start + timedelta(hours=8)}
+    if scope == "titan":
+        draft = ReservationDraft.objects.create(**fields)
+        owner = {"reservation_draft": draft}
+        key, kind = "titan.material_contract.v1", "material_contract"
+    else:
+        draft = HahitantsoaEventDraft.objects.create(event_name="Fixture", **fields)
+        owner = {"hahitantsoa_event_draft": draft}
+        key, kind = "hahitantsoa.contract.v1", "contract"
+    document = DocumentInstance.objects.create(
+        **owner,
+        customer=customer,
+        template_key=key,
+        template_version="v1",
+        template_label="Fixture",
+        business_scope=scope,
+        document_type=kind,
+        document_reference="TEST-BINDING",
+        reservation_public_reference=draft.public_reference,
+        reservation_status=draft.status,
+        customer_display_name=customer.display_name,
+    )
+    kwargs = {"scope": scope, "dossier_id": draft.pk, "document_id": document.pk}
+    with pytest.raises(PermissionError):
+        generate_initial_render_bound_proposal(**kwargs, actor=None)
+    proposal = generate_initial_render_bound_proposal(**kwargs, actor=actor)
+    document.refresh_from_db()
+    draft.refresh_from_db()
+    assert proposal.revision_number == 1
+    assert draft.contract_signed_at is None
+    assert draft.status == "draft"
+    content = json.loads(bytes(proposal.canonical_content))["content"]
+    assert content["artifacts"]["pdf"]["sha256"] == document.pdf_content_checksum
+    verify_kwargs = {
+        "scope": scope,
+        "dossier_id": draft.pk,
+        "proposal": proposal,
+        "actor": actor,
+    }
+    assert verify_initial_bound_proposal(**verify_kwargs) == content["artifacts"]
+    event = AuditEvent.objects.get(action="contract_revision_proposal.created")
+    assert "Private fixture identity" not in json.dumps(event.metadata)
+    with pytest.raises(ValueError):
+        generate_initial_render_bound_proposal(**kwargs, actor=actor)
+    assert ContractRevisionProposal.objects.count() == 1
+
+    storage.delete(document.pdf_storage_path)
+    storage.save(document.pdf_storage_path, ContentFile(b"%PDF-1.7 changed\n%%EOF"))
+    with pytest.raises(ValueError, match="PDF integrity mismatch"):
+        verify_initial_bound_proposal(**verify_kwargs)
