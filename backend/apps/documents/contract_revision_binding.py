@@ -18,6 +18,10 @@ from apps.documents.contract_revision_render import (
     read_contract_artifact,
     verify_contract_artifact_bytes,
 )
+from apps.documents.contract_revision_snapshot import (
+    capture_locked_business_snapshot,
+    lock_contract_business_lines,
+)
 from apps.documents.contract_revision_transition import build_expected_signature_binding
 from apps.documents.models import ContractRevisionProposal, DocumentInstance
 from apps.documents.runtime import generate_document_instance_html
@@ -105,6 +109,7 @@ def generate_initial_render_bound_proposal(*, scope, dossier_id, document_id, ac
 
 
 def _generate_bound_proposal(*, scope, draft, document, actor, predecessor=None):
+    lines = lock_contract_business_lines(draft=draft)
     result = generate_document_instance_html(
         document_instance=document, actor=actor, capture_contract_revision=True
     )
@@ -117,11 +122,19 @@ def _generate_bound_proposal(*, scope, draft, document, actor, predecessor=None)
         contract_render_capture=capture,
     )
     evidence = _read_artifacts(issued, capture)
+    snapshot = capture_locked_business_snapshot(
+        scope=scope,
+        draft=draft,
+        lines=lines,
+        capture=capture,
+        revision=predecessor.revision_number + 1 if predecessor else 1,
+        predecessor_sha256=predecessor.content_sha256 if predecessor else None,
+    )
     return persist_contract_revision_proposal(
         scope=scope,
         dossier_id=draft.pk,
         predecessor_id=predecessor.pk if predecessor else None,
-        content={"render_capture": capture, "artifacts": evidence},
+        content={"render_capture": capture, "artifacts": evidence, "business_snapshot": snapshot},
         actor=actor,
     )
 

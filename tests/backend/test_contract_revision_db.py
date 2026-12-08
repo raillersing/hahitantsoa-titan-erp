@@ -324,6 +324,10 @@ def test_initial_contract_binding_persists_immutable_evidence(
     assert draft.status == "draft"
     content = json.loads(bytes(proposal.canonical_content))["content"]
     assert content["artifacts"]["pdf"]["sha256"] == document.pdf_content_checksum
+    snapshot = content["business_snapshot"]
+    assert snapshot["customer_id"] == str(customer.pk)
+    assert snapshot["terms"]["render_html_sha256"] == document.content_checksum
+    assert snapshot["total_amount"] == "0.00"
     verify_kwargs = {
         "scope": scope,
         "dossier_id": draft.pk,

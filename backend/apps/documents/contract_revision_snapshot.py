@@ -1,5 +1,6 @@
 """Capture a proposed new dossier revision from explicitly selected, locked data."""
 
+import json
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -183,3 +184,32 @@ def freeze_new_dossier_revision(
         predecessor_sha256=predecessor_sha256,
         content=content,
     )
+
+
+def lock_contract_business_lines(*, draft):
+    """Caller holds the dossier lock; lock active rows and their inventory records."""
+    from apps.inventory.models import InventoryItem
+
+    lines = list(draft.lines.select_for_update().filter(is_deleted=False).order_by("pk"))
+    items = {
+        item.pk: item
+        for item in InventoryItem.objects.select_for_update()
+        .filter(pk__in=[line.inventory_item_id for line in lines])
+        .order_by("pk")
+    }
+    for line in lines:
+        line.inventory_item = items[line.inventory_item_id]
+    return lines
+
+
+def capture_locked_business_snapshot(*, scope, draft, lines, capture, revision, predecessor_sha256):
+    """Bind actual selected renderer input plus current business fields, not inferred terms."""
+    frozen, _ = freeze_new_dossier_revision(
+        scope=scope,
+        draft=draft,
+        lines=lines,
+        terms={"render_html_sha256": capture["html"]["sha256"]},
+        revision=revision,
+        predecessor_sha256=predecessor_sha256,
+    )
+    return json.loads(frozen)["content"]
