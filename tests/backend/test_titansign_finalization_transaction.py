@@ -49,7 +49,7 @@ from apps.signatures.final_document_readback import (
 )
 from apps.signatures.finalization_transaction import (
     ExpectedRoleEvidence, FinalizationBinding, finalize_candidate_in_transaction,
-    finalization_manifest,
+    finalization_manifest, consume_verified_finalization_candidate,
 )
 from apps.signatures.lifecycle import SignatureLifecycleError
 from apps.signatures.models import (
@@ -72,6 +72,7 @@ try:
         cursor.execute(outbox_schema_statement(schema))
         for statement in outbox_guard_statements(schema):
             cursor.execute(statement)
+        cursor.execute('CREATE TABLE projection (event_id uuid PRIMARY KEY)')
     with connection.schema_editor() as editor:
         for model in (
             SignatureRequest, SignatureParticipant, SignatureSession,
@@ -274,6 +275,54 @@ try:
         else:
             raise AssertionError('Completed request accepted a new finalization')
     assert count() == 1
+
+    def apply_projection(event, alias):
+        assert alias == 'default'
+        assert event.event_id == event_id
+        with connection.cursor() as cursor:
+            cursor.execute('INSERT INTO projection VALUES (%s)', [event.event_id])
+
+    consumer = dict(
+        schema=schema, resolve_inputs=lambda event, alias: (binding, source),
+        key_provider=Keys(), verify_role_artifact=verify_role,
+        verify_final_document=verify_pdf, apply_database_projection=apply_projection,
+    )
+
+    def projection_state():
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT count(*) FROM projection')
+            projected = cursor.fetchone()[0]
+            cursor.execute('SELECT state FROM ' + schema + '.titansign_finalization_outbox')
+            return projected, cursor.fetchone()[0]
+
+    def refused_projection(**changes):
+        try:
+            consume_verified_finalization_candidate(**(consumer | changes))
+        except SignatureLifecycleError:
+            pass
+        else:
+            raise AssertionError('Unverified projection accepted')
+        assert projection_state() == (0, 'pending')
+
+    refused_projection(resolve_inputs=lambda event, alias: (
+        replace(binding, policy_sha256='0' * 64), source,
+    ))
+    with transaction.atomic():
+        SignatureRequest.objects.filter(pk=request.pk).update(state='finalizing')
+        refused_projection()
+        transaction.set_rollback(True)
+    objects[pdf_artifact_key(final_ref)] = final_pdf + b'changed'
+    refused_projection(verify_final_document=lambda *args: None)
+    objects[pdf_artifact_key(final_ref)] = final_pdf
+    refused_projection(verify_role_artifact=lambda *args: False)
+    with transaction.atomic():
+        assert consume_verified_finalization_candidate(**consumer) == 'delivered'
+        assert projection_state() == (1, 'delivered')
+        transaction.set_rollback(True)
+    assert projection_state() == (0, 'pending')
+    assert consume_verified_finalization_candidate(**consumer) == 'delivered'
+    assert projection_state() == (1, 'delivered')
+    assert consume_verified_finalization_candidate(**consumer) is None
 finally:
     with connection.cursor() as cursor:
         cursor.execute('SET search_path TO public')

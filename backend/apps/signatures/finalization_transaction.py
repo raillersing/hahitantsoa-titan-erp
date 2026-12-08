@@ -32,7 +32,11 @@ from apps.signatures.models import (
     SignatureRequest,
     SignatureSession,
 )
-from apps.signatures.outbox_store import OutboxCandidate, stage_outbox_candidate
+from apps.signatures.outbox_store import (
+    OutboxCandidate,
+    consume_next_candidate,
+    stage_outbox_candidate,
+)
 
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _ERROR = "signature_finalization_invalid"
@@ -121,6 +125,106 @@ def finalization_manifest(binding: FinalizationBinding) -> str:
     ).hexdigest()
 
 
+def _verify_locked_request(
+    *,
+    request: SignatureRequest,
+    binding: FinalizationBinding,
+    key_provider: EvidenceKeyProvider,
+    verify_role_artifact: Callable[[ExpectedRoleEvidence, ChallengeScope, bytes], None],
+    document_source: PDFReadbackSource,
+    verify_final_document: Callable[[FinalizationBinding, bytes, bytes], None],
+    require_unexpired: bool,
+    using: str,
+) -> None:
+    """Common verification for finalization and subsequent projection."""
+    now = timezone.now()
+    if now < request.created_at or (require_unexpired and now >= request.expires_at):
+        raise SignatureLifecycleError("signature_request_expired")
+    participants = list(
+        SignatureParticipant.objects.using(using)
+        .select_for_update()
+        .filter(request=request)
+        .order_by("position")
+    )
+    if len(participants) != len(binding.roles):
+        raise SignatureLifecycleError(_ERROR)
+    # Request lock serializes all cooperating writers, then participant/session locks.
+    previous_consumed = request.created_at
+    for position, (participant, expected) in enumerate(
+        zip(participants, binding.roles, strict=True), start=1
+    ):
+        if (
+            participant.pk != expected.participant_id
+            or participant.role != expected.role
+            or participant.position != position
+        ):
+            raise SignatureLifecycleError(_ERROR)
+        try:
+            session = (
+                SignatureSession.objects.using(using)
+                .select_for_update()
+                .get(participant=participant, state=SessionState.CONSUMED.value)
+            )
+            stored = (
+                SignatureEvidenceEnvelope.objects.using(using)
+                .select_related("record__receipt")
+                .select_for_update()
+                .get(pk=session.pk)
+            )
+        except (
+            SignatureSession.DoesNotExist,
+            SignatureEvidenceEnvelope.DoesNotExist,
+        ):
+            raise SignatureLifecycleError(_ERROR) from None
+        if (
+            session.consumed_at is None
+            or not previous_consumed <= session.consumed_at < request.expires_at
+            or session.consumed_at > now
+            or stored.record.evidence_id != expected.evidence_id
+            or stored.record.manifest_sha256 != expected.manifest_sha256
+            or stored.key_ref != expected.key_ref
+        ):
+            raise SignatureLifecycleError(_ERROR)
+        previous_consumed = session.consumed_at
+        scope = ChallengeScope(
+            session.pk,
+            str(request.tenant_id),
+            str(request.pk),
+            str(request.revision_id),
+            str(participant.pk),
+            session.provider,
+            session.capabilities_sha256,
+            request.document_sha256,
+        )
+        artifact = read_staged_evidence(
+            expected_scope=scope,
+            expected_evidence_id=expected.evidence_id,
+            expected_policy_sha256=binding.policy_sha256,
+            expected_key_ref=expected.key_ref,
+            key_provider=key_provider,
+            using=using,
+        )
+        if verify_role_artifact(expected, scope, artifact) is not None:
+            raise SignatureLifecycleError(_ERROR)
+        del artifact
+
+    original_pdf, final_pdf = read_verified_pdf_pair(
+        PDFReadbackScope(
+            binding.tenant_id,
+            binding.request_id,
+            binding.revision_id,
+            binding.original_sha256,
+            binding.final_sha256,
+        ),
+        document_source,
+    )
+    if (
+        verify_final_document(binding, original_pdf, final_pdf) is not None
+        or transaction.get_rollback(using=using)
+    ):
+        raise SignatureLifecycleError(_ERROR)
+
+
 def finalize_candidate_in_transaction(
     *,
     binding: FinalizationBinding,
@@ -165,92 +269,16 @@ def finalize_candidate_in_transaction(
         except SignatureRequest.DoesNotExist:
             raise SignatureLifecycleError(_ERROR) from None
 
-        now = timezone.now()
-        if not request.created_at <= now < request.expires_at:
-            raise SignatureLifecycleError("signature_request_expired")
-        participants = list(
-            SignatureParticipant.objects.using(using)
-            .select_for_update()
-            .filter(request=request)
-            .order_by("position")
+        _verify_locked_request(
+            request=request,
+            binding=binding,
+            key_provider=key_provider,
+            verify_role_artifact=verify_role_artifact,
+            document_source=document_source,
+            verify_final_document=verify_final_document,
+            require_unexpired=True,
+            using=using,
         )
-        if len(participants) != len(binding.roles):
-            raise SignatureLifecycleError(_ERROR)
-        # Request lock serializes all cooperating writers, then participant/session locks.
-        previous_consumed = request.created_at
-        for position, (participant, expected) in enumerate(
-            zip(participants, binding.roles, strict=True), start=1
-        ):
-            if (
-                participant.pk != expected.participant_id
-                or participant.role != expected.role
-                or participant.position != position
-            ):
-                raise SignatureLifecycleError(_ERROR)
-            try:
-                session = (
-                    SignatureSession.objects.using(using)
-                    .select_for_update()
-                    .get(participant=participant, state=SessionState.CONSUMED.value)
-                )
-                stored = (
-                    SignatureEvidenceEnvelope.objects.using(using)
-                    .select_related("record__receipt")
-                    .select_for_update()
-                    .get(pk=session.pk)
-                )
-            except (
-                SignatureSession.DoesNotExist,
-                SignatureEvidenceEnvelope.DoesNotExist,
-            ):
-                raise SignatureLifecycleError(_ERROR) from None
-            if (
-                session.consumed_at is None
-                or not previous_consumed <= session.consumed_at < request.expires_at
-                or session.consumed_at > now
-                or stored.record.evidence_id != expected.evidence_id
-                or stored.record.manifest_sha256 != expected.manifest_sha256
-                or stored.key_ref != expected.key_ref
-            ):
-                raise SignatureLifecycleError(_ERROR)
-            previous_consumed = session.consumed_at
-            scope = ChallengeScope(
-                session.pk,
-                str(request.tenant_id),
-                str(request.pk),
-                str(request.revision_id),
-                str(participant.pk),
-                session.provider,
-                session.capabilities_sha256,
-                request.document_sha256,
-            )
-            artifact = read_staged_evidence(
-                expected_scope=scope,
-                expected_evidence_id=expected.evidence_id,
-                expected_policy_sha256=binding.policy_sha256,
-                expected_key_ref=expected.key_ref,
-                key_provider=key_provider,
-                using=using,
-            )
-            if verify_role_artifact(expected, scope, artifact) is not None:
-                raise SignatureLifecycleError(_ERROR)
-            del artifact
-
-        original_pdf, final_pdf = read_verified_pdf_pair(
-            PDFReadbackScope(
-                binding.tenant_id,
-                binding.request_id,
-                binding.revision_id,
-                binding.original_sha256,
-                binding.final_sha256,
-            ),
-            document_source,
-        )
-        if (
-            verify_final_document(binding, original_pdf, final_pdf) is not None
-            or transaction.get_rollback(using=using)
-        ):
-            raise SignatureLifecycleError(_ERROR)
         if timezone.now() >= request.expires_at:
             raise SignatureLifecycleError("signature_request_expired")
         event = OutboxCandidate(
@@ -269,3 +297,78 @@ def finalize_candidate_in_transaction(
         if updated != 1:
             raise SignatureLifecycleError(_ERROR)
         return event_id
+
+
+def consume_verified_finalization_candidate(
+    *,
+    schema: str,
+    resolve_inputs: Callable[[OutboxCandidate, str], tuple[FinalizationBinding, PDFReadbackSource]],
+    key_provider: EvidenceKeyProvider,
+    verify_role_artifact: Callable[[ExpectedRoleEvidence, ChallengeScope, bytes], None],
+    verify_final_document: Callable[[FinalizationBinding, bytes, bytes], None],
+    apply_database_projection: Callable[[OutboxCandidate, str], None],
+    using: str = "default",
+) -> str | None:
+    """Revalidate a completed request, exact manifest and PDF bytes before projection.
+
+    All dependencies are trusted server implementations. The resolver must read
+    the frozen finalization inputs from authorized storage, not reconstruct them
+    from untrusted event parameters. The projection must independently enforce
+    current business eligibility (including contract validity, current revision,
+    payment and availability), using the same DB alias and no external effects.
+    A completed signature request's capture TTL is not its contract expiry.
+    """
+    if not all(
+        callable(value)
+        for value in (
+            resolve_inputs,
+            verify_role_artifact,
+            verify_final_document,
+            apply_database_projection,
+        )
+    ):
+        raise SignatureLifecycleError(_ERROR)
+
+    def apply(event: OutboxCandidate, alias: str) -> None:
+        binding, document_source = resolve_inputs(event, alias)
+        _validate(binding)
+        expected = OutboxCandidate(
+            event.event_id,
+            binding.tenant_id,
+            binding.request_id,
+            binding.revision_id,
+            binding.original_sha256,
+            binding.final_sha256,
+            finalization_manifest(binding),
+        )
+        if event != expected:
+            raise SignatureLifecycleError(_ERROR)
+        try:
+            request = (
+                SignatureRequest.objects.using(alias)
+                .select_for_update()
+                .get(
+                    pk=binding.request_id,
+                    tenant_id=binding.tenant_id,
+                    revision_id=binding.revision_id,
+                    document_sha256=binding.original_sha256,
+                    policy_sha256=binding.policy_sha256,
+                    state=RequestState.COMPLETED.value,
+                )
+            )
+        except SignatureRequest.DoesNotExist:
+            raise SignatureLifecycleError(_ERROR) from None
+        _verify_locked_request(
+            request=request,
+            binding=binding,
+            key_provider=key_provider,
+            verify_role_artifact=verify_role_artifact,
+            document_source=document_source,
+            verify_final_document=verify_final_document,
+            require_unexpired=False,
+            using=alias,
+        )
+        if apply_database_projection(event, alias) is not None:
+            raise SignatureLifecycleError(_ERROR)
+
+    return consume_next_candidate(schema=schema, apply_database_projection=apply, using=using)
