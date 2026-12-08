@@ -10,15 +10,21 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
-from django.db import connection
+from django.db import connection, transaction
 from django.utils import timezone
 
+from apps.audit.models import AuditEvent
 from apps.customers.models import Customer
 from apps.documents.models import DocumentInstance, UploadedAttachment
 from apps.documents.pdf import build_pdf_artifact_storage_path
 from apps.hahitantsoa.models import HahitantsoaEventDraft
 from apps.reservations.models import ReservationDraft
 from apps.signatures.paper_scan import PaperScanReviewError
+from apps.signatures.paper_scan_review import (
+    PaperReviewChecks,
+    paper_review_fingerprint,
+    record_paper_review_observation,
+)
 from apps.signatures.paper_scan_service import inspect_current_paper_scan
 
 pytestmark = pytest.mark.django_db
@@ -212,3 +218,111 @@ def test_invalid_metadata_never_opens_private_storage(
     with pytest.raises(PaperScanReviewError):
         inspect_current_paper_scan(**args)
     opened.assert_not_called()
+
+
+def review_fixture(settings, tmp_path, actor, scope="titan"):
+    dossier, doc, attachment, args = fixture(settings, tmp_path, actor, scope)
+    reviewer = get_user_model().objects.create_user(
+        username="paper-review-second-operator", is_staff=True
+    )
+    args["actor"] = reviewer
+    candidate = inspect_current_paper_scan(**args)
+    args.update(
+        operation_id=uuid4(),
+        reviewed_fingerprint=paper_review_fingerprint(candidate),
+        checks=PaperReviewChecks(True, True, True, True),
+        outcome="reviewed",
+    )
+    return dossier, doc, attachment, args
+
+
+@pytest.mark.parametrize("scope", ["titan", "hahitantsoa"])
+def test_review_observation_is_idempotent_without_business_projection(
+    settings, tmp_path, actor, scope
+):
+    dossier, doc, attachment, args = review_fixture(settings, tmp_path, actor, scope)
+    event_id = record_paper_review_observation(**args)
+    assert event_id == record_paper_review_observation(**args)
+    event = AuditEvent.objects.get(pk=event_id)
+    assert event.actor_id == args["actor"].pk
+    assert event.target_id == str(doc.pk)
+    assert event.metadata["attachment_id"] == str(attachment.pk)
+    assert event.metadata["scan_sha256"] == digest(SCAN)
+    assert event.metadata["outcome"] == "reviewed"
+    dossier.refresh_from_db()
+    assert dossier.contract_signed_at is None
+    assert dossier.required_deposit_received_at is None
+    assert dossier.status == "draft"
+
+
+def test_reviewer_must_differ_from_uploader(settings, tmp_path, actor):
+    _, _, _, args = review_fixture(settings, tmp_path, actor)
+    args["actor"] = actor
+    with pytest.raises(PermissionDenied, match="paper_scan_independent_reviewer_required"):
+        record_paper_review_observation(**args)
+    assert not AuditEvent.objects.filter(pk=args["operation_id"]).exists()
+
+
+def test_review_rejects_missing_uploader_attribution(settings, tmp_path, actor):
+    _, _, attachment, args = review_fixture(settings, tmp_path, actor)
+    attachment.created_by = None
+    attachment.save(update_fields=["created_by"])
+    with pytest.raises(PermissionDenied):
+        record_paper_review_observation(**args)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("reviewed_fingerprint", "0" * 64),
+        ("checks", PaperReviewChecks(True, False, True, True)),
+        ("checks", PaperReviewChecks(1, True, True, True)),
+        ("outcome", "approved"),
+        ("outcome", "rejected"),
+        ("rejection_reason", "unreadable"),
+        ("operation_id", None),
+    ],
+)
+def test_review_rejects_invalid_observations(settings, tmp_path, actor, field, value):
+    _, _, _, args = review_fixture(settings, tmp_path, actor)
+    args[field] = value
+    with pytest.raises(PaperScanReviewError):
+        record_paper_review_observation(**args)
+    assert not AuditEvent.objects.filter(action="titansign.paper_scan_review_observed").exists()
+
+
+def test_rejection_is_observed_but_cannot_be_replaced_by_retry(settings, tmp_path, actor):
+    _, _, _, args = review_fixture(settings, tmp_path, actor)
+    args.update(
+        checks=PaperReviewChecks(True, True, False, True),
+        outcome="rejected",
+        rejection_reason="signature_missing",
+    )
+    event_id = record_paper_review_observation(**args)
+    assert AuditEvent.objects.get(pk=event_id).metadata["outcome"] == "rejected"
+    args.update(
+        checks=PaperReviewChecks(True, True, True, True),
+        outcome="reviewed",
+        rejection_reason="",
+    )
+    with pytest.raises(PaperScanReviewError):
+        record_paper_review_observation(**args)
+    assert AuditEvent.objects.get(pk=event_id).metadata["outcome"] == "rejected"
+
+
+def test_review_journal_rolls_back_with_outer_transaction(settings, tmp_path, actor):
+    _, _, _, args = review_fixture(settings, tmp_path, actor)
+    with pytest.raises(RuntimeError, match="rollback"):
+        with transaction.atomic():
+            record_paper_review_observation(**args)
+            raise RuntimeError("rollback")
+    assert not AuditEvent.objects.filter(pk=args["operation_id"]).exists()
+
+
+def test_review_rechecks_expiration_after_preview(settings, tmp_path, actor):
+    _, doc, _, args = review_fixture(settings, tmp_path, actor)
+    doc.valid_until = timezone.now() - timedelta(seconds=1)
+    doc.save(update_fields=["valid_until"])
+    with pytest.raises(PaperScanReviewError):
+        record_paper_review_observation(**args)
+    assert not AuditEvent.objects.filter(pk=args["operation_id"]).exists()
