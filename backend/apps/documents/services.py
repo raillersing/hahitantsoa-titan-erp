@@ -14,6 +14,11 @@ from apps.documents.commercial import (
     build_reservation_draft_commercial_document_context,
 )
 from apps.documents.models import DocumentInstance, DocumentInstanceStatus
+from apps.documents.operational_revision import (
+    current_operational_application,
+    lock_operational_document_dossier,
+    lock_operational_document_revision,
+)
 from apps.documents.pdf import (
     DocumentPDFGenerationError,
     MockPDFGenerator,
@@ -673,6 +678,9 @@ def create_document_instance_from_reservation_draft(
     amendment_sequence: int | None = None,
     amendment_source_document_id=None,
 ) -> DocumentInstance:
+    reservation_draft = lock_operational_document_dossier(
+        draft=reservation_draft, template_key=template_key
+    )
     _require_document_action(reservation_draft, template_key, CommercialDocumentContextError)
     context = build_reservation_draft_commercial_document_context(
         reservation_draft=reservation_draft,
@@ -739,6 +747,9 @@ def create_document_instance_from_reservation_draft(
     actor_id = getattr(actor, "pk", None)
 
     instance = DocumentInstance.objects.create(
+        effective_contract_application=current_operational_application(
+            draft=reservation_draft, template_key=template_key
+        ),
         **commercial_document_context_to_document_instance_kwargs(
             reservation_draft=reservation_draft,
             context=context,
@@ -748,7 +759,7 @@ def create_document_instance_from_reservation_draft(
             bank_profile=bank_profile,
             document_date=document_date,
             document_reference=document_reference,
-        )
+        ),
     )
     if amendment_sequence is not None or amendment_source_document_id is not None:
         instance.amendment_sequence = amendment_sequence
@@ -805,6 +816,7 @@ def create_document_instance_from_hahitantsoa_event_draft(
     amendment_source_document_id=None,
 ) -> DocumentInstance:
     validate_supported_hahitantsoa_event_draft_document_template_key(template_key)
+    event_draft = lock_operational_document_dossier(draft=event_draft, template_key=template_key)
     _require_document_action(event_draft, template_key, CommercialDocumentContextError)
     from apps.documents.registry import get_document_template_definition
 
@@ -869,6 +881,9 @@ def create_document_instance_from_hahitantsoa_event_draft(
         )
     actor_id = getattr(actor, "pk", None)
     instance = DocumentInstance.objects.create(
+        effective_contract_application=current_operational_application(
+            draft=event_draft, template_key=template_key
+        ),
         **hahitantsoa_event_draft_document_instance_kwargs(
             event_draft=event_draft,
             template_key=template_key,
@@ -878,7 +893,7 @@ def create_document_instance_from_hahitantsoa_event_draft(
             bank_profile=bank_profile,
             document_date=document_date,
             document_reference=document_reference,
-        )
+        ),
     )
     if amendment_sequence is not None or amendment_source_document_id is not None:
         instance.amendment_sequence = amendment_sequence
@@ -1002,11 +1017,18 @@ def ensure_reservation_draft_preparation_document(
     actor: object | None = None,
 ) -> DocumentInstance:
     """Create and emit the internal preparation sheet exactly once for a reservation."""
+    reservation_draft = lock_operational_document_dossier(
+        draft=reservation_draft, template_key="shared.preparation_sheet.v1"
+    )
+    effective = current_operational_application(
+        draft=reservation_draft, template_key="shared.preparation_sheet.v1"
+    )
     preparation = (
         DocumentInstance.objects.select_for_update()
         .filter(
             reservation_draft=reservation_draft,
             template_key="shared.preparation_sheet.v1",
+            effective_contract_application=effective,
             status__in=(
                 DocumentInstanceStatus.PREPARED,
                 DocumentInstanceStatus.GENERATED,
@@ -1041,11 +1063,18 @@ def ensure_hahitantsoa_preparation_document(
     actor: object | None = None,
 ) -> DocumentInstance:
     """Create and emit the Hahitantsoa checking sheet exactly once."""
+    event_draft = lock_operational_document_dossier(
+        draft=event_draft, template_key="hahitantsoa.preparation_sheet.v1"
+    )
+    effective = current_operational_application(
+        draft=event_draft, template_key="hahitantsoa.preparation_sheet.v1"
+    )
     preparation = (
         DocumentInstance.objects.select_for_update()
         .filter(
             hahitantsoa_event_draft=event_draft,
             template_key="hahitantsoa.preparation_sheet.v1",
+            effective_contract_application=effective,
             status__in=(
                 DocumentInstanceStatus.PREPARED,
                 DocumentInstanceStatus.GENERATED,
@@ -1209,7 +1238,22 @@ def generate_document_instance_pdf(
     )
 
     owner = lock_contract_generation_owner(document_instance)
+    effective = lock_operational_document_revision(document_instance)
     locked_instance = _get_locked_document_instance(document_instance_id=document_instance.id)
+    if effective is not None and locked_instance.effective_contract_application_id != effective.pk:
+        if (
+            locked_instance.pdf_storage_path
+            and locked_instance.pdf_content_checksum
+            and default_storage.exists(locked_instance.pdf_storage_path)
+        ):
+            with default_storage.open(locked_instance.pdf_storage_path, "rb") as artifact:
+                if calculate_pdf_checksum(artifact.read()) == locked_instance.pdf_content_checksum:
+                    return locked_instance
+        raise DocumentPDFGenerationError(
+            "Le document appartient à une ancienne version contractuelle.",
+            code="stale_operational_document_revision",
+        )
+
     if contract_render_capture is None and owner is not None:
         try:
             existing = read_existing_bound_pdf(instance=locked_instance, draft=owner, actor=actor)
@@ -1422,7 +1466,14 @@ def override_document_instance_content(
         store_document_html_artifact,
     )
 
+    instance = DocumentInstance.objects.get(pk=document_instance_id)
+    effective = lock_operational_document_revision(instance)
     locked_instance = _get_locked_document_instance(document_instance_id=document_instance_id)
+    if effective is not None and locked_instance.effective_contract_application_id != effective.pk:
+        raise DocumentRuntimeGenerationError(
+            "Le document appartient à une ancienne version contractuelle.",
+            code="stale_operational_document_revision",
+        )
 
     if locked_instance.status == DocumentInstanceStatus.VOIDED:
         raise DocumentRuntimeGenerationError(

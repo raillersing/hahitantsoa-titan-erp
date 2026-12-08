@@ -29,11 +29,11 @@ def post_final_invoice(*, document, actor):
     """
     if document.template_key not in FINAL_INVOICE_KEYS:
         return None
-    document = DocumentInstance.objects.select_for_update().get(pk=document.pk)
     dossier = document.reservation_draft or document.hahitantsoa_event_draft
     if dossier is None:
         return None
     dossier = type(dossier).objects.select_for_update().get(pk=dossier.pk)
+    document = DocumentInstance.objects.select_for_update().get(pk=document.pk)
     scope = (
         {"reservation_draft_id": dossier.pk}
         if document.reservation_draft_id
@@ -52,6 +52,12 @@ def post_final_invoice(*, document, actor):
             metadata={"reason": reason, "reference": document.document_reference},
         )
         return None
+
+    from apps.documents.operational_revision import current_operational_application
+
+    effective = current_operational_application(draft=dossier, template_key=document.template_key)
+    if effective is not None and document.effective_contract_application_id != effective.pk:
+        return defer("stale_operational_document_revision")
 
     amount = document.invoice_amount_snapshot
     if (

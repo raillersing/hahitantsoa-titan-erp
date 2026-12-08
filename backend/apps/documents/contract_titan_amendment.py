@@ -166,12 +166,6 @@ def apply_titan_approved_amendment(*, dossier_id, proposal_id, review_id, operat
         created_by=actor,
         updated_by=actor,
     )
-    revise_reservation_draft_preparation_document_for_amendment(
-        reservation_draft=draft,
-        actor=actor,
-        amendment_sequence=amendment.amendment_sequence,
-        amendment_document_id=document.pk,
-    )
     receipt = ContractRevisionApplication.objects.create(
         reservation_draft=draft,
         proposal=proposal,
@@ -182,6 +176,12 @@ def apply_titan_approved_amendment(*, dossier_id, proposal_id, review_id, operat
         proof_id=claims["proof_id"],
         signed_pdf_sha256=claims["signed_pdf_sha256"],
         applied_by=actor,
+    )
+    revise_reservation_draft_preparation_document_for_amendment(
+        reservation_draft=draft,
+        actor=actor,
+        amendment_sequence=amendment.amendment_sequence,
+        amendment_document_id=document.pk,
     )
     revise_proforma_after_amendment(
         scope=SCOPE, draft=draft, receipt=receipt, document=document, actor=actor

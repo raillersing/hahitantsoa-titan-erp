@@ -126,6 +126,14 @@ class UploadedAttachment(UUIDModel, TimestampedModel, AuditableModel, SoftDelete
 
 
 class DocumentInstance(UUIDModel, TimestampedModel):
+    effective_contract_application = models.ForeignKey(
+        "documents.ContractRevisionApplication",
+        null=True,
+        blank=True,
+        editable=False,
+        on_delete=models.PROTECT,
+        related_name="operational_documents",
+    )
     bare_rental_composition_snapshot = models.JSONField(null=True, default=None, editable=False)
     event_period_snapshot = models.JSONField(null=True, default=None, editable=False)
     invoice_amount_snapshot = models.DecimalField(

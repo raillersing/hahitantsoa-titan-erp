@@ -765,8 +765,22 @@ def generate_document_instance_html(
             lock_contract_generation_owner,
             requires_bound_contract_generation,
         )
+        from apps.documents.operational_revision import lock_operational_document_revision
 
         owner = lock_contract_generation_owner(document_instance)
+        effective = lock_operational_document_revision(document_instance)
+        if effective is not None:
+            document_instance = DocumentInstance.objects.select_for_update().get(
+                pk=document_instance.pk
+            )
+        if (
+            effective is not None
+            and document_instance.effective_contract_application_id != effective.pk
+        ):
+            raise DocumentRuntimeGenerationError(
+                "Le document appartient à une ancienne version contractuelle.",
+                code="stale_operational_document_revision",
+            )
         if requires_bound_contract_generation(document_instance, owner):
             raise DocumentRuntimeGenerationError(
                 "Le contrat doit être généré par le parcours versionné.",

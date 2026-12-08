@@ -71,9 +71,11 @@ def issue_delivery_note_stock(
 ) -> tuple[InventoryStockMovement, ...]:
     """Create the physical outbound movements exactly once for an emitted delivery note."""
     require_logistics_operator_actor(actor=actor)
+    from apps.documents.operational_revision import lock_operational_document_revision
     from apps.hahitantsoa.models import HahitantsoaEventDraftLine
     from apps.reservations.models import ReservationDraftLine
 
+    effective = lock_operational_document_revision(document_instance)
     document = DocumentInstance.objects.select_for_update().get(pk=document_instance.pk)
     if document.document_type != "delivery_note":
         raise InventoryStockMovementError(
@@ -138,6 +140,21 @@ def issue_delivery_note_stock(
                 "Le bon de livraison ne correspond pas à l'événement logistique.",
                 code="stock_issue_source_mismatch",
             )
+    if effective is not None and document.effective_contract_application_id != effective.pk:
+        previous = tuple(
+            InventoryStockMovement.objects.filter(
+                document_instance=document,
+                movement_type=InventoryStockMovementType.OUTBOUND_DELIVERY,
+            ).order_by("created_at", "id")
+        )
+        if previous:
+            return previous
+        raise InventoryStockMovementError(
+            "Le bon de livraison appartient à une ancienne version contractuelle.",
+            code="stale_operational_document_revision",
+        )
+
+    if logistics_event is not None:
         lines = tuple(
             logistics_event.item_lines.select_related("inventory_item").order_by("created_at", "id")
         )

@@ -166,12 +166,6 @@ def apply_hahitantsoa_approved_amendment(
     request.applied_by = actor
     request.updated_by = actor
     request.save()
-    revise_hahitantsoa_preparation_document_for_amendment(
-        event_draft=draft,
-        actor=actor,
-        amendment_sequence=request.amendment_sequence,
-        amendment_document_id=document.pk,
-    )
     receipt = ContractRevisionApplication.objects.create(
         hahitantsoa_event_draft=draft,
         proposal=proposal,
@@ -182,6 +176,12 @@ def apply_hahitantsoa_approved_amendment(
         proof_id=claims["proof_id"],
         signed_pdf_sha256=claims["signed_pdf_sha256"],
         applied_by=actor,
+    )
+    revise_hahitantsoa_preparation_document_for_amendment(
+        event_draft=draft,
+        actor=actor,
+        amendment_sequence=request.amendment_sequence,
+        amendment_document_id=document.pk,
     )
     revise_proforma_after_amendment(
         scope=SCOPE, draft=draft, receipt=receipt, document=document, actor=actor

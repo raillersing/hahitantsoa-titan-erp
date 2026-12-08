@@ -993,7 +993,7 @@ class DocumentInstancePDFRetrieveAPIView(APIView):
             OpenApiParameter(
                 "history",
                 OpenApiTypes.STR,
-                description="Set to 1 for a verified retired initial contract (sensitive access).",
+                description="Set to 1 for a verified historical contract or preparation PDF.",
             )
         ],
         responses={
@@ -1015,6 +1015,8 @@ class DocumentInstancePDFRetrieveAPIView(APIView):
                 if request.query_params.get("history") != "1":
                     raise Http404("Document instance not found.")
                 from apps.documents.contract_revision_binding import read_retired_initial_pdf
+                from apps.documents.contract_revision_render import read_contract_artifact
+                from apps.documents.pdf import calculate_pdf_checksum
 
                 scope = instance.business_scope
                 dossier_id = (
@@ -1022,10 +1024,22 @@ class DocumentInstancePDFRetrieveAPIView(APIView):
                     if scope == "titan"
                     else instance.hahitantsoa_event_draft_id
                 )
+                filename = f"historical-contract-{id}.pdf"
                 try:
-                    data = read_retired_initial_pdf(
-                        scope=scope, dossier_id=dossier_id, document_id=id, actor=request.user
-                    )
+                    if instance.effective_contract_application_id and instance.template_key in {
+                        "shared.preparation_sheet.v1",
+                        "hahitantsoa.preparation_sheet.v1",
+                    }:
+                        filename = f"historical-preparation-{id}.pdf"
+                        data = read_contract_artifact(
+                            storage=default_storage, path=instance.pdf_storage_path
+                        )
+                        if calculate_pdf_checksum(data) != instance.pdf_content_checksum:
+                            raise ValueError("Historical preparation digest mismatch.")
+                    else:
+                        data = read_retired_initial_pdf(
+                            scope=scope, dossier_id=dossier_id, document_id=id, actor=request.user
+                        )
                 except PermissionError:
                     return Response(status=status.HTTP_403_FORBIDDEN)
                 except ObjectDoesNotExist, ValueError, OSError:
@@ -1034,7 +1048,7 @@ class DocumentInstancePDFRetrieveAPIView(APIView):
                     BytesIO(data),
                     content_type="application/pdf",
                     as_attachment=True,
-                    filename=f"historical-contract-{id}.pdf",
+                    filename=filename,
                 )
                 response["Cache-Control"] = "private, no-store, no-transform"
                 return response

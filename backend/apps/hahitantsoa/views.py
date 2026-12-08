@@ -945,6 +945,7 @@ class HahitantsoaEventDraftDocumentInstanceListCreateAPIView(generics.ListCreate
                     checklist_exists = DocumentInstance.objects.filter(
                         hahitantsoa_event_draft=event_draft,
                         template_key="hahitantsoa.preparation_sheet.v1",
+                        effective_contract_application_id=instance.effective_contract_application_id,
                         status__in=("prepared", "generated", "issued"),
                     ).exists()
                     if not checklist_exists:
