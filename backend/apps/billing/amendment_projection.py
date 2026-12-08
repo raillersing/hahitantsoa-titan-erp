@@ -3,7 +3,7 @@
 from decimal import Decimal
 
 from django.contrib.postgres.expressions import ArraySubquery
-from django.db.models import OuterRef, Subquery, Sum, TextField
+from django.db.models import OuterRef, Q, Subquery, Sum, TextField
 from django.db.models.functions import Cast, Coalesce, JSONObject
 
 from apps.billing.models import (
@@ -47,6 +47,8 @@ def project_amendment_finance(*, draft, proposed_total):
                 refund_receipt="billing_refund_obligation__document_instance_id",
                 refund_amount=Cast("billing_refund_obligation__refund_amount", TextField()),
                 refund_owner=f"billing_refund_obligation__invoice__{owner}",
+                refund_direct_owner=f"billing_refund_obligation__{owner}",
+                refund_application="billing_refund_obligation__contract_revision_application_id",
                 refund_source="billing_refund_obligation__invoice__source_kind",
                 settlement_amount=Cast("billing_invoice_settlement__amount", TextField()),
                 settlement_owner=f"billing_invoice_settlement__invoice__{owner}",
@@ -62,11 +64,20 @@ def project_amendment_finance(*, draft, proposed_total):
     pending = (
         BillingRefundObligation.objects.filter(
             status=BillingRefundObligationStatus.PENDING,
-            invoice__source_kind=BillingInvoiceSourceKind.COMMERCIAL_CLOSEOUT,
-            **{f"invoice__{owner}": OuterRef("pk")},
+        )
+        .filter(
+            Q(
+                invoice__source_kind=BillingInvoiceSourceKind.COMMERCIAL_CLOSEOUT,
+                **{f"invoice__{owner}": OuterRef("pk")},
+            )
+            | Q(
+                contract_revision_application__isnull=False,
+                **{owner: OuterRef("pk")},
+            )
         )
         .order_by()
-        .values(f"invoice__{owner}")
+        .annotate(_owner_id=Coalesce(f"invoice__{owner}", owner))
+        .values("_owner_id")
         .annotate(total=Sum("refund_amount"))
         .values("total")
     )
@@ -113,11 +124,19 @@ def project_amendment_finance(*, draft, proposed_total):
         elif kind == PaymentKind.REFUND:
             if row["refund"] is None and row["caution_refund"]:
                 continue
+            is_amendment_refund = row["refund_application"] is not None
+            valid_owner = (
+                row["refund_direct_owner"] == str(draft.pk)
+                if is_amendment_refund
+                else (
+                    row["refund_owner"] == str(draft.pk)
+                    and row["refund_source"] == BillingInvoiceSourceKind.COMMERCIAL_CLOSEOUT
+                )
+            )
             if (
                 row["refund"] is None
                 or row["refund_status"] != BillingRefundObligationStatus.EXECUTED
-                or row["refund_owner"] != str(draft.pk)
-                or row["refund_source"] != BillingInvoiceSourceKind.COMMERCIAL_CLOSEOUT
+                or not valid_owner
                 or Decimal(row["refund_amount"]) != amount
                 or row["refund_receipt"] != row["receipt"]
                 or row["refund"] in refund_ids

@@ -330,6 +330,7 @@ def compute_reservation_financial_closeout_summary(
         Q(payment__reservation_draft=reservation_draft)
         | Q(billing_invoice__reservation_draft=reservation_draft)
         | Q(billing_refund_obligation__invoice__reservation_draft=reservation_draft)
+        | Q(billing_refund_obligation__reservation_draft=reservation_draft)
     )
     total_cashbox_in = cashbox_movements.filter(
         direction=CashboxMovementDirection.CASH_IN
@@ -435,6 +436,7 @@ def compute_hahitantsoa_financial_closeout_summary(
         Q(payment__hahitantsoa_event_draft=hahitantsoa_event_draft)
         | Q(billing_invoice__hahitantsoa_event_draft=hahitantsoa_event_draft)
         | Q(billing_refund_obligation__invoice__hahitantsoa_event_draft=hahitantsoa_event_draft)
+        | Q(billing_refund_obligation__hahitantsoa_event_draft=hahitantsoa_event_draft)
     )
     total_cashbox_in = cashbox_movements.filter(
         direction=CashboxMovementDirection.CASH_IN
@@ -1414,6 +1416,11 @@ def execute_billing_refund_obligation(
         "invoice",
         "invoice__reservation_draft",
         "invoice__reservation_draft__customer",
+        "invoice__hahitantsoa_event_draft",
+        "reservation_draft",
+        "reservation_draft__customer",
+        "hahitantsoa_event_draft",
+        "contract_revision_application",
         "document_instance",
         "executed_by",
     ).get(pk=locked_obligation.pk)
@@ -1437,15 +1444,26 @@ def execute_billing_refund_obligation(
 
     actor_id = getattr(actor, "pk", None)
     payment_notes = notes if notes is not None else locked_obligation.notes
+    target_reservation = locked_obligation.reservation_draft or (
+        locked_obligation.invoice.reservation_draft if locked_obligation.invoice_id else None
+    )
+    target_hahitantsoa = locked_obligation.hahitantsoa_event_draft or (
+        locked_obligation.invoice.hahitantsoa_event_draft if locked_obligation.invoice_id else None
+    )
+    source_label = (
+        "Amendment partial refund"
+        if locked_obligation.contract_revision_application_id
+        else "Billing invoice refund"
+    )
     payment = existing_payment or Payment.objects.create(
-        reservation_draft=locked_obligation.invoice.reservation_draft,
-        hahitantsoa_event_draft=locked_obligation.invoice.hahitantsoa_event_draft,
+        reservation_draft=target_reservation,
+        hahitantsoa_event_draft=target_hahitantsoa,
         payment_kind="refund",
         payment_method="bank_transfer",
         payment_status="pending",
         amount=locked_obligation.refund_amount,
         billing_refund_obligation=locked_obligation,
-        source_label="Billing invoice refund",
+        source_label=source_label,
         notes=payment_notes or "",
         created_by_id=actor_id,
         updated_by_id=actor_id,
@@ -1479,7 +1497,14 @@ def execute_billing_refund_obligation(
         target_type="billing_refund_obligation",
         target_id=str(locked_obligation.id),
         metadata={
-            "invoice_id": str(locked_obligation.invoice_id),
+            "invoice_id": str(locked_obligation.invoice_id)
+            if locked_obligation.invoice_id
+            else None,
+            "contract_revision_application_id": (
+                str(locked_obligation.contract_revision_application_id)
+                if locked_obligation.contract_revision_application_id
+                else None
+            ),
             "payment_id": str(payment.id),
             "document_instance_id": str(document_instance.id) if document_instance else None,
             "refund_amount": str(locked_obligation.refund_amount),

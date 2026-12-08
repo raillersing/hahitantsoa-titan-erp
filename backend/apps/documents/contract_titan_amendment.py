@@ -177,6 +177,9 @@ def apply_titan_approved_amendment(*, dossier_id, proposal_id, review_id, operat
         signed_pdf_sha256=claims["signed_pdf_sha256"],
         applied_by=actor,
     )
+    from apps.billing.amendment_settlement import sync_amendment_refund_obligation
+
+    sync_amendment_refund_obligation(scope=SCOPE, draft=draft, application=receipt, actor=actor)
     revise_reservation_draft_preparation_document_for_amendment(
         reservation_draft=draft,
         actor=actor,

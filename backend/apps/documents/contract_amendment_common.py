@@ -135,6 +135,8 @@ def assert_effective_amendment_base(*, scope, draft, receipt, candidate):
 
 
 def validate_amendment_finance(draft, candidate):
+    from apps.billing.amendment_projection import project_amendment_finance
+
     paid_rows = list(
         draft.payments.select_for_update()
         .filter(payment_status__in=CONFIRMED_PAYMENT_STATUS_VALUES)
@@ -144,12 +146,9 @@ def validate_amendment_finance(draft, candidate):
         (row.amount for row in paid_rows if row.payment_kind == PaymentKind.DEPOSIT),
         Decimal("0"),
     )
-    commercial_kinds = (PaymentKind.DEPOSIT, PaymentKind.DATE_RESERVATION, PaymentKind.BALANCE)
-    total = sum(
-        (row.amount for row in paid_rows if row.payment_kind in commercial_kinds), Decimal("0")
-    )
-    if total > candidate.draft.total_amount:
-        raise ValueError("Amendment requires a separate overpayment settlement workflow.")
+    projection = project_amendment_finance(draft=draft, proposed_total=candidate.draft.total_amount)
+    if projection["requires_review"]:
+        raise ValueError("Amendment financial position requires manual review before application.")
     deposit_required = draft.status == "confirmed" or draft.required_deposit_received_at is not None
     if deposit_required and deposit < candidate.draft.required_deposit_amount:
         raise ValueError("Increased deposit must be settled before amendment application.")

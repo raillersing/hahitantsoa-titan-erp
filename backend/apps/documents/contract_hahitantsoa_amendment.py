@@ -177,6 +177,9 @@ def apply_hahitantsoa_approved_amendment(
         signed_pdf_sha256=claims["signed_pdf_sha256"],
         applied_by=actor,
     )
+    from apps.billing.amendment_settlement import sync_amendment_refund_obligation
+
+    sync_amendment_refund_obligation(scope=SCOPE, draft=draft, application=receipt, actor=actor)
     revise_hahitantsoa_preparation_document_for_amendment(
         event_draft=draft,
         actor=actor,

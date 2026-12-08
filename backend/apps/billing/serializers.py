@@ -55,6 +55,9 @@ class BillingRefundObligationSerializer(serializers.ModelSerializer):
         fields = (
             "id",
             "invoice",
+            "reservation_draft",
+            "hahitantsoa_event_draft",
+            "contract_revision_application",
             "refund_amount",
             "document_instance",
             "refund_payment",
@@ -119,6 +122,8 @@ class BillingInvoiceSerializer(serializers.ModelSerializer):
             "document_instance",
             "reservation_draft",
             "hahitantsoa_event_draft",
+            "corrected_invoice",
+            "contract_revision_application",
             "source_kind",
             "invoice_status",
             "amount",
@@ -221,6 +226,7 @@ class BillingCreditNoteSerializer(serializers.ModelSerializer):
             "id",
             "invoice",
             "invoice_detail",
+            "contract_revision_application",
             "amount",
             "reason",
             "status",
@@ -237,4 +243,23 @@ class BillingCreditNoteSerializer(serializers.ModelSerializer):
 class BillingCreditNoteIssueSerializer(serializers.Serializer):
     amount = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0.01"))
     reason = serializers.CharField()
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+class AmendmentRefundObligationCreateSerializer(serializers.Serializer):
+    scope = serializers.ChoiceField(choices=("titan", "hahitantsoa"))
+    dossier_id = serializers.UUIDField()
+    application_id = serializers.UUIDField()
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+class AmendmentCreditNoteIssueSerializer(serializers.Serializer):
+    application_id = serializers.UUIDField()
+    reason = serializers.CharField(required=False, allow_blank=True, default="")
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+class AmendmentInvoiceCorrectionSerializer(serializers.Serializer):
+    application_id = serializers.UUIDField()
+    reason = serializers.CharField(required=False, allow_blank=True, default="")
     notes = serializers.CharField(required=False, allow_blank=True, default="")

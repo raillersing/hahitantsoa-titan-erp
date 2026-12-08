@@ -431,8 +431,16 @@ def build_refund_receipt_document_instance_kwargs(
         )
     elif billing_obligation is not None:
         invoice = billing_obligation.invoice
-        reservation_draft = invoice.reservation_draft
-        hahitantsoa_event_draft = invoice.hahitantsoa_event_draft
+        reservation_draft = (
+            billing_obligation.reservation_draft
+            if billing_obligation.reservation_draft_id is not None
+            else (invoice.reservation_draft if invoice is not None else None)
+        )
+        hahitantsoa_event_draft = (
+            billing_obligation.hahitantsoa_event_draft
+            if billing_obligation.hahitantsoa_event_draft_id is not None
+            else (invoice.hahitantsoa_event_draft if invoice is not None else None)
+        )
         customer = (
             reservation_draft.customer
             if reservation_draft is not None
