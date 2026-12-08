@@ -22,7 +22,7 @@ from rest_framework.views import APIView
 
 from apps.audit.services import record_audit_event_on_commit
 from apps.documents.commercial import CommercialDocumentContextError
-from apps.documents.models import DocumentInstance, UploadedAttachment
+from apps.documents.models import ContractScanReview, DocumentInstance, UploadedAttachment
 from apps.documents.pdf import DocumentPDFGenerationError, get_pdf_generator
 from apps.documents.registry import (
     get_document_template_definition,
@@ -209,11 +209,19 @@ class UploadedAttachmentDetailAPIView(APIView):
         return Response(UploadedAttachmentSerializer(attachment).data)
 
     def delete(self, request, id):
-        attachment = self.get_object()
-        attachment.is_deleted = True
-        attachment.deleted_at = timezone.now()
-        attachment.updated_by = request.user
         with transaction.atomic():
+            attachment = get_object_or_404(
+                UploadedAttachment.objects.select_for_update().filter(is_deleted=False),
+                pk=id,
+            )
+            if ContractScanReview.objects.filter(attachment=attachment).exists():
+                return Response(
+                    {"detail": "Une preuve contractuelle examinée doit être conservée."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            attachment.is_deleted = True
+            attachment.deleted_at = timezone.now()
+            attachment.updated_by = request.user
             attachment.save(update_fields=["is_deleted", "deleted_at", "updated_by", "updated_at"])
             record_audit_event_on_commit(
                 actor=request.user,

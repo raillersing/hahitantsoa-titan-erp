@@ -2,7 +2,7 @@
 
 from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 from django.http import Http404
 from drf_spectacular.utils import extend_schema
 from rest_framework import serializers, status
@@ -85,8 +85,9 @@ class ContractScanReviewAPIView(APIView):
         serializer = ContractScanReviewInputSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
-            review_paper_contract_scan(**args, **serializer.validated_data)
-            result = inspect_paper_scan_for_review(**args)
+            with transaction.atomic():
+                review_paper_contract_scan(**args, **serializer.validated_data)
+                result = inspect_paper_scan_for_review(**args)
         except ObjectDoesNotExist as error:
             raise Http404() from error
         except PermissionError:

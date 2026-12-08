@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 from django.core.files.base import ContentFile
 from django.core.files.storage import FileSystemStorage
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -513,11 +514,20 @@ def test_initial_contract_binding_persists_immutable_evidence(
         for key, value in scan_args.items()
         if key not in {"scope", "dossier_id", "proposal_id", "attachment_id", "actor"}
     }
-    assert api.post(url, {**body, "expected_scan_sha256": "a" * 64}, format="json").status_code == 409
+    stale = api.post(url, {**body, "expected_scan_sha256": "a" * 64}, format="json")
+    assert stale.status_code == 409
     response = api.post(url, body, format="json")
     assert response.status_code == 201
     assert response.data["review_status"] == "approved"
     review = ContractScanReview.objects.get(pk=response.data["review_id"])
+    assert api.delete(f"/api/v1/documents/attachments/{scan.pk}/").status_code == 409
+    with pytest.raises(IntegrityError), transaction.atomic():
+        UploadedAttachment.objects.filter(pk=scan.pk).update(is_deleted=True)
+    with pytest.raises(IntegrityError), transaction.atomic():
+        UploadedAttachment.objects.filter(pk=scan.pk).update(sha256="b" * 64)
+    scan.refresh_from_db()
+    assert not scan.is_deleted
+    assert scan.sha256 == digest
     with pytest.raises(ValueError, match="already been reviewed"):
         review_paper_contract_scan(**scan_args)
     duplicate_scan = upload_scan(signed)
