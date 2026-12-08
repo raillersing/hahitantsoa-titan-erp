@@ -25,6 +25,11 @@ from apps.documents.contract_titan_amendment import (
     prepare_titan_signed_amendment,
 )
 from apps.documents.contract_workflow import get_contract_workflow
+from apps.hahitantsoa.models import HahitantsoaEventDraft
+from apps.hahitantsoa.serializers import (
+    HahitantsoaEventDraftAmendmentRequestCreateSerializer,
+    HahitantsoaEventDraftAmendmentRequestLineCreateSerializer,
+)
 from apps.identity.permissions import HasReservationSensitiveAccess
 
 
@@ -231,7 +236,22 @@ class TitanAmendmentInputSerializer(serializers.Serializer):
 
 
 class HahitantsoaAmendmentInputSerializer(serializers.Serializer):
-    request_id = serializers.UUIDField()
+    request_id = serializers.UUIDField(required=False)
+    request = HahitantsoaEventDraftAmendmentRequestCreateSerializer(required=False)
+    lines = HahitantsoaEventDraftAmendmentRequestLineCreateSerializer(
+        many=True, required=False, max_length=500
+    )
+
+    def validate(self, attrs):
+        existing = "request_id" in attrs
+        new = "request" in attrs and "lines" in attrs
+        if existing == new or (existing and set(attrs) != {"request_id"}):
+            raise serializers.ValidationError("Supply an existing request or a complete new request.")
+        if new:
+            ids = [line["inventory_item"].pk for line in attrs["lines"]]
+            if len(ids) != len(set(ids)):
+                raise serializers.ValidationError("Duplicate amendment items.")
+        return attrs
 
 
 class ContractProposalResultSerializer(serializers.Serializer):
@@ -299,9 +319,30 @@ class AmendmentContractProposalAPIView(InitialContractProposalAPIView):
             )
         serializer = HahitantsoaAmendmentInputSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        return prepare_hahitantsoa_signed_amendment(
-            dossier_id=dossier_id, actor=request.user, **serializer.validated_data
-        )
+        data = serializer.validated_data
+        if "request_id" in data:
+            return prepare_hahitantsoa_signed_amendment(
+                dossier_id=dossier_id, request_id=data["request_id"], actor=request.user
+            )
+        with transaction.atomic():
+            draft = HahitantsoaEventDraft.objects.select_for_update().get(pk=dossier_id)
+            rental_type = data["request"].get("changed_rental_type") or draft.rental_type
+            if (rental_type == "logistics" and not data["lines"]) or (
+                rental_type == "bare" and data["lines"]
+            ):
+                raise serializers.ValidationError("Material lines do not match the rental type.")
+            creator = HahitantsoaEventDraftAmendmentRequestCreateSerializer(
+                context={"event_draft": draft, "actor": request.user}
+            )
+            amendment = creator.create(data["request"])
+            line_creator = HahitantsoaEventDraftAmendmentRequestLineCreateSerializer(
+                context={"amendment_request": amendment, "actor": request.user}
+            )
+            for line in data["lines"]:
+                line_creator.create(line)
+            return prepare_hahitantsoa_signed_amendment(
+                dossier_id=dossier_id, request_id=amendment.pk, actor=request.user
+            )
 
     @extend_schema(
         request=PolymorphicProxySerializer(

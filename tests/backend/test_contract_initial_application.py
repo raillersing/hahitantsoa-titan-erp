@@ -273,6 +273,22 @@ def test_initial_paper_application_atomic_and_idempotent(
         assert api.post(prepare_amend_url, request_body, format="json").status_code == 404
         settings.CONTRACT_AMENDMENT_API_ENABLED = True
         assert api.get(workflow_url).data["amendment_mode"] == "versioned"
+        invalid_request = {
+            "request": {"reason": "Invalid candidate", "changed_rental_type": "logistics"},
+            "lines": [],
+        }
+        assert api.post(prepare_amend_url, invalid_request, format="json").status_code == 400
+        assert draft.amendment_requests.count() == 1
+        new_request = {
+            "request": {
+                "reason": "Impossible amount",
+                "changed_space_rental_amount": "0.00",
+                "changed_service_notes": "",
+            },
+            "lines": [],
+        }
+        assert api.post(prepare_amend_url, new_request, format="json").status_code == 409
+        assert draft.amendment_requests.count() == 1
         prepared = api.post(prepare_amend_url, request_body, format="json")
         assert prepared.status_code == 201
         amendment = ContractRevisionProposal.objects.get(pk=prepared.data["proposal_id"])

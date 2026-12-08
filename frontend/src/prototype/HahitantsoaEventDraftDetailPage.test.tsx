@@ -636,6 +636,17 @@ describe("HahitantsoaEventDraftDetailPage", () => {
     const submitBtn = screen.getByRole("button", { name: /valider et créer l'avenant/i });
     fireEvent.click(submitBtn);
 
+    if (mode === "versioned") {
+      await waitFor(() => expect(mockPrepareContractAmendment).toHaveBeenCalledWith(
+        "hahitantsoa", DRAFT.id,
+        expect.objectContaining({ request: expect.objectContaining({ reason: "Avenant soirée nocturne et sono", changed_duration_option: "night_1" }), lines: expect.any(Array) }),
+      ));
+      expect(mockCreateAmendment).not.toHaveBeenCalled();
+      expect(mockApplyAmendment).not.toHaveBeenCalled();
+      expect(mockCreateDocumentInstance).not.toHaveBeenCalled();
+      expect(mockUpdateDraft).not.toHaveBeenCalled();
+      return;
+    }
     await waitFor(() => {
       expect(mockCreateAmendment).toHaveBeenCalledWith(
         DRAFT.id,
@@ -646,14 +657,7 @@ describe("HahitantsoaEventDraftDetailPage", () => {
         }),
       );
       expect(mockCreateAmendment.mock.calls[0][1]).not.toHaveProperty("changed_guest_count");
-      if (mode === "versioned") {
-        expect(mockPrepareContractAmendment).toHaveBeenCalledWith("hahitantsoa", DRAFT.id, { request_id: "amend-1" });
-        expect(mockApplyAmendment).not.toHaveBeenCalled();
-        expect(mockCreateDocumentInstance).not.toHaveBeenCalled();
-        expect(mockUpdateDraft).not.toHaveBeenCalled();
-      } else {
-        expect(mockApplyAmendment).toHaveBeenCalledWith(DRAFT.id, "amend-1");
-      }
+      expect(mockApplyAmendment).toHaveBeenCalledWith(DRAFT.id, "amend-1");
     });
   });
 

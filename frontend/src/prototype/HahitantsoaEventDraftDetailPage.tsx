@@ -1322,7 +1322,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
           }
         }
 
-        const res = await createHahitantsoaEventDraftAmendmentRequest(param, {
+        const requestPayload = {
           reason: finalReason,
           notes: fullNotes,
           changed_event_type: changedEventType,
@@ -1337,21 +1337,21 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
           changed_location_details: amendmentLocationDetails.trim(),
           changed_service_notes: combinedServiceNotes,
           changed_notes: fullNotes,
-        });
-
-        createdAmendmentId = res?.amendment_request?.id || null;
-
-        if (createdAmendmentId && amendmentRentalType === "Location + logistique") {
-          for (const line of allLinesInput) {
-            await createHahitantsoaEventDraftAmendmentRequestLine(param, createdAmendmentId, line);
+        };
+        if (workflow.amendment_mode === "versioned") {
+          await prepareContractAmendment("hahitantsoa", param, { request: requestPayload, lines: allLinesInput });
+        } else {
+          const res = await createHahitantsoaEventDraftAmendmentRequest(param, requestPayload);
+          createdAmendmentId = res?.amendment_request?.id || null;
+          if (createdAmendmentId && amendmentRentalType === "Location + logistique") {
+            for (const line of allLinesInput) {
+              await createHahitantsoaEventDraftAmendmentRequestLine(param, createdAmendmentId, line);
+            }
           }
-        }
-
-        if (createdAmendmentId && workflow.amendment_mode === "versioned") {
-          await prepareContractAmendment("hahitantsoa", param, { request_id: createdAmendmentId });
-        } else if (createdAmendmentId && autoApplyAmendment) {
-          await applyHahitantsoaEventDraftAmendmentRequest(param, createdAmendmentId);
-          amendmentApplied = true;
+          if (createdAmendmentId && autoApplyAmendment) {
+            await applyHahitantsoaEventDraftAmendmentRequest(param, createdAmendmentId);
+            amendmentApplied = true;
+          }
         }
       } else {
         // Unconfirmed draft (brouillon / devis): direct draft update

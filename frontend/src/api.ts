@@ -3207,7 +3207,9 @@ export function prepareInitialContractProposal(
 
 export function prepareContractAmendment(
   scope: ContractScanScope, dossierId: string,
-  candidate: { reason: string; notes: string; lines: { inventory_item_id: string; quantity: number; notes: string }[] } | { request_id: string },
+  candidate: { reason: string; notes: string; lines: { inventory_item_id: string; quantity: number; notes: string }[] }
+    | { request_id: string }
+    | { request: HahitantsoaEventDraftAmendmentRequestCreatePayload; lines: { inventory_item_id: string; quantity: number; notes: string }[] },
   signal?: AbortSignal,
 ) {
   return postAuthenticatedJson<{ proposal_id: string; revision: number; proposal_sha256: string }>(
