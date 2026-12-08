@@ -109,7 +109,6 @@ def apply_initial_approved_paper_contract(
         rendered = capture["context"]["context"]["reservation_draft"]
         if Decimal(rendered["total_amount"]) != draft.total_amount:
             raise ValueError("Rendered contract total differs from the dossier.")
-        mark_reservation_draft_contract_signed(reservation_draft=draft, actor=actor)
     else:
         rendered = capture["context"]["context"]["event_draft"]
         if Decimal(rendered["invoice_amount_decimal"]) != draft.total_amount:
@@ -122,7 +121,6 @@ def apply_initial_approved_paper_contract(
             if current["event_draft"][field] != rendered[field]:
                 raise ValueError("Selected contractual terms have changed.")
         draft.full_clean()
-        mark_hahitantsoa_event_draft_contract_signed(event_draft=draft, actor=actor)
     receipt = ContractRevisionApplication.objects.create(
         **owner,
         proposal=proposal,
@@ -133,6 +131,10 @@ def apply_initial_approved_paper_contract(
         signed_pdf_sha256=claims["signed_pdf_sha256"],
         applied_by=actor,
     )
+    if scope == "titan":
+        mark_reservation_draft_contract_signed(reservation_draft=draft, actor=actor)
+    else:
+        mark_hahitantsoa_event_draft_contract_signed(event_draft=draft, actor=actor)
     AuditEvent.objects.create(
         actor=actor,
         action="contract_revision_application.created",

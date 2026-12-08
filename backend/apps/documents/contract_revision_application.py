@@ -10,7 +10,7 @@ from uuid import UUID
 from django.db import transaction
 
 from apps.documents.contract_revision_binding import get_bound_signature_target
-from apps.documents.contract_revision_proposals import _scope_model
+from apps.documents.contract_revision_proposals import _scope_model, read_proposal_chain
 from apps.documents.contract_revision_transition import validate_revision_application_binding
 from apps.documents.contract_scan_review import PAPER_SCAN_PROVIDER, resolve_approved_paper_scan
 from apps.documents.models import ContractRevisionApplication
@@ -91,3 +91,27 @@ def inspect_application_candidate(
         "receipt_id": None,
         "current_effective_sha256": effective_digest,
     }
+
+
+def require_bound_initial_application(*, scope, draft, document):
+    """Prevent legacy mark-signed calls from bypassing newly bound contract evidence.
+
+    Caller holds the dossier and document locks. Existing unbound history is not
+    reclassified. This gate requires a receipt created by the trusted application
+    writer in the same transaction or a previously completed application.
+    """
+    _, owner_field = _scope_model(scope)
+    if not draft.contract_revision_proposals.exists():
+        return
+    receipt = (
+        ContractRevisionApplication.objects.filter(**{owner_field: draft.pk}, revision_number=1)
+        .select_related("proposal")
+        .first()
+    )
+    if receipt is None:
+        raise ValueError("A bound contract requires an approved application receipt.")
+    chain = read_proposal_chain(scope=scope, dossier_id=draft.pk, proposal=receipt.proposal)
+    content = chain[0]["content"]
+    identity = content.get("artifacts", {}).get("identity", {})
+    if identity.get("document_id") != str(document.pk):
+        raise ValueError("The current contract differs from the applied initial proposal.")

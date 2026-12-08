@@ -17,8 +17,10 @@ from apps.documents.contract_revision_binding import generate_initial_render_bou
 from apps.documents.contract_scan_review import review_paper_contract_scan
 from apps.documents.models import ContractRevisionApplication, DocumentInstance, UploadedAttachment
 from apps.hahitantsoa.models import HahitantsoaEventDraft
+from apps.hahitantsoa.services import mark_hahitantsoa_event_draft_contract_signed
 from apps.inventory.models import InventoryAvailability, InventoryItem
 from apps.payments.models import Payment
+from apps.reservations.confirmation import mark_reservation_draft_contract_signed
 from apps.reservations.models import ReservationDraft, ReservationDraftLine
 
 
@@ -76,6 +78,11 @@ def test_initial_paper_application_atomic_and_idempotent(
     proposal = generate_initial_render_bound_proposal(
         scope=scope, dossier_id=draft.pk, document_id=document.pk, actor=actor
     )
+    with pytest.raises(ValueError, match="approved application receipt"):
+        if scope == "titan":
+            mark_reservation_draft_contract_signed(reservation_draft=draft, actor=actor)
+        else:
+            mark_hahitantsoa_event_draft_contract_signed(event_draft=draft, actor=actor)
     # Deliberately synthetic attachment: only the ERP flow is under test.
     signed = b"%PDF-1.7\nmanual review test fixture only\n%%EOF"
     attachment = UploadedAttachment(
