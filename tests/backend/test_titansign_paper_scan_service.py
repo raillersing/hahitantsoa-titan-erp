@@ -191,7 +191,9 @@ def test_reject_noncanonical_attachment_path(settings, tmp_path, actor):
 
 
 @pytest.mark.parametrize("invalid", ["customer", "type", "expiry", "future_pdf"])
-def test_invalid_metadata_never_opens_private_storage(settings, tmp_path, actor, invalid, monkeypatch):
+def test_invalid_metadata_never_opens_private_storage(
+    settings, tmp_path, actor, invalid, monkeypatch
+):
     _, doc, attachment, args = fixture(settings, tmp_path, actor)
     if invalid == "customer":
         attachment.customer = Customer.objects.create(display_name="Synthetic other customer")
