@@ -64,15 +64,21 @@ def stage_native_visual_record(
     with transaction.atomic(using=using):
         # Match the existing Core lock order: request, participant, then session.
         try:
-            request = SignatureRequest.objects.using(using).select_for_update().get(
-                pk=expected_scope.request_id,
-                tenant_id=expected_scope.tenant_id,
-                revision_id=expected_scope.revision_id,
-                document_sha256=expected_scope.document_sha256,
-                policy_sha256=expected_policy_sha256,
+            request = (
+                SignatureRequest.objects.using(using)
+                .select_for_update()
+                .get(
+                    pk=expected_scope.request_id,
+                    tenant_id=expected_scope.tenant_id,
+                    revision_id=expected_scope.revision_id,
+                    document_sha256=expected_scope.document_sha256,
+                    policy_sha256=expected_policy_sha256,
+                )
             )
-            participant = SignatureParticipant.objects.using(using).select_for_update().get(
-                pk=expected_scope.participant_id, request=request
+            participant = (
+                SignatureParticipant.objects.using(using)
+                .select_for_update()
+                .get(pk=expected_scope.participant_id, request=request)
             )
         except SignatureRequest.DoesNotExist, SignatureParticipant.DoesNotExist:
             raise SignatureLifecycleError("signature_challenge_invalid") from None
