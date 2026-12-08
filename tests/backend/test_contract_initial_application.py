@@ -39,7 +39,7 @@ from apps.hahitantsoa.services import (
     create_hahitantsoa_event_draft_amendment_request,
     mark_hahitantsoa_event_draft_contract_signed,
 )
-from apps.inventory.models import InventoryAvailability, InventoryItem
+from apps.inventory.models import InventoryAvailability, InventoryItem, InventoryStockMovement
 from apps.payments.models import Payment, PaymentMethod
 from apps.payments.services import record_confirmed_deposit
 from apps.reservations.amendments import create_reservation_draft_amendment
@@ -48,10 +48,12 @@ from apps.reservations.models import ReservationDraft, ReservationDraftLine
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("scope", ["titan", "hahitantsoa"])
+@pytest.mark.parametrize(
+    "scope,confirmed_titan", [("titan", False), ("titan", True), ("hahitantsoa", False)]
+)
 @pytest.mark.parametrize("origin", ["prepared", "proforma", "new"])
 def test_initial_paper_application_atomic_and_idempotent(
-    scope, origin, tmp_path, monkeypatch, settings, django_user_model
+    scope, confirmed_titan, origin, tmp_path, monkeypatch, settings, django_user_model
 ):
     storage = FileSystemStorage(location=str(tmp_path))
     monkeypatch.setattr("apps.documents.runtime.default_storage", storage)
@@ -441,11 +443,32 @@ def test_initial_paper_application_atomic_and_idempotent(
         expected_deposit = Decimal("25.00")
         apply_again = apply_hahitantsoa_approved_amendment
     else:
+        initial_block_id = None
+        if confirmed_titan:
+            recorded = record_confirmed_deposit(
+                actor=actor,
+                reservation_draft=draft,
+                payment_method=PaymentMethod.CASH,
+                amount=Decimal("25.00"),
+                idempotency_key="fixture-titan-deposit",
+            )
+            draft.refresh_from_db()
+            assert draft.status == "confirmed"
+            assert recorded.payment.amount == Decimal("25.00")
+            initial_block_id = draft.inventory_availability_blocks.get(is_deleted=False).pk
+            added_item = InventoryItem.objects.create(
+                name="Second fixture item", kind="material", rental_price=Decimal("100.00")
+            )
         request = {
             "reason": "Deux articles au lieu d'un",
             "notes": "",
             "lines": [{"inventory_item_id": str(item.pk), "quantity": 2, "notes": ""}],
         }
+        if confirmed_titan:
+            request["lines"] = [
+                {"inventory_item_id": str(item.pk), "quantity": 1, "notes": ""},
+                {"inventory_item_id": str(added_item.pk), "quantity": 1, "notes": ""},
+            ]
         with pytest.raises(ValueError, match="versionné"):
             create_reservation_draft_amendment(
                 reservation_draft=draft, actor=actor, reason="Bypass"
@@ -472,7 +495,7 @@ def test_initial_paper_application_atomic_and_idempotent(
         assert draft.lines.get(is_deleted=False).quantity == 1
         assert draft.amendments.count() == 0
         assert draft.document_instances.filter(template_key=f"{scope}.proforma.v1").count() == 1
-        assert InventoryAvailability.objects.count() == 0
+        assert InventoryAvailability.objects.count() == int(confirmed_titan)
 
         reviewed = approve_amendment(amendment, "amendment.pdf")
         other_review = approve_amendment(alternative, "alternative.pdf")
@@ -492,6 +515,22 @@ def test_initial_paper_application_atomic_and_idempotent(
         with pytest.raises(ValueError, match="unavailable"):
             apply_titan_approved_amendment(**amend_args)
         conflict.delete()
+        if confirmed_titan:
+            with pytest.raises(ValueError, match="Increased deposit"):
+                apply_titan_approved_amendment(**amend_args)
+            draft.refresh_from_db()
+            assert draft.total_amount == Decimal("100.00")
+            assert draft.inventory_availability_blocks.get(is_deleted=False).pk == initial_block_id
+            assert Payment.objects.count() == 1
+            # Record an actual second payment through the existing payment service.
+            topup = record_confirmed_deposit(
+                actor=actor,
+                reservation_draft=draft,
+                payment_method=PaymentMethod.CASH,
+                amount=Decimal("25.00"),
+                idempotency_key="fixture-titan-topup",
+            )
+            assert topup.payment.amount == Decimal("25.00")
         with monkeypatch.context() as patch:
             patch.setattr(AuditEvent.objects, "create", fail_application_audit)
             with pytest.raises(RuntimeError, match="fixture rollback"):
@@ -499,6 +538,8 @@ def test_initial_paper_application_atomic_and_idempotent(
         draft.refresh_from_db()
         assert draft.total_amount == Decimal("100.00")
         assert draft.amendments.count() == 0
+        if confirmed_titan:
+            assert draft.inventory_availability_blocks.get(is_deleted=False).pk == initial_block_id
 
         apply_url = (
             f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/{amendment.pk}/apply-amendment/"
@@ -514,7 +555,16 @@ def test_initial_paper_application_atomic_and_idempotent(
         assert amended_receipt.predecessor_application_id == receipt.pk
         assert draft.total_amount == Decimal("200.00")
         assert draft.required_deposit_amount == Decimal("50.00")
-        assert draft.lines.get(is_deleted=False).quantity == 2
+        if confirmed_titan:
+            assert draft.lines.filter(is_deleted=False).count() == 2
+            assert set(
+                draft.inventory_availability_blocks.filter(is_deleted=False).values_list(
+                    "inventory_item_id", flat=True
+                )
+            ) == {item.pk, added_item.pk}
+            assert InventoryAvailability.objects.get(pk=initial_block_id).is_deleted
+        else:
+            assert draft.lines.get(is_deleted=False).quantity == 2
         assert draft.amendments.get().document_instance_id is not None
         projection = project_contract_documents(scope=scope, dossier_id=draft.pk)
         states = {row["proposal_id"]: row["state"] for row in projection.values()}
@@ -524,9 +574,11 @@ def test_initial_paper_application_atomic_and_idempotent(
             str(alternative.pk): "obsolete",
         }
         assert api.get(workflow_url).data["effective_revision"] == 2
-        assert draft.status == "draft"
-        assert Payment.objects.count() == 0
-        assert InventoryAvailability.objects.count() == 0
+        assert draft.status == ("confirmed" if confirmed_titan else "draft")
+        assert Payment.objects.count() == (2 if confirmed_titan else 0)
+        assert InventoryAvailability.objects.filter(is_deleted=False).count() == (
+            2 if confirmed_titan else 0
+        )
         assert apply_titan_approved_amendment(**amend_args).pk == amended_receipt.pk
         with pytest.raises(ValueError, match="predecessor"):
             apply_titan_approved_amendment(
@@ -556,6 +608,11 @@ def test_initial_paper_application_atomic_and_idempotent(
         draft.payments.order_by("pk").values_list("pk", "amount", "payment_status")
     )
     old_total = draft.total_amount
+    active_blocks_before = list(
+        InventoryAvailability.objects.filter(**owner, is_deleted=False)
+        .order_by("pk")
+        .values_list("pk", flat=True)
+    )
     prepared_v3 = api.post(prepare_amend_url, v3_body, format="json")
     assert prepared_v3.status_code == 201
     v3 = ContractRevisionProposal.objects.get(pk=prepared_v3.data["proposal_id"])
@@ -565,6 +622,11 @@ def test_initial_paper_application_atomic_and_idempotent(
     assert draft.total_amount == old_total
     assert api.get(workflow_url).data["effective_revision"] == 2
     assert draft.document_instances.filter(template_key=f"{scope}.proforma.v1").count() == 2
+    assert list(
+        InventoryAvailability.objects.filter(**owner, is_deleted=False)
+        .order_by("pk")
+        .values_list("pk", flat=True)
+    ) == active_blocks_before
 
     v3_review = approve_amendment(v3, "amendment-v3.pdf")
     v3_args = {
@@ -624,3 +686,12 @@ def test_initial_paper_application_atomic_and_idempotent(
     if scope == "titan":
         assert draft.lines.get(is_deleted=False).quantity == 1
         assert states[str(alternative.pk)] == "obsolete"
+        if confirmed_titan:
+            assert draft.status == "confirmed"
+            assert draft.inventory_availability_blocks.get(is_deleted=False).inventory_item_id == (
+                item.pk
+            )
+            assert draft.inventory_availability_blocks.filter(
+                pk__in=active_blocks_before, is_deleted=True
+            ).count() == 2
+    assert InventoryStockMovement.objects.count() == 0
