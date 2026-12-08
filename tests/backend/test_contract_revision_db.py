@@ -87,3 +87,70 @@ def test_contract_revision_helpers_use_real_models_without_writes(scope, django_
     assert draft.lines.count() == 1
     assert draft.document_instances.count() == 1
     assert draft.contract_signed_at is None
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("scope", ["titan", "hahitantsoa"])
+def test_new_revision_captures_prepared_document_identity(scope, django_assert_num_queries):
+    customer = Customer.objects.create(display_name="Original customer")
+    start = timezone.now() + timedelta(days=10)
+    fields = {"customer": customer, "start_at": start, "end_at": start + timedelta(hours=8)}
+    if scope == "titan":
+        draft = ReservationDraft.objects.create(**fields)
+        owner = {"reservation_draft": draft}
+        key, kind = "titan.material_contract.v1", "material_contract"
+    else:
+        draft = HahitantsoaEventDraft.objects.create(event_name="Fixture", **fields)
+        owner = {"hahitantsoa_event_draft": draft}
+        key, kind = "hahitantsoa.contract.v1", "contract"
+    document = DocumentInstance.objects.create(
+        **owner,
+        customer=customer,
+        template_key=key,
+        template_version="v1",
+        template_label="Fixture",
+        business_scope=scope,
+        document_type=kind,
+        document_reference="TEST-CONTRACT",
+        reservation_public_reference=draft.public_reference,
+        reservation_status=draft.status,
+        customer_display_name="Stored customer name",
+        customer_contact_points_snapshot=[{"kind": "email", "value": "fixture@example.test"}],
+        status="prepared",
+        bank_name="Fixture bank",
+    )
+    draft.refresh_from_db()
+
+    def capture():
+        return freeze_new_dossier_revision(
+            scope=scope,
+            draft=draft,
+            lines=[],
+            terms={"caution_amount": "0.00"},
+            revision=1,
+            predecessor_sha256=None,
+            prepared_document=document,
+        )
+
+    with django_assert_num_queries(0):
+        frozen, digest = capture()
+    document.customer_display_name = "Changed name"
+    document.customer_contact_points_snapshot[0]["value"] = "changed@example.test"
+    stored = json.loads(frozen)["content"]["prepared_document"]
+    assert stored["document_id"] == str(document.pk)
+    assert stored["customer"]["display_name"] == "Stored customer name"
+    assert stored["customer"]["contact_points"][0]["value"] == "fixture@example.test"
+    assert stored["bank"]["name"] == "Fixture bank"
+    assert capture()[1] != digest
+
+    document.status = "generated"
+    with pytest.raises(ValueError):
+        capture()
+    document.status = "prepared"
+    document.pdf_content_checksum = "a" * 64
+    with pytest.raises(ValueError):
+        capture()
+    document.pdf_content_checksum = None
+    document.business_scope = "hahitantsoa" if scope == "titan" else "titan"
+    with pytest.raises(ValueError):
+        capture()

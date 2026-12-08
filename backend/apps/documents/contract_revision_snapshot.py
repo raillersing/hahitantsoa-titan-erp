@@ -21,12 +21,90 @@ def _instant(value):
     return value.astimezone(UTC).isoformat()
 
 
-def freeze_new_dossier_revision(*, scope, draft, lines, terms, revision, predecessor_sha256):
+def _prepared_document_snapshot(*, scope, draft, document, revision):
+    """Capture a new prepared document's stored identity, not historical proof."""
+    if scope == "titan":
+        owner_field, other_field = "reservation_draft_id", "hahitantsoa_event_draft_id"
+        contract_key, amendment_key = "titan.material_contract.v1", "titan.material_amendment.v1"
+        contract_type, amendment_type = "material_contract", "material_amendment"
+    else:
+        owner_field, other_field = "hahitantsoa_event_draft_id", "reservation_draft_id"
+        contract_key, amendment_key = "hahitantsoa.contract.v1", "hahitantsoa.contract_amendment.v1"
+        contract_type, amendment_type = "contract", "contract_amendment"
+    expected_key = contract_key if revision == 1 else amendment_key
+    expected_type = contract_type if revision == 1 else amendment_type
+    if (
+        document.business_scope != scope
+        or getattr(document, owner_field) != draft.pk
+        or getattr(document, other_field) is not None
+        or document.customer_id != draft.customer_id
+        or document.reservation_public_reference != draft.public_reference
+        or document.template_key != expected_key
+        or document.document_type != expected_type
+        or document.status != "prepared"
+        or document.storage_path
+        or document.content_checksum
+        or document.pdf_storage_path
+        or document.pdf_content_checksum
+        or document.pdf_generated_at is not None
+        or document.issued_at is not None
+        or not document.document_reference
+        or not document.template_version
+    ):
+        raise ValueError("Expected a new prepared contract document for this revision and dossier.")
+
+    customer_fields = (
+        "display_name",
+        "party_type",
+        "email",
+        "phone",
+        "address",
+        "civilite",
+        "birth_place",
+        "id_type",
+        "id_number",
+        "id_issue_place",
+        "id_duplicata_place",
+        "nif",
+        "stat",
+        "rcs",
+        "representative_name",
+        "representative_role",
+    )
+    customer = {field: getattr(document, f"customer_{field}") for field in customer_fields}
+    for field in ("birth_date", "id_issue_date", "id_duplicata_date"):
+        value = getattr(document, f"customer_{field}")
+        customer[field] = value.isoformat() if value is not None else None
+    customer["contact_points"] = document.customer_contact_points_snapshot
+    bank_fields = ("name", "branch", "account_holder", "account_number", "rib", "iban", "swift_bic")
+    return {
+        "document_id": str(document.pk),
+        "document_reference": document.document_reference,
+        "template_key": document.template_key,
+        "template_version": document.template_version,
+        "document_date": document.document_date.isoformat() if document.document_date else None,
+        "valid_until": _instant(document.valid_until) if document.valid_until else None,
+        "customer": customer,
+        "bank": {field: getattr(document, f"bank_{field}") for field in bank_fields},
+        "notes": document.notes,
+        "amendment_sequence": document.amendment_sequence,
+        "amendment_source_document_id": (
+            str(document.amendment_source_document_id)
+            if document.amendment_source_document_id
+            else None
+        ),
+    }
+
+
+def freeze_new_dossier_revision(
+    *, scope, draft, lines, terms, revision, predecessor_sha256, prepared_document=None
+):
     """Capture current proposed values, never reconstruct historical versions.
 
     The future transactional caller must supply the complete active lines and the exact
     terms selected for rendering, under the appropriate locks. This helper does not query
     or write the database, select terms, verify a signature or apply an amendment.
+    If supplied, the new prepared document must also be locked by the caller.
     """
     if scope not in ("titan", "hahitantsoa") or draft.is_deleted:
         raise ValueError("An active dossier in a supported scope is required.")
@@ -68,6 +146,10 @@ def freeze_new_dossier_revision(*, scope, draft, lines, terms, revision, predece
             bare_rental_composition=draft.bare_rental_composition,
             space_rental_amount=_money(draft.space_rental_amount),
             logistics_amount=_money(draft.logistics_amount),
+        )
+    if prepared_document is not None:
+        content["prepared_document"] = _prepared_document_snapshot(
+            scope=scope, draft=draft, document=prepared_document, revision=revision
         )
     seen = set()
     for line in lines:
