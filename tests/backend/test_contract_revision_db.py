@@ -635,7 +635,10 @@ def test_initial_contract_binding_persists_immutable_evidence(
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("scope", ["titan", "hahitantsoa"])
-def test_replace_expired_initial_proposal(scope, tmp_path, monkeypatch, settings, django_user_model):
+@pytest.mark.parametrize("approved_old", [False, True])
+def test_replace_expired_initial_proposal(
+    scope, approved_old, tmp_path, monkeypatch, settings, django_user_model
+):
     storage = FileSystemStorage(location=str(tmp_path))
     monkeypatch.setattr("apps.documents.runtime.default_storage", storage)
     monkeypatch.setattr("django.core.files.storage.default_storage", storage)
@@ -645,13 +648,28 @@ def test_replace_expired_initial_proposal(scope, tmp_path, monkeypatch, settings
     actor = django_user_model.objects.create_user(username="replacement-staff", is_staff=True)
     customer = Customer.objects.create(display_name="Replacement fixture")
     start = timezone.now() + timedelta(days=20)
-    fields = {"customer": customer, "start_at": start, "end_at": start + timedelta(hours=8)}
+    fields = {
+        "customer": customer,
+        "start_at": start,
+        "end_at": start + timedelta(hours=8),
+        "total_amount": Decimal("100.00"),
+        "required_deposit_amount": Decimal("25.00"),
+    }
     if scope == "titan":
-        draft = ReservationDraft.objects.create(**fields)
+        draft = ReservationDraft.objects.create(subtotal_amount=Decimal("100.00"), **fields)
+        item = InventoryItem.objects.create(name="Replacement material", kind="material")
+        ReservationDraftLine.objects.create(
+            reservation_draft=draft,
+            inventory_item=item,
+            quantity=1,
+            unit_rental_price=Decimal("100.00"),
+        )
         owner = {"reservation_draft": draft}
         key, kind = "titan.material_contract.v1", "material_contract"
     else:
-        draft = HahitantsoaEventDraft.objects.create(event_name="Fixture", **fields)
+        draft = HahitantsoaEventDraft.objects.create(
+            event_name="Fixture", space_rental_amount=Decimal("100.00"), **fields
+        )
         owner = {"hahitantsoa_event_draft": draft}
         key, kind = "hahitantsoa.contract.v1", "contract"
 
@@ -689,9 +707,47 @@ def test_replace_expired_initial_proposal(scope, tmp_path, monkeypatch, settings
     api.force_authenticate(user=actor)
     url = f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/prepare-initial/"
     assert api.post(url, body, format="json").status_code == 409
+    reviewer = django_user_model.objects.create_user(username="replacement-reviewer", is_staff=True)
+
+    def approve(proposal, label):
+        signed = f"%PDF-1.7\nSynthetic replacement {label}\n%%EOF".encode()
+        attachment = UploadedAttachment(
+            **owner,
+            customer=customer,
+            category="other",
+            original_name=f"{label}.pdf",
+            content_type="application/pdf",
+            size_bytes=len(signed),
+            sha256=sha256(signed).hexdigest(),
+            created_by=actor,
+            updated_by=actor,
+        )
+        attachment.file.save(attachment.original_name, ContentFile(signed), save=False)
+        attachment.save()
+        return review_paper_contract_scan(
+            **{**args, "actor": reviewer},
+            proposal_id=proposal.pk,
+            attachment_id=attachment.pk,
+            expected_scan_sha256=attachment.sha256,
+            expected_proposal_sha256=proposal.content_sha256,
+            approved=True,
+            compared_all_pages=True,
+            signer_identity_checked=True,
+            review_note="Synthetic fixture",
+        )
+
+    if approved_old:
+        approve(original, "old")
     frozen_now = document.valid_until + timedelta(seconds=1)
     monkeypatch.setattr("django.utils.timezone.now", lambda: frozen_now)
     assert api.post(url, {}, format="json").status_code == 409
+    if approved_old:
+        assert api.post(url, body, format="json").status_code == 409
+        document.refresh_from_db()
+        assert document.status in ("generated", "issued")
+        assert ContractRevisionProposal.objects.count() == 1
+        assert ContractRevisionApplication.objects.count() == 0
+        return
     with monkeypatch.context() as patch:
         original_audit = AuditEvent.objects.create
 
@@ -745,3 +801,32 @@ def test_replace_expired_initial_proposal(scope, tmp_path, monkeypatch, settings
     assert ContractRevisionProposal.objects.count() == 2
     assert ContractRevisionApplication.objects.count() == 0
     assert not draft.payments.exists()
+    pdf_url = f"/api/v1/documents/instances/{document.pk}/pdf/"
+    assert api.get(pdf_url).status_code == 404
+    historical = api.get(pdf_url, {"history": "1"})
+    assert historical.status_code == 200
+    assert b"".join(historical.streaming_content) == old_pdf
+    assert historical["Cache-Control"] == "private, no-store, no-transform"
+    assert historical["Content-Disposition"].startswith("attachment;")
+    review = approve(new, "new")
+    apply_url = f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/{new.pk}/apply-initial/"
+    applied = api.post(
+        apply_url,
+        {"review_id": str(review.pk), "operation_id": str(uuid4())},
+        format="json",
+    )
+    assert applied.status_code == 200, applied.data
+    receipt = ContractRevisionApplication.objects.get(pk=applied.data["receipt_id"])
+    assert receipt.proposal_id == new.pk
+    draft.refresh_from_db()
+    assert draft.contract_signed_at is not None
+    assert not draft.payments.exists()
+    projection = project_contract_documents(scope=scope, dossier_id=draft.pk)
+    assert projection[str(document.pk)]["state"] == "obsolete"
+    assert projection[str(replacement.pk)]["state"] == "effective"
+    api.force_authenticate(user=None)
+    assert api.get(pdf_url, {"history": "1"}).status_code in (401, 403)
+    api.force_authenticate(user=actor)
+    storage.delete(document.pdf_storage_path)
+    storage.save(document.pdf_storage_path, ContentFile(b"%PDF-1.7 tampered\n%%EOF"))
+    assert api.get(pdf_url, {"history": "1"}).status_code == 404

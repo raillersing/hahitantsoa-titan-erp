@@ -1,5 +1,6 @@
 from io import BytesIO
 
+from django.core.exceptions import ObjectDoesNotExist
 from django.db import transaction
 from django.db.models import Q
 from django.http import FileResponse, Http404
@@ -988,6 +989,13 @@ class DocumentInstancePDFRetrieveAPIView(APIView):
     permission_classes = [HasPrivateDocumentAccess]
 
     @extend_schema(
+        parameters=[
+            OpenApiParameter(
+                "history",
+                OpenApiTypes.STR,
+                description="Set to 1 for a verified retired initial contract (sensitive access).",
+            )
+        ],
         responses={
             200: OpenApiTypes.BINARY,
             404: OpenApiResponse(description="PDF artifact not found."),
@@ -1004,7 +1012,32 @@ class DocumentInstancePDFRetrieveAPIView(APIView):
         if instance is not None:
             require_private_document_actor(actor=request.user, document_instance=instance)
             if instance.status == "voided":
-                raise Http404("Document instance not found.")
+                if request.query_params.get("history") != "1":
+                    raise Http404("Document instance not found.")
+                from apps.documents.contract_revision_binding import read_retired_initial_pdf
+
+                scope = instance.business_scope
+                dossier_id = (
+                    instance.reservation_draft_id
+                    if scope == "titan"
+                    else instance.hahitantsoa_event_draft_id
+                )
+                try:
+                    data = read_retired_initial_pdf(
+                        scope=scope, dossier_id=dossier_id, document_id=id, actor=request.user
+                    )
+                except PermissionError:
+                    return Response(status=status.HTTP_403_FORBIDDEN)
+                except ObjectDoesNotExist, ValueError, OSError:
+                    raise Http404("Historical PDF not available.") from None
+                response = FileResponse(
+                    BytesIO(data),
+                    content_type="application/pdf",
+                    as_attachment=True,
+                    filename=f"historical-contract-{id}.pdf",
+                )
+                response["Cache-Control"] = "private, no-store, no-transform"
+                return response
         if instance is None or not instance.pdf_storage_path:
             raise DjangoHttp404("PDF artifact not found.")
 

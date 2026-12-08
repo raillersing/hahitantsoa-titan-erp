@@ -19,6 +19,7 @@ from apps.documents.contract_revision_proposals import (
 from apps.documents.contract_revision_render import (
     read_contract_artifact,
     verify_contract_artifact_bytes,
+    verify_contract_pdf_bytes,
 )
 from apps.documents.contract_revision_snapshot import (
     capture_locked_business_snapshot,
@@ -121,6 +122,39 @@ def _current_initial_proposal(*, scope, draft, owner):
     if seen != set(entries):
         raise ValueError("Conflicting initial proposals require review.")
     return current
+
+
+@transaction.atomic
+def read_retired_initial_pdf(*, scope, dossier_id, document_id, actor):
+    """Read exact retained bytes of a replaced initial proposal, never a signing target."""
+    from django.core.files.storage import default_storage
+
+    require_reservation_sensitive_actor(actor=actor)
+    model, owner_field = _scope_model(scope)
+    draft = model.objects.select_for_update().get(pk=dossier_id)
+    owner = {owner_field: draft.pk}
+    current, _, _ = _current_initial_proposal(scope=scope, draft=draft, owner=owner)
+    if current is None:
+        raise ValueError("No verified replacement history.")
+    document = DocumentInstance.objects.select_for_update().get(
+        pk=document_id, template_key=INITIAL_KEYS[scope], status="voided", **owner
+    )
+    matches = []
+    for root in draft.contract_revision_proposals.filter(revision_number=1).exclude(pk=current.pk):
+        content = read_proposal_chain(scope=scope, dossier_id=draft.pk, proposal=root)[0]["content"]
+        evidence = content.get("artifacts", {})
+        if evidence.get("identity", {}).get("document_id") == str(document.pk):
+            matches.append(evidence)
+    if len(matches) != 1:
+        raise ValueError("Document is not an explicitly replaced initial proposal.")
+    data = read_contract_artifact(storage=default_storage, path=document.pdf_storage_path)
+    fingerprint = verify_contract_pdf_bytes(data)
+    if (
+        fingerprint != matches[0].get("pdf")
+        or fingerprint["sha256"] != document.pdf_content_checksum
+    ):
+        raise ValueError("Retired PDF integrity mismatch.")
+    return data
 
 
 @transaction.atomic
