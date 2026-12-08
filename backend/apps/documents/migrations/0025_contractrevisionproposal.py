@@ -60,7 +60,7 @@ class Migration(migrations.Migration):
                 BEFORE UPDATE OR DELETE ON documents_contractrevisionproposal
                 FOR EACH ROW EXECUTE FUNCTION documents_reject_revision_proposal_change();
                 CREATE FUNCTION documents_validate_revision_proposal_predecessor()
-                RETURNS trigger LANGUAGE plpgsql AS $
+                RETURNS trigger LANGUAGE plpgsql AS $$
                 BEGIN
                     IF NEW.predecessor_id IS NOT NULL AND NOT EXISTS (
                         SELECT 1 FROM documents_contractrevisionproposal AS parent
@@ -74,7 +74,7 @@ class Migration(migrations.Migration):
                     END IF;
                     RETURN NEW;
                 END;
-                $;
+                $$;
                 CREATE TRIGGER contract_revision_proposal_validate_predecessor
                 BEFORE INSERT ON documents_contractrevisionproposal
                 FOR EACH ROW EXECUTE FUNCTION documents_validate_revision_proposal_predecessor();
