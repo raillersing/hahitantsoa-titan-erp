@@ -17,6 +17,7 @@ def test_candidate_finalization_transaction_on_postgresql():
         pytest.skip("Requires dedicated TitanSign CI PostgreSQL")
     script = r"""
 import hashlib
+import json
 import sys
 from dataclasses import replace
 from datetime import timedelta
@@ -42,7 +43,6 @@ from django.utils import timezone
 from apps.documents.revision_integrity import ArtifactFingerprint
 from apps.signatures.challenge import ChallengeScope, issue_challenge
 from apps.signatures.consent import ConsentAcceptance
-from apps.signatures.evidence import EvidenceReference
 from apps.signatures.evidence_guards import (
     evidence_guard_statements, evidence_runtime_grant_statements,
     require_evidence_runtime_privileges,
@@ -66,7 +66,8 @@ from apps.signatures.outbox_store import (
     OutboxCandidate, OutboxError, outbox_schema_statement,
     outbox_guard_statements, stage_outbox_candidate,
 )
-from apps.signatures.transactions import stage_signature_record
+from apps.signatures.native_visual_record import stage_native_visual_record
+from apps.signatures.native_visual_submission import VERSION, parse_visual_submission
 
 schema = 'ts_finalize_' + uuid4().hex
 with connection.cursor() as cursor:
@@ -115,28 +116,47 @@ try:
         role = participant.role
         scope = ChallengeScope(
             uuid4(), str(request.tenant_id), str(request.pk), str(request.revision_id),
-            str(participant.pk), 'web', 'c' * 64, request.document_sha256,
+            str(participant.pk), 'native_web', 'c' * 64, request.document_sha256,
         )
         token, digest = issue_challenge(scope)
         SignatureSession.objects.create(
-            id=scope.session_id, participant=participant, provider='web',
+            id=scope.session_id, participant=participant, provider='native_web',
             capabilities_sha256=scope.capabilities_sha256, challenge_digest=digest,
             created_at=now, expires_at=request.expires_at, state='active',
         )
-        artifact = ('synthetic artifact ' + role).encode()
-        reference = EvidenceReference(uuid4(), hashlib.sha256(artifact).hexdigest(), len(artifact))
-        with transaction.atomic():
-            stage_signature_record(
+        body = json.dumps({
+            'version': VERSION, 'session_id': str(scope.session_id),
+            'document_sha256': scope.document_sha256,
+            'strokes': [[{'x': 0.1, 'y': 0.2}, {'x': 0.8, 'y': 0.9}]],
+        }).encode()
+        facts = dict(
+            body=body, evidence_id=uuid4(),
                 expected_scope=scope, expected_policy_sha256=request.policy_sha256,
-                token=token, idempotency_key=uuid4(), submission_sha256='d' * 64,
+                token=token, idempotency_key=uuid4(),
                 ordered_roles=roles, acceptance=ConsentAcceptance(
                     scope, request.policy_sha256, 'v1', 'e' * 64, 'fr',
                     'actor-1', role, now, True,
                 ),
                 consent_version='v1', consent_text_sha256='e' * 64, consent_locale='fr',
-                evidence=reference, artifact=artifact, key_provider=Keys(),
-            )
+                key_provider=Keys(),
+        )
+        with transaction.atomic():
+            for overrides in (
+                {'body': b'{"version":"bad"}'},
+                {'expected_scope': replace(scope, provider='native_wacom_stu')},
+            ):
+                try:
+                    stage_native_visual_record(**(facts | overrides))
+                except SignatureLifecycleError as exc:
+                    assert exc.code == 'signature_capture_invalid'
+                else:
+                    raise AssertionError('Invalid visual capture was accepted')
+                assert SignatureSession.objects.get(pk=scope.session_id).state == 'active'
+                assert not SignatureRecord.objects.filter(pk=scope.session_id).exists()
+            reference = stage_native_visual_record(**facts)
+        artifact = parse_visual_submission(body, scope=scope).canonical_bytes
         record = SignatureRecord.objects.get(pk=scope.session_id)
+        assert record.artifact_sha256 == hashlib.sha256(artifact).hexdigest()
         expected.append(ExpectedRoleEvidence(
             participant.pk, role, reference.evidence_id, record.manifest_sha256, 'test-v1',
         ))
@@ -153,6 +173,7 @@ try:
 
     def verify_role(role, scope, artifact):
         assert (scope, artifact) == artifacts[role.role]
+        assert parse_visual_submission(artifact, scope=scope).canonical_bytes == artifact
         seen.append(role.role)
 
     def verify_pdf(value, original, final):
