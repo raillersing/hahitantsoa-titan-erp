@@ -1,6 +1,10 @@
 from django.urls import path
 
-from apps.documents.contract_scan_views import ContractScanReviewAPIView, ContractScanTargetsAPIView
+from apps.documents.contract_scan_views import (
+    ContractScanReviewAPIView,
+    ContractScanTargetsAPIView,
+    InitialPaperApplicationAPIView,
+)
 from apps.documents.views import (
     DocumentInstanceConvertToContractAPIView,
     DocumentInstanceListAPIView,
@@ -29,6 +33,11 @@ from apps.documents.views import (
 )
 
 urlpatterns = [
+    path(
+        "contract-scans/<str:scope>/<uuid:dossier_id>/<uuid:proposal_id>/apply-initial/",
+        InitialPaperApplicationAPIView.as_view(),
+        name="contract-scan-apply-initial",
+    ),
     path(
         "contract-scans/<str:scope>/<uuid:dossier_id>/targets/",
         ContractScanTargetsAPIView.as_view(),

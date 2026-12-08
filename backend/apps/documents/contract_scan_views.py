@@ -1,7 +1,7 @@
 """Staff-only paper scan qualification API; disabled until explicit deployment approval."""
 
 from django.conf import settings
-from django.core.exceptions import ObjectDoesNotExist
+from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.db import IntegrityError, transaction
 from django.http import Http404
 from drf_spectacular.utils import extend_schema
@@ -9,6 +9,7 @@ from rest_framework import serializers, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.documents.contract_initial_application import apply_initial_approved_paper_contract
 from apps.documents.contract_scan_review import (
     inspect_paper_scan_for_review,
     list_paper_scan_targets,
@@ -121,5 +122,63 @@ class ContractScanTargetsAPIView(APIView):
         except PermissionError:
             return Response(status=status.HTTP_403_FORBIDDEN)
         response = Response(items)
+        response["Cache-Control"] = "private, no-store"
+        return response
+
+
+class InitialPaperApplicationInputSerializer(serializers.Serializer):
+    operation_id = serializers.UUIDField()
+    review_id = serializers.UUIDField()
+
+
+class InitialPaperApplicationResultSerializer(serializers.Serializer):
+    receipt_id = serializers.UUIDField()
+    proposal_id = serializers.UUIDField()
+    revision = serializers.IntegerField()
+    status = serializers.ChoiceField(choices=["contract_applied"])
+
+
+class InitialPaperApplicationAPIView(APIView):
+    """Explicit staff operation, separately gated from scan review."""
+
+    permission_classes = [HasReservationSensitiveAccess]
+    http_method_names = ["post", "options"]
+
+    @extend_schema(
+        request=InitialPaperApplicationInputSerializer,
+        responses=InitialPaperApplicationResultSerializer,
+    )
+    def post(self, request, scope, dossier_id, proposal_id):
+        if getattr(settings, "CONTRACT_SCAN_REVIEW_API_ENABLED", False) is not True:
+            raise Http404()
+        if getattr(settings, "CONTRACT_INITIAL_APPLICATION_API_ENABLED", False) is not True:
+            raise Http404()
+        if scope not in {"titan", "hahitantsoa"}:
+            raise Http404()
+        serializer = InitialPaperApplicationInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            receipt = apply_initial_approved_paper_contract(
+                scope=scope,
+                dossier_id=dossier_id,
+                proposal_id=proposal_id,
+                actor=request.user,
+                **serializer.validated_data,
+            )
+        except ObjectDoesNotExist as error:
+            raise Http404() from error
+        except PermissionError:
+            return Response(status=status.HTTP_403_FORBIDDEN)
+        except ValueError, ValidationError, OSError, IntegrityError:
+            message = {"detail": "Contrat non appliqué : dossier ou preuve incompatible."}
+            return Response(message, status=status.HTTP_409_CONFLICT)
+        response = Response(
+            {
+                "receipt_id": str(receipt.pk),
+                "proposal_id": str(receipt.proposal_id),
+                "revision": receipt.revision_number,
+                "status": "contract_applied",
+            }
+        )
         response["Cache-Control"] = "private, no-store"
         return response

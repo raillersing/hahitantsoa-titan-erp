@@ -9,6 +9,7 @@ import pytest
 from django.core.files.base import ContentFile
 from django.core.files.storage import FileSystemStorage
 from django.utils import timezone
+from rest_framework.test import APIClient
 
 from apps.audit.models import AuditEvent
 from apps.customers.models import Customer
@@ -140,7 +141,25 @@ def test_initial_paper_application_atomic_and_idempotent(
     assert draft.contract_signed_at is None
     assert ContractRevisionApplication.objects.count() == 0
 
-    receipt = apply_initial_approved_paper_contract(**args)
+    api = APIClient()
+    api.force_authenticate(user=actor)
+    url = f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/{proposal.pk}/apply-initial/"
+    payload = {"review_id": str(review.pk), "operation_id": str(args["operation_id"])}
+    assert api.post(url, payload, format="json").status_code == 404
+    settings.CONTRACT_SCAN_REVIEW_API_ENABLED = True
+    assert api.post(url, payload, format="json").status_code == 404
+    settings.CONTRACT_INITIAL_APPLICATION_API_ENABLED = True
+    api.force_authenticate(user=None)
+    assert api.post(url, payload, format="json").status_code in (401, 403)
+    api.force_authenticate(user=actor)
+    applied = api.post(url, payload, format="json")
+    assert applied.status_code == 200
+    assert applied.data["status"] == "contract_applied"
+    assert applied["Cache-Control"] == "private, no-store"
+    receipt = ContractRevisionApplication.objects.get(pk=applied.data["receipt_id"])
+    replay = api.post(url, payload, format="json")
+    assert replay.status_code == 200
+    assert replay.data["receipt_id"] == str(receipt.pk)
     draft.refresh_from_db()
     assert receipt.proposal_id == proposal.pk
     assert draft.contract_signed_at is not None
