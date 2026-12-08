@@ -108,9 +108,7 @@ def prepare_initial_contract_proposal(
         ):
             raise ValueError("Invalid source proforma.")
         latest_proforma = (
-            draft.document_instances.filter(
-                template_key=source.template_key, status="issued"
-            )
+            draft.document_instances.filter(template_key=source.template_key, status="issued")
             .order_by("-created_at", "-id")
             .first()
         )
