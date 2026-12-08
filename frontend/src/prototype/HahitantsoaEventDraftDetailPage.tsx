@@ -469,13 +469,13 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
     };
   }, []);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (keepView = false) => {
     if (!param) {
       setError("Aucun identifiant de dossier Hahitantsoa fourni.");
       setLoading(false);
       return;
     }
-    setLoading(true);
+    if (!keepView) setLoading(true);
     setError(null);
     try {
       const eventDraft = await getHahitantsoaEventDraft(param);
@@ -597,9 +597,10 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
         return Math.max(requiredAmount - confirmedAmount, 0).toFixed(2);
       });
     } catch (err) {
+      if (keepView) throw err;
       setError(errorMessage(err, "Erreur lors du chargement du dossier Hahitantsoa."));
     } finally {
-      setLoading(false);
+      if (!keepView) setLoading(false);
     }
   }, [param]);
 
@@ -3075,7 +3076,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                 <span className="text-xs font-bold text-slate-600">{documents.length} document(s) enregistré(s)</span>
               </div>
 
-                <DossierAttachmentsPanel key={draft.id} domain="hahitantsoa" dossierId={draft.id} customerId={draft.customer_id} canWrite={canSensitiveWrite} onApplied={load} />
+                <DossierAttachmentsPanel key={draft.id} domain="hahitantsoa" dossierId={draft.id} customerId={draft.customer_id} canWrite={canSensitiveWrite} onApplied={() => load(true)} />
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 {/* Proforma */}
                 <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 flex flex-col justify-between">

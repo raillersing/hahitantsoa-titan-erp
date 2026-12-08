@@ -326,13 +326,13 @@ export default function ReservationDetailPage({
   }, []);
 
   /* ── fetch on mount ───────────────────────────────────────────── */
-  const load = useCallback(async () => {
+  const load = useCallback(async (keepView = false) => {
     if (!draftId) {
       setError("Aucun identifiant de réservation fourni.");
       setLoading(false);
       return;
     }
-    setLoading(true);
+    if (!keepView) setLoading(true);
     setError(null);
     try {
       const d = await getReservationDraft(draftId);
@@ -402,11 +402,12 @@ export default function ReservationDetailPage({
         // Non-fatal: logistics records may be empty
       }
     } catch (err: any) {
+      if (keepView) throw err;
       setError(
         err?.message || "Erreur lors du chargement de la réservation.",
       );
     } finally {
-      setLoading(false);
+      if (!keepView) setLoading(false);
     }
   }, [draftId]);
 
@@ -2663,7 +2664,7 @@ export default function ReservationDetailPage({
                   <span>Documents & Pièces contractuelles</span>
                   <span className="text-xs text-slate-500 font-normal">Aperçus et documents générés</span>
                 </h4>
-                <DossierAttachmentsPanel key={draft.id} domain="titan" dossierId={draft.id} customerId={draft.customer_id} canWrite={canSensitiveWrite} onApplied={load} />
+                <DossierAttachmentsPanel key={draft.id} domain="titan" dossierId={draft.id} customerId={draft.customer_id} canWrite={canSensitiveWrite} onApplied={() => load(true)} />
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                   {/* 1. Proforma */}
                   <div className="border border-slate-200 rounded-xl p-4 bg-slate-50/60 flex flex-col justify-between">
