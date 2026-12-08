@@ -171,6 +171,7 @@ def finalize_candidate_in_transaction(
         if len(participants) != len(binding.roles):
             raise SignatureLifecycleError(_ERROR)
         # Request lock serializes all cooperating writers, then participant/session locks.
+        previous_consumed = request.created_at
         for position, (participant, expected) in enumerate(
             zip(participants, binding.roles, strict=True), start=1
         ):
@@ -188,7 +189,8 @@ def finalize_candidate_in_transaction(
                 )
                 stored = (
                     SignatureEvidenceEnvelope.objects.using(using)
-                    .select_related("record")
+                    .select_related("record__receipt")
+                    .select_for_update()
                     .get(pk=session.pk)
                 )
             except (
@@ -198,12 +200,14 @@ def finalize_candidate_in_transaction(
                 raise SignatureLifecycleError(_ERROR) from None
             if (
                 session.consumed_at is None
-                or not request.created_at <= session.consumed_at < request.expires_at
+                or not previous_consumed <= session.consumed_at < request.expires_at
+                or session.consumed_at > now
                 or stored.record.evidence_id != expected.evidence_id
                 or stored.record.manifest_sha256 != expected.manifest_sha256
                 or stored.key_ref != expected.key_ref
             ):
                 raise SignatureLifecycleError(_ERROR)
+            previous_consumed = session.consumed_at
             scope = ChallengeScope(
                 session.pk,
                 str(request.tenant_id),

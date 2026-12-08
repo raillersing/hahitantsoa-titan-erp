@@ -90,10 +90,14 @@ try:
     roles = ('client', 'operator')
     expected = []
     artifacts = {}
-    for position, role in enumerate(roles, 1):
-        participant = SignatureParticipant.objects.create(
+    participants = [
+        SignatureParticipant.objects.create(
             request=request, role=role, position=position, signer_ref=role,
         )
+        for position, role in enumerate(roles, 1)
+    ]
+    for participant in participants:
+        role = participant.role
         scope = ChallengeScope(
             uuid4(), str(request.tenant_id), str(request.pk), str(request.revision_id),
             str(participant.pk), 'web', 'c' * 64, request.document_sha256,
@@ -185,6 +189,16 @@ try:
         session_id = artifacts['operator'][0].session_id
         SignatureEvidenceEnvelope.objects.filter(pk=session_id).update(ciphertext=b'corrupt')
         rejected(verify_final_document=verify_pdf)
+        transaction.set_rollback(True)
+
+    with transaction.atomic():
+        SignatureEvidenceEnvelope.objects.filter(pk=session_id).delete()
+        rejected()
+        transaction.set_rollback(True)
+
+    with transaction.atomic():
+        SignatureRequest.objects.filter(pk=request.pk).update(expires_at=timezone.now())
+        rejected()
         transaction.set_rollback(True)
 
     # An outbox conflict must not change request state.
