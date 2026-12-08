@@ -12,6 +12,7 @@ from apps.customers.models import Customer
 from apps.documents.contract_revision_binding import (
     generate_amendment_render_bound_proposal,
     generate_initial_render_bound_proposal,
+    get_bound_signature_target,
     verify_bound_proposal_chain,
     verify_initial_bound_proposal,
 )
@@ -356,6 +357,9 @@ def test_initial_contract_binding_persists_immutable_evidence(
     wrong = prepare_amendment(2, document.pk)
     with pytest.raises(ValueError, match="next sequence"):
         bind_amendment(wrong, proposal)
+    foreign_source = prepare_amendment(1, wrong.pk)
+    with pytest.raises(ValueError, match="root contract"):
+        bind_amendment(foreign_source, proposal)
     second_document = prepare_amendment(1, document.pk)
     original_end = draft.end_at
     draft.end_at += timedelta(hours=1)
@@ -375,6 +379,14 @@ def test_initial_contract_binding_persists_immutable_evidence(
         "actor": actor,
     }
     chain = verify_bound_proposal_chain(**chain_kwargs)
+    target = get_bound_signature_target(**chain_kwargs)
+    assert target["content_sha256"] == third.content_sha256
+    assert target["predecessor_sha256"] == second.content_sha256
+    assert target["revision"] == 3
+    assert target["document_id"] == str(third_document.pk)
+    assert target["unsigned_pdf_sha256"] == chain[-1]["pdf"]["sha256"]
+    with pytest.raises(PermissionError):
+        get_bound_signature_target(**{**chain_kwargs, "actor": None})
     assert [row["identity"]["document_id"] for row in chain] == [
         str(document.pk),
         str(second_document.pk),
@@ -389,3 +401,5 @@ def test_initial_contract_binding_persists_immutable_evidence(
         verify_initial_bound_proposal(**verify_kwargs)
     with pytest.raises(ValueError, match="PDF integrity mismatch"):
         verify_bound_proposal_chain(**chain_kwargs)
+    with pytest.raises(ValueError, match="PDF integrity mismatch"):
+        get_bound_signature_target(**chain_kwargs)

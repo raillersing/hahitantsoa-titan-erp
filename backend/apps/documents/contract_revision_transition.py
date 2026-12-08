@@ -6,11 +6,11 @@ The caller must lock and read the current effective revision from authoritative
 persistence, and perform availability/payment checks and application atomically.
 """
 
-import hashlib
 import re
 from uuid import UUID
 
 from apps.documents.contract_revision_content import verify_contract_revision_chain
+from apps.documents.contract_revision_render import verify_contract_pdf_bytes
 
 
 def _digest(value):
@@ -98,12 +98,11 @@ def validate_revision_application_binding(
     if not isinstance(proof_id, str) or not proof_id.strip():
         raise ValueError("Verified provider proof identity is required.")
     signed_digest = _digest(verified_claims.get("signed_pdf_sha256"))
-    if (
-        type(signed_pdf_bytes) is not bytes
-        or not signed_pdf_bytes.startswith(b"%PDF-")
-        or not signed_pdf_bytes.rstrip().endswith(b"%%EOF")
-        or hashlib.sha256(signed_pdf_bytes).hexdigest() != signed_digest
-    ):
+    try:
+        fingerprint = verify_contract_pdf_bytes(signed_pdf_bytes)
+    except ValueError as error:
+        raise ValueError("Signed PDF is invalid or exceeds the artifact bound.") from error
+    if fingerprint["sha256"] != signed_digest:
         raise ValueError("Signed PDF differs from the verified artifact.")
     if current_effective_sha256 == expected["content_sha256"]:
         # Replay is only a candidate for idempotency. Persistence must additionally

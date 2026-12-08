@@ -18,6 +18,7 @@ from apps.documents.contract_revision_render import (
     read_contract_artifact,
     verify_contract_artifact_bytes,
 )
+from apps.documents.contract_revision_transition import build_expected_signature_binding
 from apps.documents.models import ContractRevisionProposal, DocumentInstance
 from apps.documents.runtime import generate_document_instance_html
 from apps.documents.services import generate_document_instance_pdf
@@ -244,3 +245,29 @@ def verify_bound_proposal_chain(*, scope, dossier_id, proposal_id, actor):
     )
     return tuple(entry["content"]["artifacts"] for entry in chain)
 
+
+@transaction.atomic
+def get_bound_signature_target(*, scope, dossier_id, proposal_id, actor):
+    """Expose a scoped signing target only after checking every persisted artifact.
+
+    This is not an effective revision and does not start or verify any signature.
+    A future trusted signing adapter must repeat relevant checks under application locks.
+    """
+    require_reservation_sensitive_actor(actor=actor)
+    model, owner_field = _scope_model(scope)
+    draft = model.objects.select_for_update().get(pk=dossier_id)
+    if draft.is_deleted or draft.status not in {"draft", "confirmed"}:
+        raise ValueError("Signing target requires an active dossier.")
+    proposal = ContractRevisionProposal.objects.get(pk=proposal_id, **{owner_field: draft.pk})
+    _, _, period = _verify_bound_chain(
+        scope=scope, draft=draft, owner_field=owner_field, proposal=proposal
+    )
+    if period != (draft.start_at, draft.end_at):
+        raise ValueError("Dossier period differs from the signing target.")
+    rows = []
+    cursor = proposal
+    while cursor is not None:
+        rows.append((bytes(cursor.canonical_content), cursor.content_sha256))
+        cursor = cursor.predecessor
+    rows.reverse()
+    return build_expected_signature_binding(scope=scope, dossier_id=draft.pk, revisions=rows)
