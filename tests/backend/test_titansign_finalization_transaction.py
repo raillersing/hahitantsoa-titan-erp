@@ -71,7 +71,7 @@ from apps.signatures.outbox_store import (
 )
 from apps.signatures.native_visual_record import stage_native_visual_record
 from apps.signatures.request_issuance import ParticipantIdentity, issue_signature_request
-from apps.signatures.session_issuance import issue_native_session
+from apps.signatures.session_issuance import cancel_native_session, issue_native_session
 from apps.signatures.native_visual_submission import VERSION, parse_visual_submission
 
 schema = 'ts_finalize_' + uuid4().hex
@@ -151,6 +151,29 @@ try:
     request.refresh_from_db()
     assert request.state == 'ready'
     assert not SignatureSession.objects.exists()
+    # Abandon a real issued session and require a different one on retry.
+    with transaction.atomic():
+        abandoned = issue_native_session(**session_args)
+        try:
+            cancel_native_session(expected_scope=replace(abandoned.scope, tenant_id=str(uuid4())))
+        except SignatureLifecycleError:
+            pass
+        else:
+            raise AssertionError('Cross-tenant cancellation accepted')
+        assert SignatureSession.objects.get(pk=abandoned.scope.session_id).state == 'active'
+        assert cancel_native_session(expected_scope=abandoned.scope).value == 'cancelled'
+        retry = issue_native_session(**session_args)
+        assert retry.scope.session_id != abandoned.scope.session_id
+        assert retry.token != abandoned.token
+        assert not verify_challenge(
+            retry.scope, abandoned.token,
+            SignatureSession.objects.get(pk=retry.scope.session_id).challenge_digest,
+        )
+        transaction.set_rollback(True)
+    assert not SignatureSession.objects.exists()
+    request.refresh_from_db()
+    assert request.state == 'ready'
+
     for participant in participants:
         role = participant.role
         with transaction.atomic():
@@ -205,6 +228,14 @@ try:
                 assert SignatureSession.objects.get(pk=scope.session_id).state == 'active'
                 assert not SignatureRecord.objects.filter(pk=scope.session_id).exists()
             reference = stage_native_visual_record(**facts)
+        with transaction.atomic():
+            try:
+                cancel_native_session(expected_scope=scope)
+            except SignatureLifecycleError as exc:
+                assert exc.code == 'signature_session_already_consumed'
+            else:
+                raise AssertionError('Consumed session cancelled')
+        assert SignatureSession.objects.get(pk=scope.session_id).state == 'consumed'
         artifact = parse_visual_submission(body, scope=scope).canonical_bytes
         record = SignatureRecord.objects.get(pk=scope.session_id)
         assert record.artifact_sha256 == hashlib.sha256(artifact).hexdigest()

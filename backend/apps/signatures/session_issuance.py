@@ -168,3 +168,60 @@ def issue_native_session(
             ):
                 raise SignatureLifecycleError(_ERROR)
     return IssuedNativeSession(scope, token)
+
+
+def cancel_native_session(
+    *,
+    expected_scope: ChallengeScope,
+    using: str = "default",
+) -> SessionState:
+    """Cancel a live session or mark it expired; never rewrite consumed proof.
+
+    Caller independently authorizes cancellation against the exact scope.
+    Reissuance requires a fresh challenge, unchanged frozen policy and normal
+    participant ordering. Cancelling a session is not cancelling the request.
+    """
+    db = connections[using]
+    if db.vendor != "postgresql" or not db.in_atomic_block:
+        raise SignatureLifecycleError("signature_transaction_required")
+    if not isinstance(expected_scope, ChallengeScope) or expected_scope.provider != "native_web":
+        raise SignatureLifecycleError(_ERROR)
+    with transaction.atomic(using=using):
+        try:
+            request = (
+                SignatureRequest.objects.using(using)
+                .select_for_update()
+                .get(
+                    pk=expected_scope.request_id,
+                    tenant_id=expected_scope.tenant_id,
+                    revision_id=expected_scope.revision_id,
+                    document_sha256=expected_scope.document_sha256,
+                )
+            )
+            participant = (
+                SignatureParticipant.objects.using(using)
+                .select_for_update()
+                .get(pk=expected_scope.participant_id, request=request)
+            )
+            sessions = SignatureSession.objects.using(using)
+            session = sessions.select_for_update().get(
+                pk=expected_scope.session_id,
+                participant=participant,
+                provider=expected_scope.provider,
+                capabilities_sha256=expected_scope.capabilities_sha256,
+            )
+        except (
+            SignatureRequest.DoesNotExist,
+            SignatureParticipant.DoesNotExist,
+            SignatureSession.DoesNotExist,
+        ):
+            raise SignatureLifecycleError(_ERROR) from None
+        current = SessionState(session.state)
+        now = timezone.now()
+        if now < session.created_at:
+            raise SignatureLifecycleError("signature_session_clock_invalid")
+        target = SessionState.EXPIRED if now >= session.expires_at else SessionState.CANCELLED
+        require_session_transition(current, target, now=now, expires_at=session.expires_at)
+        if sessions.filter(pk=session.pk, state=current.value).update(state=target.value) != 1:
+            raise SignatureLifecycleError(_ERROR)
+    return target
