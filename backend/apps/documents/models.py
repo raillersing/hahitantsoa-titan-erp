@@ -447,3 +447,73 @@ class ContractRevisionProposal(UUIDModel):
                 name="contract_revision_proposal_predecessor",
             ),
         ]
+
+
+class ContractRevisionApplication(UUIDModel):
+    """Append-only receipt of a completed, independently verified application.
+
+    Only a future trusted transactional application service may create receipts.
+    The model and its constraints do not establish signature validity by themselves.
+    """
+
+    reservation_draft = models.ForeignKey(
+        ReservationDraft, null=True, blank=True, on_delete=models.PROTECT
+    )
+    hahitantsoa_event_draft = models.ForeignKey(
+        HahitantsoaEventDraft, null=True, blank=True, on_delete=models.PROTECT
+    )
+    proposal = models.OneToOneField(
+        ContractRevisionProposal, on_delete=models.PROTECT, related_name="application"
+    )
+    predecessor_application = models.OneToOneField(
+        "self", null=True, blank=True, on_delete=models.PROTECT, related_name="successor"
+    )
+    revision_number = models.PositiveIntegerField()
+    operation_id = models.UUIDField(unique=True, editable=False)
+    provider = models.CharField(max_length=64)
+    proof_id = models.CharField(max_length=255)
+    signed_pdf_sha256 = models.CharField(max_length=64)
+    applied_at = models.DateTimeField(auto_now_add=True)
+    applied_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+
+    class Meta:
+        ordering = ["revision_number", "id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(reservation_draft__isnull=False, hahitantsoa_event_draft__isnull=True)
+                    | models.Q(
+                        reservation_draft__isnull=True, hahitantsoa_event_draft__isnull=False
+                    )
+                ),
+                name="contract_application_single_owner",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(revision_number=1, predecessor_application__isnull=True)
+                    | models.Q(revision_number__gt=1, predecessor_application__isnull=False)
+                ),
+                name="contract_application_predecessor",
+            ),
+            models.UniqueConstraint(
+                fields=["reservation_draft", "revision_number"],
+                name="contract_application_titan_revision",
+            ),
+            models.UniqueConstraint(
+                fields=["hahitantsoa_event_draft", "revision_number"],
+                name="contract_application_event_revision",
+            ),
+            models.UniqueConstraint(
+                fields=["provider", "proof_id"], name="contract_application_provider_proof"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(signed_pdf_sha256__regex=r"^[0-9a-f]{64}$"),
+                name="contract_application_signed_digest",
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(provider="") & ~models.Q(proof_id=""),
+                name="contract_application_proof_present",
+            ),
+        ]
