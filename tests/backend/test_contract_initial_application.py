@@ -263,18 +263,19 @@ def test_initial_paper_application_atomic_and_idempotent(
     with pytest.raises(ValueError, match="Replay"):
         apply_initial_approved_paper_contract(**{**args, "operation_id": uuid4()})
 
-    def assert_revised_proforma(amendment_document_id):
+    def assert_revised_proforma(amendment_document_id, sequence=1):
         original = DocumentInstance.objects.get(pk=proforma.pk)
         revised = draft.document_instances.get(
-            template_key=f"{scope}.proforma.v1", amendment_sequence=1
+            template_key=f"{scope}.proforma.v1", amendment_sequence=sequence
         )
         assert original.pdf_content_checksum == original_proforma_digest
         assert original.status in {"generated", "issued"}
         assert revised.document_reference == original.document_reference
-        assert revised.amendment_source_document_id == amendment_document_id
+        assert str(revised.amendment_source_document_id) == str(amendment_document_id)
         assert revised.pdf_generated_at is not None
         assert revised.pdf_content_checksum != original_proforma_digest
         assert not draft.document_instances.filter(template_key=f"{scope}.invoice.v1").exists()
+        return revised
 
     def approve_amendment(candidate, filename):
         content = f"%PDF-1.7\nSynthetic amendment review {filename}\n%%EOF".encode()
@@ -423,102 +424,201 @@ def test_initial_paper_application_atomic_and_idempotent(
         assert projection[str(document.pk)]["state"] == "superseded"
         assert projection[str(request.document_instance_id)]["state"] == "effective"
         assert api.get(workflow_url).data["effective_revision"] == 2
-        assert_revised_proforma(request.document_instance_id)
         assert Payment.objects.count() == 1
         assert InventoryAvailability.objects.filter(is_deleted=False).count() == 0
         assert apply_hahitantsoa_approved_amendment(**amend_args).pk == amended.pk
-        return
+        v2_document_id = request.document_instance_id
+        v2_proforma = assert_revised_proforma(v2_document_id)
+        v3_request = create_hahitantsoa_event_draft_amendment_request(
+            event_draft=draft,
+            actor=actor,
+            reason="Réduction du tarif",
+            changed_space_rental_amount=Decimal("125.00"),
+        ).amendment_request
+        v3_body = {"request_id": str(v3_request.pk)}
+        previous_receipt = amended
+        expected_total = Decimal("125.00")
+        expected_deposit = Decimal("25.00")
+        apply_again = apply_hahitantsoa_approved_amendment
+    else:
+        request = {
+            "reason": "Deux articles au lieu d'un",
+            "notes": "",
+            "lines": [{"inventory_item_id": str(item.pk), "quantity": 2, "notes": ""}],
+        }
+        with pytest.raises(ValueError, match="versionné"):
+            create_reservation_draft_amendment(
+                reservation_draft=draft, actor=actor, reason="Bypass"
+            )
+        prepare_amend_url = (
+            f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/prepare-amendment/"
+        )
+        assert api.post(prepare_amend_url, request, format="json").status_code == 404
+        settings.CONTRACT_AMENDMENT_API_ENABLED = True
+        assert api.get(workflow_url).data["amendment_mode"] == "versioned"
+        prepared = api.post(prepare_amend_url, request, format="json")
+        assert prepared.status_code == 201
+        amendment = ContractRevisionProposal.objects.get(pk=prepared.data["proposal_id"])
+        alternative = prepare_titan_signed_amendment(
+            dossier_id=draft.pk,
+            request={**request, "reason": "Alternative"},
+            actor=actor,
+        )
+        assert amendment.pk != alternative.pk
+        assert amendment.revision_number == 2
+        assert amendment.predecessor_id == proposal.pk
+        draft.refresh_from_db()
+        assert draft.total_amount == Decimal("100.00")
+        assert draft.lines.get(is_deleted=False).quantity == 1
+        assert draft.amendments.count() == 0
+        assert draft.document_instances.filter(template_key=f"{scope}.proforma.v1").count() == 1
+        assert InventoryAvailability.objects.count() == 0
 
-    request = {
-        "reason": "Deux articles au lieu d'un",
-        "notes": "",
-        "lines": [{"inventory_item_id": str(item.pk), "quantity": 2, "notes": ""}],
-    }
-    with pytest.raises(ValueError, match="versionné"):
-        create_reservation_draft_amendment(reservation_draft=draft, actor=actor, reason="Bypass")
-    prepare_amend_url = f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/prepare-amendment/"
-    assert api.post(prepare_amend_url, request, format="json").status_code == 404
-    settings.CONTRACT_AMENDMENT_API_ENABLED = True
-    assert api.get(workflow_url).data["amendment_mode"] == "versioned"
-    prepared = api.post(prepare_amend_url, request, format="json")
-    assert prepared.status_code == 201
-    amendment = ContractRevisionProposal.objects.get(pk=prepared.data["proposal_id"])
-    alternative = prepare_titan_signed_amendment(
-        dossier_id=draft.pk,
-        request={**request, "reason": "Alternative"},
-        actor=actor,
+        reviewed = approve_amendment(amendment, "amendment.pdf")
+        other_review = approve_amendment(alternative, "alternative.pdf")
+        amend_args = {
+            "dossier_id": draft.pk,
+            "proposal_id": amendment.pk,
+            "review_id": reviewed.pk,
+            "operation_id": uuid4(),
+            "actor": actor,
+        }
+        conflict = InventoryAvailability.objects.create(
+            inventory_item=item,
+            status="reserved",
+            start_at=draft.start_at,
+            end_at=draft.end_at,
+        )
+        with pytest.raises(ValueError, match="unavailable"):
+            apply_titan_approved_amendment(**amend_args)
+        conflict.delete()
+        with monkeypatch.context() as patch:
+            patch.setattr(AuditEvent.objects, "create", fail_application_audit)
+            with pytest.raises(RuntimeError, match="fixture rollback"):
+                apply_titan_approved_amendment(**amend_args)
+        draft.refresh_from_db()
+        assert draft.total_amount == Decimal("100.00")
+        assert draft.amendments.count() == 0
+
+        apply_url = (
+            f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/{amendment.pk}/apply-amendment/"
+        )
+        applied = api.post(
+            apply_url,
+            {"review_id": str(reviewed.pk), "operation_id": str(amend_args["operation_id"])},
+            format="json",
+        )
+        assert applied.status_code == 200
+        amended_receipt = ContractRevisionApplication.objects.get(pk=applied.data["receipt_id"])
+        draft.refresh_from_db()
+        assert amended_receipt.predecessor_application_id == receipt.pk
+        assert draft.total_amount == Decimal("200.00")
+        assert draft.required_deposit_amount == Decimal("50.00")
+        assert draft.lines.get(is_deleted=False).quantity == 2
+        assert draft.amendments.get().document_instance_id is not None
+        projection = project_contract_documents(scope=scope, dossier_id=draft.pk)
+        states = {row["proposal_id"]: row["state"] for row in projection.values()}
+        assert states == {
+            str(proposal.pk): "superseded",
+            str(amendment.pk): "effective",
+            str(alternative.pk): "obsolete",
+        }
+        assert api.get(workflow_url).data["effective_revision"] == 2
+        assert draft.status == "draft"
+        assert Payment.objects.count() == 0
+        assert InventoryAvailability.objects.count() == 0
+        assert apply_titan_approved_amendment(**amend_args).pk == amended_receipt.pk
+        with pytest.raises(ValueError, match="predecessor"):
+            apply_titan_approved_amendment(
+                **{
+                    **amend_args,
+                    "proposal_id": alternative.pk,
+                    "review_id": other_review.pk,
+                    "operation_id": uuid4(),
+                }
+            )
+        v2_document_id = draft.amendments.get().document_instance_id
+        v2_proforma = assert_revised_proforma(v2_document_id)
+        v3_body = {
+            **request,
+            "reason": "Retour à un article",
+            "lines": [{"inventory_item_id": str(item.pk), "quantity": 1, "notes": ""}],
+        }
+        previous_receipt = amended_receipt
+        expected_total = Decimal("100.00")
+        expected_deposit = Decimal("25.00")
+        apply_again = apply_titan_approved_amendment
+
+    # Exercise a second effective amendment, not merely an unsigned proposal chain.
+    v2_digest = DocumentInstance.objects.get(pk=v2_document_id).pdf_content_checksum
+    v2_proforma_digest = v2_proforma.pdf_content_checksum
+    payments_before = list(
+        draft.payments.order_by("pk").values_list("pk", "amount", "payment_status")
     )
-    assert amendment.pk != alternative.pk
-    assert amendment.revision_number == 2
-    assert amendment.predecessor_id == proposal.pk
+    old_total = draft.total_amount
+    prepared_v3 = api.post(prepare_amend_url, v3_body, format="json")
+    assert prepared_v3.status_code == 201
+    v3 = ContractRevisionProposal.objects.get(pk=prepared_v3.data["proposal_id"])
+    assert v3.revision_number == 3
+    assert v3.predecessor_id == amendment.pk
     draft.refresh_from_db()
-    assert draft.total_amount == Decimal("100.00")
-    assert draft.lines.get(is_deleted=False).quantity == 1
-    assert draft.amendments.count() == 0
-    assert draft.document_instances.filter(template_key=f"{scope}.proforma.v1").count() == 1
-    assert InventoryAvailability.objects.count() == 0
+    assert draft.total_amount == old_total
+    assert api.get(workflow_url).data["effective_revision"] == 2
+    assert draft.document_instances.filter(template_key=f"{scope}.proforma.v1").count() == 2
 
-    reviewed = approve_amendment(amendment, "amendment.pdf")
-    other_review = approve_amendment(alternative, "alternative.pdf")
-    amend_args = {
+    v3_review = approve_amendment(v3, "amendment-v3.pdf")
+    v3_args = {
         "dossier_id": draft.pk,
-        "proposal_id": amendment.pk,
-        "review_id": reviewed.pk,
+        "proposal_id": v3.pk,
+        "review_id": v3_review.pk,
         "operation_id": uuid4(),
         "actor": actor,
     }
-    conflict = InventoryAvailability.objects.create(
-        inventory_item=item,
-        status="reserved",
-        start_at=draft.start_at,
-        end_at=draft.end_at,
-    )
-    with pytest.raises(ValueError, match="unavailable"):
-        apply_titan_approved_amendment(**amend_args)
-    conflict.delete()
     with monkeypatch.context() as patch:
         patch.setattr(AuditEvent.objects, "create", fail_application_audit)
         with pytest.raises(RuntimeError, match="fixture rollback"):
-            apply_titan_approved_amendment(**amend_args)
+            apply_again(**v3_args)
     draft.refresh_from_db()
-    assert draft.total_amount == Decimal("100.00")
-    assert draft.amendments.count() == 0
-
-    apply_url = (
-        f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/{amendment.pk}/apply-amendment/"
-    )
-    applied = api.post(
-        apply_url,
-        {"review_id": str(reviewed.pk), "operation_id": str(amend_args["operation_id"])},
-        format="json",
-    )
-    assert applied.status_code == 200
-    amended_receipt = ContractRevisionApplication.objects.get(pk=applied.data["receipt_id"])
+    assert draft.total_amount == old_total
+    assert api.get(workflow_url).data["effective_revision"] == 2
+    assert draft.document_instances.filter(template_key=f"{scope}.proforma.v1").count() == 2
+    v3_url = f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/{v3.pk}/apply-amendment/"
+    v3_payload = {
+        "review_id": str(v3_review.pk),
+        "operation_id": str(v3_args["operation_id"]),
+    }
+    applied_v3 = api.post(v3_url, v3_payload, format="json")
+    assert applied_v3.status_code == 200
+    final_receipt = ContractRevisionApplication.objects.get(pk=applied_v3.data["receipt_id"])
+    assert final_receipt.predecessor_application_id == previous_receipt.pk
+    assert final_receipt.revision_number == 3
+    assert apply_again(**v3_args).pk == final_receipt.pk
     draft.refresh_from_db()
-    assert amended_receipt.predecessor_application_id == receipt.pk
-    assert draft.total_amount == Decimal("200.00")
-    assert draft.required_deposit_amount == Decimal("50.00")
-    assert draft.lines.get(is_deleted=False).quantity == 2
-    assert draft.amendments.get().document_instance_id is not None
+    assert draft.total_amount == expected_total
+    assert draft.required_deposit_amount == expected_deposit
+    assert draft.start_at == start
+    assert draft.end_at == fields["end_at"]
+    payments_after = list(
+        draft.payments.order_by("pk").values_list("pk", "amount", "payment_status")
+    )
+    assert payments_after == payments_before
+    assert ContractRevisionApplication.objects.count() == 3
     projection = project_contract_documents(scope=scope, dossier_id=draft.pk)
     states = {row["proposal_id"]: row["state"] for row in projection.values()}
-    assert states == {
-        str(proposal.pk): "superseded",
-        str(amendment.pk): "effective",
-        str(alternative.pk): "obsolete",
-    }
-    assert api.get(workflow_url).data["effective_revision"] == 2
-    assert_revised_proforma(draft.amendments.get().document_instance_id)
-    assert draft.status == "draft"
-    assert Payment.objects.count() == 0
-    assert InventoryAvailability.objects.count() == 0
-    assert apply_titan_approved_amendment(**amend_args).pk == amended_receipt.pk
-    with pytest.raises(ValueError, match="predecessor"):
-        apply_titan_approved_amendment(
-            **{
-                **amend_args,
-                "proposal_id": alternative.pk,
-                "review_id": other_review.pk,
-                "operation_id": uuid4(),
-            }
-        )
+    assert states[str(proposal.pk)] == "superseded"
+    assert states[str(amendment.pk)] == "superseded"
+    assert states[str(v3.pk)] == "effective"
+    assert api.get(workflow_url).data["effective_revision"] == 3
+    v3_document_id = next(
+        document_id for document_id, row in projection.items() if row["proposal_id"] == str(v3.pk)
+    )
+    assert_revised_proforma(v3_document_id, sequence=2)
+    assert draft.document_instances.filter(template_key=f"{scope}.proforma.v1").count() == 3
+    assert DocumentInstance.objects.get(pk=v2_document_id).pdf_content_checksum == v2_digest
+    v2_proforma.refresh_from_db()
+    assert v2_proforma.pdf_content_checksum == v2_proforma_digest
+    document.refresh_from_db()
+    assert document.pdf_content_checksum == original_digest
+    if scope == "titan":
+        assert draft.lines.get(is_deleted=False).quantity == 1
+        assert states[str(alternative.pk)] == "obsolete"
