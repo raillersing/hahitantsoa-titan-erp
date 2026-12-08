@@ -114,10 +114,8 @@ def apply_hahitantsoa_approved_amendment(
         raise ValueError("Amendment lacks a signed candidate request.")
     candidate = plan_hahitantsoa_amendment(draft=draft, request_id=request_data["request_id"])
     assert_effective_amendment_base(scope=SCOPE, draft=draft, receipt=current, candidate=candidate)
-    if (
-        candidate.request != request_data
-        or candidate.base_snapshot != content.get("amendment_base_snapshot")
-    ):
+    base_changed = candidate.base_snapshot != content.get("amendment_base_snapshot")
+    if candidate.request != request_data or base_changed:
         raise ValueError("The signed amendment request or its base has changed.")
     capture = content["render_capture"]
     snapshot = capture_locked_business_snapshot(
@@ -136,9 +134,8 @@ def apply_hahitantsoa_approved_amendment(
     )
     if document.valid_until is not None and document.valid_until <= timezone.now():
         raise ValueError("The amendment has expired.")
-    context = _build_hahitantsoa_contract_runtime_context(
-        document_instance=document, candidate=candidate
-    )
+    build_context = _build_hahitantsoa_contract_runtime_context
+    context = build_context(document_instance=document, candidate=candidate)
     live_render = _json_value(context)["event_draft"]
     signed_render = capture["context"]["context"]["event_draft"]
     for field in ("access_schedule", "article_3_access_text", "contract_validity_days"):
