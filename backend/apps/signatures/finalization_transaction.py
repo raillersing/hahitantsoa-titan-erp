@@ -218,10 +218,8 @@ def _verify_locked_request(
         ),
         document_source,
     )
-    if (
-        verify_final_document(binding, original_pdf, final_pdf) is not None
-        or transaction.get_rollback(using=using)
-    ):
+    verification_result = verify_final_document(binding, original_pdf, final_pdf)
+    if verification_result is not None or transaction.get_rollback(using=using):
         raise SignatureLifecycleError(_ERROR)
 
 
