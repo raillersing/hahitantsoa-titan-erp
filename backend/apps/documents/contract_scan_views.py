@@ -4,16 +4,25 @@ from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.db import IntegrityError, transaction
 from django.http import Http404
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import PolymorphicProxySerializer, extend_schema
 from rest_framework import serializers, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.documents.contract_hahitantsoa_amendment import (
+    apply_hahitantsoa_approved_amendment,
+    prepare_hahitantsoa_signed_amendment,
+)
 from apps.documents.contract_initial_application import apply_initial_approved_paper_contract
+from apps.documents.contract_revision_binding import generate_initial_render_bound_proposal
 from apps.documents.contract_scan_review import (
     inspect_paper_scan_for_review,
     list_paper_scan_targets,
     review_paper_contract_scan,
+)
+from apps.documents.contract_titan_amendment import (
+    apply_titan_approved_amendment,
+    prepare_titan_signed_amendment,
 )
 from apps.identity.permissions import HasReservationSensitiveAccess
 
@@ -40,6 +49,7 @@ class ContractScanReviewResultSerializer(serializers.Serializer):
     review_id = serializers.UUIDField(allow_null=True)
     review_status = serializers.ChoiceField(choices=["pending", "approved", "rejected"])
     can_apply_initial = serializers.BooleanField()
+    can_apply_amendment = serializers.BooleanField()
     application_receipt_id = serializers.UUIDField(allow_null=True)
 
 
@@ -146,6 +156,11 @@ class InitialPaperApplicationAPIView(APIView):
     permission_classes = [HasReservationSensitiveAccess]
     http_method_names = ["post", "options"]
 
+    activation_setting = "CONTRACT_INITIAL_APPLICATION_API_ENABLED"
+
+    def apply_contract(self, *, scope, **kwargs):
+        return apply_initial_approved_paper_contract(scope=scope, **kwargs)
+
     @extend_schema(
         request=InitialPaperApplicationInputSerializer,
         responses=InitialPaperApplicationResultSerializer,
@@ -153,14 +168,14 @@ class InitialPaperApplicationAPIView(APIView):
     def post(self, request, scope, dossier_id, proposal_id):
         if getattr(settings, "CONTRACT_SCAN_REVIEW_API_ENABLED", False) is not True:
             raise Http404()
-        if getattr(settings, "CONTRACT_INITIAL_APPLICATION_API_ENABLED", False) is not True:
+        if getattr(settings, self.activation_setting, False) is not True:
             raise Http404()
         if scope not in {"titan", "hahitantsoa"}:
             raise Http404()
         serializer = InitialPaperApplicationInputSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
-            receipt = apply_initial_approved_paper_contract(
+            receipt = self.apply_contract(
                 scope=scope,
                 dossier_id=dossier_id,
                 proposal_id=proposal_id,
@@ -184,3 +199,116 @@ class InitialPaperApplicationAPIView(APIView):
         )
         response["Cache-Control"] = "private, no-store"
         return response
+
+
+class AmendmentPaperApplicationAPIView(InitialPaperApplicationAPIView):
+    activation_setting = "CONTRACT_AMENDMENT_API_ENABLED"
+
+    def apply_contract(self, *, scope, **kwargs):
+        service = (
+            apply_titan_approved_amendment
+            if scope == "titan"
+            else apply_hahitantsoa_approved_amendment
+        )
+        return service(**kwargs)
+
+
+class InitialProposalInputSerializer(serializers.Serializer):
+    document_id = serializers.UUIDField()
+
+
+class AmendmentLineInputSerializer(serializers.Serializer):
+    inventory_item_id = serializers.UUIDField()
+    quantity = serializers.IntegerField(min_value=1, max_value=1000000)
+    notes = serializers.CharField(max_length=5000, allow_blank=True)
+
+
+class TitanAmendmentInputSerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=255)
+    notes = serializers.CharField(max_length=5000, allow_blank=True)
+    lines = AmendmentLineInputSerializer(many=True, allow_empty=False, max_length=500)
+
+
+class HahitantsoaAmendmentInputSerializer(serializers.Serializer):
+    request_id = serializers.UUIDField()
+
+
+class ContractProposalResultSerializer(serializers.Serializer):
+    proposal_id = serializers.UUIDField()
+    revision = serializers.IntegerField()
+    proposal_sha256 = serializers.CharField()
+
+
+class InitialContractProposalAPIView(APIView):
+    permission_classes = [HasReservationSensitiveAccess]
+    http_method_names = ["post", "options"]
+    activation_setting = "CONTRACT_INITIAL_APPLICATION_API_ENABLED"
+
+    def prepare(self, *, scope, dossier_id, request):
+        serializer = InitialProposalInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        return generate_initial_render_bound_proposal(
+            scope=scope,
+            dossier_id=dossier_id,
+            actor=request.user,
+            **serializer.validated_data,
+        )
+
+    @extend_schema(
+        request=InitialProposalInputSerializer,
+        responses={201: ContractProposalResultSerializer},
+    )
+    def post(self, request, scope, dossier_id):
+        if getattr(settings, "CONTRACT_SCAN_REVIEW_API_ENABLED", False) is not True:
+            raise Http404()
+        if getattr(settings, self.activation_setting, False) is not True:
+            raise Http404()
+        if scope not in {"titan", "hahitantsoa"}:
+            raise Http404()
+        try:
+            proposal = self.prepare(scope=scope, dossier_id=dossier_id, request=request)
+        except ObjectDoesNotExist as error:
+            raise Http404() from error
+        except PermissionError:
+            return Response(status=status.HTTP_403_FORBIDDEN)
+        except ValueError, ValidationError, OSError, IntegrityError:
+            message = {"detail": "Proposition non créée : dossier ou demande incompatible."}
+            return Response(message, status=status.HTTP_409_CONFLICT)
+        response = Response(
+            {
+                "proposal_id": str(proposal.pk),
+                "revision": proposal.revision_number,
+                "proposal_sha256": proposal.content_sha256,
+            },
+            status=status.HTTP_201_CREATED,
+        )
+        response["Cache-Control"] = "private, no-store"
+        return response
+
+
+class AmendmentContractProposalAPIView(InitialContractProposalAPIView):
+    activation_setting = "CONTRACT_AMENDMENT_API_ENABLED"
+
+    def prepare(self, *, scope, dossier_id, request):
+        if scope == "titan":
+            serializer = TitanAmendmentInputSerializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            return prepare_titan_signed_amendment(
+                dossier_id=dossier_id, request=dict(serializer.validated_data), actor=request.user
+            )
+        serializer = HahitantsoaAmendmentInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        return prepare_hahitantsoa_signed_amendment(
+            dossier_id=dossier_id, actor=request.user, **serializer.validated_data
+        )
+
+    @extend_schema(
+        request=PolymorphicProxySerializer(
+            component_name="AmendmentContractProposalInput",
+            serializers=[TitanAmendmentInputSerializer, HahitantsoaAmendmentInputSerializer],
+            resource_type_field_name=None,
+        ),
+        responses={201: ContractProposalResultSerializer},
+    )
+    def post(self, request, scope, dossier_id):
+        return super().post(request, scope, dossier_id)

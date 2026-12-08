@@ -183,6 +183,23 @@ def inspect_paper_scan_for_review(*, scope, dossier_id, proposal_id, attachment_
         and draft.contract_signed_at is None
         and draft.contract_signed_by_id is None
     )
+    effective = (
+        ContractRevisionApplication.objects.filter(**{owner_field: draft.pk})
+        .select_related("proposal")
+        .order_by("-revision_number")
+        .first()
+    )
+    can_apply_amendment = (
+        getattr(settings, "CONTRACT_AMENDMENT_API_ENABLED", False) is True
+        and target["revision"] > 1
+        and review is not None
+        and review.approved
+        and receipt is None
+        and effective is not None
+        and effective.proposal.content_sha256 == target["predecessor_sha256"]
+        and draft.contract_signed_at is not None
+        and (draft.status == "confirmed" or scope == "titan")
+    )
     return {
         "proposal_id": str(proposal_id),
         "revision": target["revision"],
@@ -196,6 +213,7 @@ def inspect_paper_scan_for_review(*, scope, dossier_id, proposal_id, attachment_
         "review_id": str(review.pk) if review else None,
         "review_status": ("approved" if review.approved else "rejected") if review else "pending",
         "can_apply_initial": can_apply_initial,
+        "can_apply_amendment": can_apply_amendment,
         "application_receipt_id": str(receipt.pk) if receipt else None,
     }
 

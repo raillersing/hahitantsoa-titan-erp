@@ -3143,6 +3143,7 @@ export type ContractScanComparison = {
   review_id: string | null;
   review_status: "pending" | "approved" | "rejected";
   can_apply_initial: boolean;
+  can_apply_amendment: boolean;
   application_receipt_id: string | null;
 };
 
@@ -3184,5 +3185,32 @@ export function applyInitialPaperContract(
     // The immutable review UUID is also the stable operation ID across retries and tabs.
     { review_id: reviewId, operation_id: reviewId },
     signal,
+  );
+}
+
+export function applyPaperAmendment(
+  scope: ContractScanScope, dossierId: string, proposalId: string, reviewId: string, signal?: AbortSignal,
+) {
+  return postAuthenticatedJson<{ receipt_id: string; proposal_id: string; revision: number; status: "contract_applied" }>(
+    `${contractScanPath(scope, dossierId)}${encodeURIComponent(proposalId)}/apply-amendment/`,
+    { review_id: reviewId, operation_id: reviewId }, signal,
+  );
+}
+
+export function prepareInitialContractProposal(
+  scope: ContractScanScope, dossierId: string, documentId: string, signal?: AbortSignal,
+) {
+  return postAuthenticatedJson<{ proposal_id: string; revision: number; proposal_sha256: string }>(
+    `${contractScanPath(scope, dossierId)}prepare-initial/`, { document_id: documentId }, signal,
+  );
+}
+
+export function prepareContractAmendment(
+  scope: ContractScanScope, dossierId: string,
+  candidate: { reason: string; notes: string; lines: { inventory_item_id: string; quantity: number; notes: string }[] } | { request_id: string },
+  signal?: AbortSignal,
+) {
+  return postAuthenticatedJson<{ proposal_id: string; revision: number; proposal_sha256: string }>(
+    `${contractScanPath(scope, dossierId)}prepare-amendment/`, candidate, signal,
   );
 }

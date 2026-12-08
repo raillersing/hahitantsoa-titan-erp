@@ -9,7 +9,7 @@ const comparison: api.ContractScanComparison = {
   unsigned_document_id: "d1", unsigned_pdf_sha256: "b".repeat(64),
   attachment_id: "a1", scan_sha256: "c".repeat(64), scan_size_bytes: 42,
   can_review: true, review_id: null, review_status: "pending",
-  can_apply_initial: false, application_receipt_id: null,
+  can_apply_initial: false, can_apply_amendment: false, application_receipt_id: null,
 };
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -67,6 +67,22 @@ describe("ContractScanReviewPanel", () => {
     expect(await screen.findByText(/Contrat appliqué\. L'acompte/)).toBeInTheDocument();
     expect(apply).toHaveBeenCalledWith("titan", "t1", "p1", "r1", expect.any(AbortSignal));
     expect(screen.queryByRole("button", { name: "Appliquer le contrat initial" })).not.toBeInTheDocument();
+  });
+
+  it("uses the signed amendment application route for V2", async () => {
+    const version = { ...target, revision: 2 };
+    vi.spyOn(api, "getContractScanComparison").mockResolvedValue({
+      ...comparison, revision: 2, can_review: false, review_id: "r2",
+      review_status: "approved", can_apply_amendment: true,
+    });
+    const apply = vi.spyOn(api, "applyPaperAmendment").mockResolvedValue({
+      receipt_id: "receipt2", proposal_id: "p1", revision: 2, status: "contract_applied",
+    });
+    render(<ContractScanReviewPanel domain="hahitantsoa" dossierId="h1" attachmentId="a1" targets={[version]} onClose={() => {}} />);
+    fireEvent.change(screen.getByLabelText("Version contractuelle"), { target: { value: "p1" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Appliquer l'avenant signé" }));
+    expect(await screen.findByText(/Avenant appliqué/)).toBeInTheDocument();
+    expect(apply).toHaveBeenCalledWith("hahitantsoa", "h1", "p1", "r2", expect.any(AbortSignal));
   });
 
   it("hides decisions from the uploader and clears previous dossier state", async () => {

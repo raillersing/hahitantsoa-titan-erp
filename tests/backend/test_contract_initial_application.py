@@ -18,13 +18,17 @@ from apps.documents.contract_hahitantsoa_amendment import (
     prepare_hahitantsoa_signed_amendment,
 )
 from apps.documents.contract_initial_application import apply_initial_approved_paper_contract
-from apps.documents.contract_revision_binding import generate_initial_render_bound_proposal
 from apps.documents.contract_scan_review import review_paper_contract_scan
 from apps.documents.contract_titan_amendment import (
     apply_titan_approved_amendment,
     prepare_titan_signed_amendment,
 )
-from apps.documents.models import ContractRevisionApplication, DocumentInstance, UploadedAttachment
+from apps.documents.models import (
+    ContractRevisionApplication,
+    ContractRevisionProposal,
+    DocumentInstance,
+    UploadedAttachment,
+)
 from apps.hahitantsoa.models import HahitantsoaEventDraft
 from apps.hahitantsoa.services import (
     apply_hahitantsoa_event_draft_amendment_request,
@@ -90,9 +94,17 @@ def test_initial_paper_application_atomic_and_idempotent(
         reservation_status=draft.status,
         customer_display_name=customer.display_name,
     )
-    proposal = generate_initial_render_bound_proposal(
-        scope=scope, dossier_id=draft.pk, document_id=document.pk, actor=actor
-    )
+    api = APIClient()
+    api.force_authenticate(user=actor)
+    prepare_url = f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/prepare-initial/"
+    disabled = api.post(prepare_url, {"document_id": str(document.pk)}, format="json")
+    assert disabled.status_code == 404
+    with monkeypatch.context() as patch:
+        patch.setattr(settings, "CONTRACT_SCAN_REVIEW_API_ENABLED", True, raising=False)
+        patch.setattr(settings, "CONTRACT_INITIAL_APPLICATION_API_ENABLED", True, raising=False)
+        prepared = api.post(prepare_url, {"document_id": str(document.pk)}, format="json")
+        assert prepared.status_code == 201
+    proposal = ContractRevisionProposal.objects.get(pk=prepared.data["proposal_id"])
     with pytest.raises(ValueError, match="approved application receipt"):
         if scope == "titan":
             mark_reservation_draft_contract_signed(reservation_draft=draft, actor=actor)

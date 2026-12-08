@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   applyInitialPaperContract,
+  applyPaperAmendment,
   downloadAttachment,
   getContractScanComparison,
   getDocumentInstancePdfBlob,
@@ -133,21 +134,22 @@ function ReviewContent({ domain, dossierId, attachmentId, targets, onClose }: Pr
     }
   }
 
-  async function applyInitial() {
+  async function applyContract() {
     const current = comparison;
     const signal = operation.current?.signal;
-    if (!current?.can_apply_initial || !current.review_id || current.proposal_id !== proposalId || !signal || signal.aborted || inFlight.current) return;
+    if (!current || !(current.can_apply_initial || current.can_apply_amendment) || !current.review_id || current.proposal_id !== proposalId || !signal || signal.aborted || inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
     setError("");
     try {
-      const result = await applyInitialPaperContract(domain, dossierId, current.proposal_id, current.review_id, signal);
+      const apply = current.revision === 1 ? applyInitialPaperContract : applyPaperAmendment;
+      const result = await apply(domain, dossierId, current.proposal_id, current.review_id, signal);
       if (!signal.aborted) {
-        if (result.proposal_id !== current.proposal_id || result.revision !== 1 || result.status !== "contract_applied") {
+        if (result.proposal_id !== current.proposal_id || result.revision !== current.revision || result.status !== "contract_applied") {
           setError("Le résultat ne correspond pas au contrat sélectionné.");
           return;
         }
-        setComparison({ ...current, can_apply_initial: false, application_receipt_id: result.receipt_id });
+        setComparison({ ...current, can_apply_initial: false, can_apply_amendment: false, application_receipt_id: result.receipt_id });
       }
     } catch {
       if (!signal.aborted) setError("Contrat non appliqué. Vérifiez les conditions ou rechargez la revue avant de réessayer.");
@@ -187,10 +189,10 @@ function ReviewContent({ domain, dossierId, attachmentId, targets, onClose }: Pr
             <button type="button" disabled={busy || !note.trim()} onClick={() => void decide(false)} className="rounded border px-3 py-2 text-sm disabled:opacity-50">Rejeter le scan</button>
           </div>
         </> : comparison.review_status === "pending" ? <p className="text-xs">Une autre personne autorisée doit examiner ce scan.</p> : <p className="text-xs">Décision enregistrée. Aucun changement automatique de réservation ou de paiement.</p>}
-        {comparison.application_receipt_id && <p role="status" className="text-sm font-medium text-green-800">Contrat appliqué. L'acompte et la réservation du stock restent distincts.</p>}
-        {comparison.can_apply_initial && comparison.review_status === "approved" && !comparison.application_receipt_id && <div className="rounded border border-slate-300 p-3">
-          <p className="text-xs">Cette action enregistre la signature du contrat initial après contrôle du dossier. Elle ne crée ni paiement ni réservation de stock.</p>
-          <button type="button" disabled={busy} onClick={() => void applyInitial()} className="mt-2 rounded border px-3 py-2 text-sm">Appliquer le contrat initial</button>
+        {comparison.application_receipt_id && <p role="status" className="text-sm font-medium text-green-800">{comparison.revision === 1 ? "Contrat appliqué. L'acompte et la réservation du stock restent distincts." : "Avenant appliqué. Les données commerciales ont été actualisées."}</p>}
+        {(comparison.can_apply_initial || comparison.can_apply_amendment) && comparison.review_status === "approved" && !comparison.application_receipt_id && <div className="rounded border border-slate-300 p-3">
+          <p className="text-xs">{comparison.revision === 1 ? "Cette action enregistre la signature du contrat initial après contrôle du dossier. Elle ne crée ni paiement ni réservation de stock." : "Cette action applique les modifications signées après un nouveau contrôle de disponibilité et des paiements. Elle ne crée aucun paiement."}</p>
+          <button type="button" disabled={busy} onClick={() => void applyContract()} className="mt-2 rounded border px-3 py-2 text-sm">{comparison.revision === 1 ? "Appliquer le contrat initial" : "Appliquer l'avenant signé"}</button>
         </div>}
       </>}
     </section>
