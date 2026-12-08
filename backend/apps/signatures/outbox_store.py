@@ -69,6 +69,47 @@ def outbox_schema_statement(schema: str) -> str:
     """
 
 
+def outbox_guard_statements(schema: str) -> tuple[str, ...]:
+    """Protect event identity and history; a reviewed migration must install these.
+
+    Owners can still bypass DDL. State writes require a dedicated runtime role.
+    Retention or controlled replay needs a separate privileged procedure.
+    """
+    table = _table(schema)
+    function = f'"{schema}"."ts_outbox_protect_metadata"'
+    return (
+        f"""
+        CREATE FUNCTION {function}() RETURNS trigger LANGUAGE plpgsql AS $
+        BEGIN
+            IF (NEW.event_id, NEW.tenant_id, NEW.request_id, NEW.revision_id,
+                NEW.original_sha256, NEW.final_sha256, NEW.manifest_sha256)
+                IS DISTINCT FROM
+                (OLD.event_id, OLD.tenant_id, OLD.request_id, OLD.revision_id,
+                 OLD.original_sha256, OLD.final_sha256, OLD.manifest_sha256)
+                OR OLD.state <> 'pending'
+                OR NEW.attempts < OLD.attempts
+                OR NEW.attempts > OLD.attempts + 1
+                OR (NEW.state <> OLD.state AND NEW.attempts <> OLD.attempts + 1)
+            THEN
+                RAISE EXCEPTION 'TitanSign outbox mutation forbidden' USING ERRCODE = '55000';
+            END IF;
+            RETURN NEW;
+        END; $
+        """,
+        f"CREATE TRIGGER ts_outbox_metadata_guard BEFORE UPDATE ON {table} "
+        f"FOR EACH ROW EXECUTE FUNCTION {function}()",
+        f"""
+        CREATE FUNCTION "{schema}"."ts_outbox_reject_removal"()
+        RETURNS trigger LANGUAGE plpgsql AS $
+        BEGIN
+            RAISE EXCEPTION 'TitanSign outbox removal forbidden' USING ERRCODE = '55000';
+        END; $
+        """,
+        f"CREATE TRIGGER ts_outbox_no_removal BEFORE DELETE OR TRUNCATE ON {table} "
+        f'FOR EACH STATEMENT EXECUTE FUNCTION "{schema}"."ts_outbox_reject_removal"()',
+    )
+
+
 def _validate(candidate: OutboxCandidate) -> None:
     if not isinstance(candidate, OutboxCandidate):
         raise OutboxError("outbox_invalid_candidate")

@@ -6,7 +6,7 @@ from threading import Barrier
 from uuid import uuid4
 
 import pytest
-from django.db import connection, connections, transaction
+from django.db import DatabaseError, connection, connections, transaction
 
 from apps.signatures.outbox_store import (
     MAX_ATTEMPTS,
@@ -14,6 +14,7 @@ from apps.signatures.outbox_store import (
     OutboxError,
     RetryableOutboxError,
     consume_next_candidate,
+    outbox_guard_statements,
     outbox_schema_statement,
     stage_outbox_candidate,
 )
@@ -27,6 +28,8 @@ def schema():
     with connection.cursor() as cursor:
         cursor.execute(f'CREATE SCHEMA "{name}"')
         cursor.execute(outbox_schema_statement(name))
+        for statement in outbox_guard_statements(name):
+            cursor.execute(statement)
         cursor.execute(f'CREATE TABLE "{name}".projection (event_id uuid PRIMARY KEY)')
     return name
 
@@ -205,6 +208,8 @@ def committed_schema(schema):
 
 def worker_consume(schema):
     try:
+        with connection.cursor() as cursor:
+            cursor.execute("SET statement_timeout = '10s'")
         return consume_next_candidate(
             schema=schema,
             apply_database_projection=lambda event, alias: write_projection(schema, event, alias),
@@ -247,6 +252,8 @@ def test_concurrent_exact_stage_creates_one_event(committed_schema, candidate):
 
     def stage():
         try:
+            with connection.cursor() as cursor:
+                cursor.execute("SET statement_timeout = '10s'")
             with transaction.atomic():
                 barrier.wait()
                 return stage_outbox_candidate(candidate, schema=schema)
@@ -261,3 +268,43 @@ def test_concurrent_exact_stage_creates_one_event(committed_schema, candidate):
         cursor.execute(f'SELECT count(*) FROM "{schema}".titansign_finalization_outbox')
         assert cursor.fetchone()[0] == 1
     assert status(schema, candidate) == ("pending", 0)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "UPDATE {table} SET tenant_id = gen_random_uuid()",
+        "UPDATE {table} SET final_sha256 = repeat('d', 64)",
+        "UPDATE {table} SET attempts = 3",
+        "DELETE FROM {table}",
+        "TRUNCATE TABLE {table}",
+    ],
+)
+def test_outbox_guards_preserve_metadata_and_history(schema, candidate, mutation):
+    stage_outbox_candidate(candidate, schema=schema)
+    table = f'"{schema}".titansign_finalization_outbox'
+    with pytest.raises(DatabaseError), transaction.atomic():
+        with connection.cursor() as cursor:
+            cursor.execute(mutation.format(table=table))
+    assert stage_outbox_candidate(candidate, schema=schema) == candidate.event_id
+    assert status(schema, candidate) == ("pending", 0)
+
+
+@pytest.mark.django_db
+def test_delivered_event_cannot_be_reset(schema, candidate):
+    stage_outbox_candidate(candidate, schema=schema)
+    assert (
+        consume_next_candidate(
+            schema=schema,
+            apply_database_projection=lambda event, alias: write_projection(schema, event, alias),
+        )
+        == "delivered"
+    )
+    with pytest.raises(DatabaseError), transaction.atomic():
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f'UPDATE "{schema}".titansign_finalization_outbox '
+                "SET state = 'pending', attempts = 0, delivered_at = NULL"
+            )
+    assert status(schema, candidate) == ("delivered", 1)
