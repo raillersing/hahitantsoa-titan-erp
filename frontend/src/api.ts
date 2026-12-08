@@ -3142,6 +3142,8 @@ export type ContractScanComparison = {
   can_review: boolean;
   review_id: string | null;
   review_status: "pending" | "approved" | "rejected";
+  can_apply_initial: boolean;
+  application_receipt_id: string | null;
 };
 
 type ContractScanScope = "titan" | "hahitantsoa";
@@ -3170,6 +3172,17 @@ export function submitContractScanReview(
   return postAuthenticatedJson<ContractScanComparison>(
     contractScanReviewPath(scope, dossierId, comparison.proposal_id, comparison.attachment_id),
     { ...decision, expected_scan_sha256: comparison.scan_sha256, expected_proposal_sha256: comparison.proposal_sha256 },
+    signal,
+  );
+}
+
+export function applyInitialPaperContract(
+  scope: ContractScanScope, dossierId: string, proposalId: string, reviewId: string, signal?: AbortSignal,
+) {
+  return postAuthenticatedJson<{ receipt_id: string; proposal_id: string; revision: number; status: "contract_applied" }>(
+    `${contractScanPath(scope, dossierId)}${encodeURIComponent(proposalId)}/apply-initial/`,
+    // The immutable review UUID is also the stable operation ID across retries and tabs.
+    { review_id: reviewId, operation_id: reviewId },
     signal,
   );
 }

@@ -39,6 +39,8 @@ class ContractScanReviewResultSerializer(serializers.Serializer):
     can_review = serializers.BooleanField()
     review_id = serializers.UUIDField(allow_null=True)
     review_status = serializers.ChoiceField(choices=["pending", "approved", "rejected"])
+    can_apply_initial = serializers.BooleanField()
+    application_receipt_id = serializers.UUIDField(allow_null=True)
 
 
 class ContractScanReviewAPIView(APIView):

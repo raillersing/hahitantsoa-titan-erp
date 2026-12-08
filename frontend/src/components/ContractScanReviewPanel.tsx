@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  applyInitialPaperContract,
   downloadAttachment,
   getContractScanComparison,
   getDocumentInstancePdfBlob,
@@ -132,6 +133,29 @@ function ReviewContent({ domain, dossierId, attachmentId, targets, onClose }: Pr
     }
   }
 
+  async function applyInitial() {
+    const current = comparison;
+    const signal = operation.current?.signal;
+    if (!current?.can_apply_initial || !current.review_id || current.proposal_id !== proposalId || !signal || signal.aborted || inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await applyInitialPaperContract(domain, dossierId, current.proposal_id, current.review_id, signal);
+      if (!signal.aborted) {
+        if (result.proposal_id !== current.proposal_id || result.revision !== 1 || result.status !== "contract_applied") {
+          setError("Le résultat ne correspond pas au contrat sélectionné.");
+          return;
+        }
+        setComparison({ ...current, can_apply_initial: false, application_receipt_id: result.receipt_id });
+      }
+    } catch {
+      if (!signal.aborted) setError("Contrat non appliqué. Vérifiez les conditions ou rechargez la revue avant de réessayer.");
+    } finally {
+      if (!signal.aborted) { inFlight.current = false; setBusy(false); }
+    }
+  }
+
   return (
     <section aria-label="Revue de signature manuscrite" className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
       <div className="flex justify-between gap-2">
@@ -163,6 +187,11 @@ function ReviewContent({ domain, dossierId, attachmentId, targets, onClose }: Pr
             <button type="button" disabled={busy || !note.trim()} onClick={() => void decide(false)} className="rounded border px-3 py-2 text-sm disabled:opacity-50">Rejeter le scan</button>
           </div>
         </> : comparison.review_status === "pending" ? <p className="text-xs">Une autre personne autorisée doit examiner ce scan.</p> : <p className="text-xs">Décision enregistrée. Aucun changement automatique de réservation ou de paiement.</p>}
+        {comparison.application_receipt_id && <p role="status" className="text-sm font-medium text-green-800">Contrat appliqué. L'acompte et la réservation du stock restent distincts.</p>}
+        {comparison.can_apply_initial && comparison.review_status === "approved" && !comparison.application_receipt_id && <div className="rounded border border-slate-300 p-3">
+          <p className="text-xs">Cette action enregistre la signature du contrat initial après contrôle du dossier. Elle ne crée ni paiement ni réservation de stock.</p>
+          <button type="button" disabled={busy} onClick={() => void applyInitial()} className="mt-2 rounded border px-3 py-2 text-sm">Appliquer le contrat initial</button>
+        </div>}
       </>}
     </section>
   );

@@ -4,6 +4,7 @@ Human review attests comparison and acceptance, not cryptographic signature vali
 No endpoint, signature marker or operational state is changed by these primitives.
 """
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import transaction
 
@@ -14,7 +15,12 @@ from apps.documents.contract_revision_render import (
     read_contract_artifact,
     verify_contract_pdf_bytes,
 )
-from apps.documents.models import ContractRevisionProposal, ContractScanReview, UploadedAttachment
+from apps.documents.models import (
+    ContractRevisionApplication,
+    ContractRevisionProposal,
+    ContractScanReview,
+    UploadedAttachment,
+)
 from apps.identity.authorization import require_reservation_sensitive_actor
 
 PAPER_SCAN_PROVIDER = "manual_paper_scan"
@@ -166,6 +172,17 @@ def inspect_paper_scan_for_review(*, scope, dossier_id, proposal_id, attachment_
     review = ContractScanReview.objects.filter(attachment=attachment).first()
     if review is not None and str(review.proposal_id) != str(proposal_id):
         raise ValueError("Scan already reviewed for a different proposal.")
+    receipt = ContractRevisionApplication.objects.filter(proposal_id=proposal_id).first()
+    can_apply_initial = (
+        getattr(settings, "CONTRACT_INITIAL_APPLICATION_API_ENABLED", False) is True
+        and target["revision"] == 1
+        and review is not None
+        and review.approved
+        and receipt is None
+        and draft.status == "draft"
+        and draft.contract_signed_at is None
+        and draft.contract_signed_by_id is None
+    )
     return {
         "proposal_id": str(proposal_id),
         "revision": target["revision"],
@@ -178,6 +195,8 @@ def inspect_paper_scan_for_review(*, scope, dossier_id, proposal_id, attachment_
         "can_review": review is None and attachment.created_by_id != actor.pk,
         "review_id": str(review.pk) if review else None,
         "review_status": ("approved" if review.approved else "rejected") if review else "pending",
+        "can_apply_initial": can_apply_initial,
+        "application_receipt_id": str(receipt.pk) if receipt else None,
     }
 
 

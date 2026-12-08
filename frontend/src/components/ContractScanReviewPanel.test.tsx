@@ -9,6 +9,7 @@ const comparison: api.ContractScanComparison = {
   unsigned_document_id: "d1", unsigned_pdf_sha256: "b".repeat(64),
   attachment_id: "a1", scan_sha256: "c".repeat(64), scan_size_bytes: 42,
   can_review: true, review_id: null, review_status: "pending",
+  can_apply_initial: false, application_receipt_id: null,
 };
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -49,6 +50,23 @@ describe("ContractScanReviewPanel", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("ne correspond pas");
     expect(screen.getByRole("button", { name: "Approuver le scan" })).toBeDisabled();
     expect(screen.getByLabelText("J'ai comparé toutes les pages.")).toBeDisabled();
+  });
+
+  it("applies an approved initial contract explicitly without conflating approval and payment", async () => {
+    vi.spyOn(api, "getContractScanComparison").mockResolvedValue({
+      ...comparison, can_review: false, review_id: "r1", review_status: "approved", can_apply_initial: true,
+    });
+    const apply = vi.spyOn(api, "applyInitialPaperContract").mockResolvedValue({
+      receipt_id: "receipt1", proposal_id: "p1", revision: 1, status: "contract_applied",
+    });
+    render(<ContractScanReviewPanel domain="titan" dossierId="t1" attachmentId="a1" targets={[target]} onClose={() => {}} />);
+    fireEvent.change(screen.getByLabelText("Version contractuelle"), { target: { value: "p1" } });
+    const button = await screen.findByRole("button", { name: "Appliquer le contrat initial" });
+    expect(apply).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    expect(await screen.findByText(/Contrat appliqué\. L'acompte/)).toBeInTheDocument();
+    expect(apply).toHaveBeenCalledWith("titan", "t1", "p1", "r1", expect.any(AbortSignal));
+    expect(screen.queryByRole("button", { name: "Appliquer le contrat initial" })).not.toBeInTheDocument();
   });
 
   it("hides decisions from the uploader and clears previous dossier state", async () => {

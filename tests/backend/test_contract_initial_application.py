@@ -149,6 +149,13 @@ def test_initial_paper_application_atomic_and_idempotent(
     settings.CONTRACT_SCAN_REVIEW_API_ENABLED = True
     assert api.post(url, payload, format="json").status_code == 404
     settings.CONTRACT_INITIAL_APPLICATION_API_ENABLED = True
+    comparison_url = (
+        f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/{proposal.pk}/{attachment.pk}/"
+    )
+    comparison = api.get(comparison_url)
+    assert comparison.status_code == 200
+    assert comparison.data["can_apply_initial"] is True
+    assert comparison.data["application_receipt_id"] is None
     api.force_authenticate(user=None)
     assert api.post(url, payload, format="json").status_code in (401, 403)
     api.force_authenticate(user=actor)
@@ -160,6 +167,10 @@ def test_initial_paper_application_atomic_and_idempotent(
     replay = api.post(url, payload, format="json")
     assert replay.status_code == 200
     assert replay.data["receipt_id"] == str(receipt.pk)
+    comparison = api.get(comparison_url)
+    assert comparison.status_code == 200
+    assert comparison.data["can_apply_initial"] is False
+    assert comparison.data["application_receipt_id"] == str(receipt.pk)
     draft.refresh_from_db()
     assert receipt.proposal_id == proposal.pk
     assert draft.contract_signed_at is not None
