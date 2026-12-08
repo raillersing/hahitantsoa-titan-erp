@@ -28,6 +28,7 @@ from apps.documents.contract_scan_review import (
     resolve_approved_paper_scan,
     review_paper_contract_scan,
 )
+from apps.documents.contract_workflow import project_contract_documents
 from apps.documents.legacy_contract_evidence import inspect_legacy_contract_documents
 from apps.documents.models import (
     ContractRevisionApplication,
@@ -539,9 +540,13 @@ def test_initial_contract_binding_persists_immutable_evidence(
         expired = api.get(url)
         assert expired.status_code == 200
         assert expired.data["can_review"] is False
+        projection = project_contract_documents(scope=scope, dossier_id=draft.pk)
+        assert projection[str(document.pk)]["state"] == "obsolete"
         assert expired.data["can_apply_initial"] is False
         assert api.post(url, body, format="json").status_code == 409
         assert not ContractScanReview.objects.filter(attachment=scan).exists()
+    projection = project_contract_documents(scope=scope, dossier_id=draft.pk)
+    assert projection[str(document.pk)]["state"] == "proposed"
     response = api.post(url, body, format="json")
     assert response.status_code == 201
     assert response.data["review_status"] == "approved"
@@ -590,6 +595,13 @@ def test_initial_contract_binding_persists_immutable_evidence(
     )
     assert ContractRevisionApplication.objects.count() == 0
     first_receipt = record_fixture(proposal, first_args)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "apps.documents.contract_workflow.timezone.now",
+            lambda: document.valid_until + timedelta(seconds=1),
+        )
+        projection = project_contract_documents(scope=scope, dossier_id=draft.pk)
+        assert projection[str(document.pk)]["state"] == "effective"
     replay = inspect_application_candidate(**first_args)
     assert replay["disposition"] == "recorded_replay"
     assert replay["receipt_id"] == str(first_receipt.pk)

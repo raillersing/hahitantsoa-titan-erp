@@ -1,6 +1,9 @@
 """Read model for versioned contracts; never infer acceptance from a generated PDF."""
 
+from datetime import datetime
+
 from django.conf import settings
+from django.utils import timezone
 
 from apps.documents.contract_revision_binding import (
     CONTRACT_KEYS,
@@ -58,6 +61,7 @@ def project_contract_documents(*, scope, dossier_id):
     proposals = ContractRevisionProposal.objects.filter(**owner).select_related("predecessor")
     receipts = {row.proposal_id: row for row in ContractRevisionApplication.objects.filter(**owner)}
     latest = max(receipts.values(), key=lambda row: row.revision_number, default=None)
+    now = timezone.now()
     result = {}
     for proposal in proposals:
         chain = read_proposal_chain(scope=scope, dossier_id=dossier_id, proposal=proposal)
@@ -78,7 +82,11 @@ def project_contract_documents(*, scope, dossier_id):
         ):
             state = "obsolete"
         else:
-            state = "proposed"
+            valid_until = identity.get("valid_until")
+            deadline = datetime.fromisoformat(valid_until) if valid_until is not None else None
+            if deadline is not None and timezone.is_naive(deadline):
+                raise ValueError("Invalid proposal validity.")
+            state = "obsolete" if deadline is not None and deadline <= now else "proposed"
         request = content.get("amendment_request") or {}
         result[document_id] = {
             "proposal_id": str(proposal.pk),
