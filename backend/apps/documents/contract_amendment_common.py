@@ -134,7 +134,6 @@ def assert_effective_amendment_base(*, scope, draft, receipt, candidate):
         raise ValueError("Live business data differs from the effective contract.")
 
 
-
 def validate_amendment_finance(draft, candidate):
     paid_rows = list(
         draft.payments.select_for_update()

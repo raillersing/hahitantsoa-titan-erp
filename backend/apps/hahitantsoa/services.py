@@ -233,6 +233,11 @@ def apply_hahitantsoa_event_draft_amendment_request(
         )
         if locked_request.status == "applied":
             return HahitantsoaEventDraftAmendmentRequestResult(amendment_request=locked_request)
+        if locked_event_draft.contract_revision_proposals.exists():
+            raise ReservationLifecycleStateError(
+                "Un avenant versionné doit être proposé et signé avant application.",
+                code="signed_amendment_required",
+            )
         if locked_request.changed_start_at is not None or locked_request.changed_end_at is not None:
             raise ReservationLifecycleStateError(
                 "Les dates du dossier ne peuvent pas être modifiées par avenant.",

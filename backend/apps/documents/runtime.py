@@ -285,9 +285,11 @@ def _resolve_invoice_reference(document_instance: DocumentInstance) -> str:
 
 
 def _build_hahitantsoa_contract_runtime_context(
-    *, document_instance: DocumentInstance
+    *, document_instance: DocumentInstance, candidate=None
 ) -> dict[str, object]:
-    linked_event_draft = document_instance.hahitantsoa_event_draft
+    linked_event_draft = (
+        document_instance.hahitantsoa_event_draft if candidate is None else candidate.draft
+    )
     from apps.hahitantsoa.commercial_terms import (
         get_hahitantsoa_commercial_terms,
         get_hahitantsoa_contract_article_3_access_text,
@@ -300,6 +302,8 @@ def _build_hahitantsoa_contract_runtime_context(
         linked_event_draft.lines.filter(is_deleted=False)
         .select_related("inventory_item", "event_draft__customer")
         .order_by("created_at", "id")
+        if candidate is None
+        else candidate.lines
     )
     material_lines = tuple(
         {
@@ -756,13 +760,17 @@ def generate_document_instance_html(
     capture_contract_revision: bool = False,
     contract_candidate=None,
 ) -> DocumentGenerationResult:
-    if contract_candidate is not None and (
-        not capture_contract_revision
-        or force
-        or document_instance.template_key != "titan.material_amendment.v1"
-        or document_instance.reservation_draft_id != contract_candidate.draft.pk
-    ):
-        raise ValueError("Candidate rendering is restricted to a new bound Titan amendment.")
+    if contract_candidate is not None:
+        owner_by_template = {
+            "titan.material_amendment.v1": document_instance.reservation_draft_id,
+            "hahitantsoa.contract_amendment.v1": document_instance.hahitantsoa_event_draft_id,
+        }
+        if (
+            not capture_contract_revision
+            or force
+            or owner_by_template.get(document_instance.template_key) != contract_candidate.draft.pk
+        ):
+            raise ValueError("Candidate rendering is restricted to a new bound amendment.")
     if document_instance.template_key == "hahitantsoa.house_rules.v1":
         raise DocumentRuntimeGenerationError(
             "The Hahitantsoa house rules are not generated as a document template.",
@@ -942,7 +950,9 @@ def generate_document_instance_html(
                 "Hahitantsoa document is not linked to an event draft source.",
                 code="hahitantsoa_event_draft_not_found",
             )
-        context = _build_hahitantsoa_contract_runtime_context(document_instance=document_instance)
+        context = _build_hahitantsoa_contract_runtime_context(
+            document_instance=document_instance, candidate=contract_candidate
+        )
         template_path = {
             "hahitantsoa.contract.v1": "documents/hahitantsoa_contract.html",
             "hahitantsoa.contract_amendment.v1": "documents/hahitantsoa_contract_amendment.html",
