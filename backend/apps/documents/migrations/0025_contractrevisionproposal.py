@@ -59,8 +59,30 @@ class Migration(migrations.Migration):
                 CREATE TRIGGER contract_revision_proposal_append_only
                 BEFORE UPDATE OR DELETE ON documents_contractrevisionproposal
                 FOR EACH ROW EXECUTE FUNCTION documents_reject_revision_proposal_change();
+                CREATE FUNCTION documents_validate_revision_proposal_predecessor()
+                RETURNS trigger LANGUAGE plpgsql AS $
+                BEGIN
+                    IF NEW.predecessor_id IS NOT NULL AND NOT EXISTS (
+                        SELECT 1 FROM documents_contractrevisionproposal AS parent
+                        WHERE parent.id = NEW.predecessor_id
+                          AND parent.reservation_draft_id IS NOT DISTINCT FROM NEW.reservation_draft_id
+                          AND parent.hahitantsoa_event_draft_id IS NOT DISTINCT FROM NEW.hahitantsoa_event_draft_id
+                          AND parent.revision_number = NEW.revision_number - 1
+                    ) THEN
+                        RAISE EXCEPTION 'Contract revision predecessor must belong to the same dossier and immediately precede the revision'
+                            USING ERRCODE = '23514';
+                    END IF;
+                    RETURN NEW;
+                END;
+                $;
+                CREATE TRIGGER contract_revision_proposal_validate_predecessor
+                BEFORE INSERT ON documents_contractrevisionproposal
+                FOR EACH ROW EXECUTE FUNCTION documents_validate_revision_proposal_predecessor();
             """,
             reverse_sql="""
+                DROP TRIGGER contract_revision_proposal_validate_predecessor
+                    ON documents_contractrevisionproposal;
+                DROP FUNCTION documents_validate_revision_proposal_predecessor();
                 DROP TRIGGER contract_revision_proposal_append_only
                     ON documents_contractrevisionproposal;
                 DROP FUNCTION documents_reject_revision_proposal_change();

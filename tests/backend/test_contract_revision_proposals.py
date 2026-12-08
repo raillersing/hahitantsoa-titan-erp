@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Barrier
+from uuid import uuid4
 
 import pytest
 from django.db import IntegrityError, close_old_connections, connections, transaction
@@ -144,3 +145,32 @@ def test_concurrent_identical_proposals_create_one_row_and_audit(django_user_mod
     assert ids[0] == ids[1]
     assert ContractRevisionProposal.objects.count() == 1
     assert AuditEvent.objects.filter(action="contract_revision_proposal.created").count() == 1
+
+
+@pytest.mark.parametrize("case", ["foreign_titan", "foreign_scope", "skipped_revision", "self_reference"])
+def test_database_rejects_invalid_predecessor_even_without_service(actor, case):
+    draft = make_dossier("titan")
+    first = persist("titan", draft, actor)
+    owner = {"reservation_draft": draft}
+    number = 2
+    predecessor_id = first.pk
+    proposal_id = uuid4()
+    if case == "foreign_titan":
+        owner = {"reservation_draft": make_dossier("titan")}
+    elif case == "foreign_scope":
+        owner = {"hahitantsoa_event_draft": make_dossier("hahitantsoa")}
+    elif case == "skipped_revision":
+        number = 3
+    elif case == "self_reference":
+        predecessor_id = proposal_id
+    with pytest.raises(IntegrityError), transaction.atomic():
+        ContractRevisionProposal.objects.create(
+            **owner,
+            id=proposal_id,
+            revision_number=number,
+            predecessor_id=predecessor_id,
+            canonical_content=b"invalid ancestry fixture",
+            content_sha256="b" * 64,
+            created_by=actor,
+        )
+    assert ContractRevisionProposal.objects.count() == 1
