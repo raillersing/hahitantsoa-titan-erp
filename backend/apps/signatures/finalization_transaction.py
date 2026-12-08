@@ -1,0 +1,248 @@
+"""Candidate Core/Vault/outbox transaction. No runtime activation.
+
+Trusted server caller must establish authorization, freeze and independently
+verify the actual policy, provider evidence, and immutable PDF artifacts.
+The verifier is a server-side dependency, never a client boolean or callback.
+The staged envelope proves byte integrity only; it does not prove signature
+authenticity. No business markers, external effects, or storage writes here.
+"""
+
+import hashlib
+import json
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from uuid import UUID
+
+from django.db import connections, transaction
+from django.utils import timezone
+
+from apps.signatures.challenge import ChallengeScope
+from apps.signatures.evidence_keys import EvidenceKeyProvider
+from apps.signatures.evidence_storage import read_staged_evidence
+from apps.signatures.lifecycle import RequestState, SessionState, SignatureLifecycleError
+from apps.signatures.models import (
+    SignatureEvidenceEnvelope,
+    SignatureParticipant,
+    SignatureRequest,
+    SignatureSession,
+)
+from apps.signatures.outbox_store import OutboxCandidate, stage_outbox_candidate
+
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+_ERROR = "signature_finalization_invalid"
+
+
+@dataclass(frozen=True, slots=True)
+class ExpectedRoleEvidence:
+    participant_id: UUID
+    role: str
+    evidence_id: UUID
+    manifest_sha256: str
+    key_ref: str
+
+
+@dataclass(frozen=True, slots=True)
+class FinalizationBinding:
+    tenant_id: UUID
+    request_id: UUID
+    revision_id: UUID
+    original_sha256: str
+    policy_sha256: str
+    final_sha256: str
+    roles: tuple[ExpectedRoleEvidence, ...]
+
+
+def _validate(binding: FinalizationBinding) -> None:
+    if not isinstance(binding, FinalizationBinding):
+        raise SignatureLifecycleError(_ERROR)
+    if any(
+        not isinstance(value, UUID) or not value.int
+        for value in (binding.tenant_id, binding.request_id, binding.revision_id)
+    ):
+        raise SignatureLifecycleError(_ERROR)
+    if any(
+        not isinstance(value, str) or not _DIGEST.fullmatch(value)
+        for value in (binding.original_sha256, binding.policy_sha256, binding.final_sha256)
+    ):
+        raise SignatureLifecycleError(_ERROR)
+    if (
+        binding.original_sha256 == binding.final_sha256
+        or type(binding.roles) is not tuple
+        or not binding.roles
+        or len(binding.roles) > 32
+    ):
+        raise SignatureLifecycleError(_ERROR)
+    for role in binding.roles:
+        if (
+            not isinstance(role, ExpectedRoleEvidence)
+            or any(
+                not isinstance(value, UUID) or not value.int
+                for value in (role.participant_id, role.evidence_id)
+            )
+            or not isinstance(role.role, str)
+            or not role.role
+            or not isinstance(role.key_ref, str)
+            or not role.key_ref
+            or not isinstance(role.manifest_sha256, str)
+            or not _DIGEST.fullmatch(role.manifest_sha256)
+        ):
+            raise SignatureLifecycleError(_ERROR)
+    if any(
+        len({getattr(role, field) for role in binding.roles}) != len(binding.roles)
+        for field in ("participant_id", "role", "evidence_id")
+    ):
+        raise SignatureLifecycleError(_ERROR)
+
+
+def finalization_manifest(binding: FinalizationBinding) -> str:
+    """Proposed aggregate binding, not the final sealed proof format."""
+    _validate(binding)
+    payload = [
+        "titansign-finalization-binding-v1",
+        str(binding.tenant_id),
+        str(binding.request_id),
+        str(binding.revision_id),
+        binding.original_sha256,
+        binding.policy_sha256,
+        binding.final_sha256,
+        [
+            [str(role.participant_id), role.role, str(role.evidence_id), role.manifest_sha256]
+            for role in binding.roles
+        ],
+    ]
+    return hashlib.sha256(
+        json.dumps(payload, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+    ).hexdigest()
+
+
+def finalize_candidate_in_transaction(
+    *,
+    binding: FinalizationBinding,
+    event_id: UUID,
+    schema: str,
+    key_provider: EvidenceKeyProvider,
+    verify_role_artifact: Callable[[ExpectedRoleEvidence, ChallengeScope, bytes], None],
+    verify_final_document: Callable[[FinalizationBinding], None],
+    using: str = "default",
+) -> UUID:
+    """Verify the exact complete evidence set, then atomically stage completion.
+
+    Verifiers must independently enforce all policy/method/authenticity and
+    durable original/final PDF rules and raise on failure. They must have no
+    external write side effects. This is a draft dependency contract with
+    synthetic verifiers in tests, not a production trust implementation.
+    """
+    _validate(binding)
+    if (
+        not isinstance(event_id, UUID)
+        or not event_id.int
+        or not callable(verify_role_artifact)
+        or not callable(verify_final_document)
+    ):
+        raise SignatureLifecycleError(_ERROR)
+    db = connections[using]
+    if db.vendor != "postgresql" or not db.in_atomic_block:
+        raise SignatureLifecycleError("signature_transaction_required")
+
+    with transaction.atomic(using=using):
+        requests = SignatureRequest.objects.using(using).select_for_update()
+        try:
+            request = requests.get(
+                pk=binding.request_id,
+                tenant_id=binding.tenant_id,
+                revision_id=binding.revision_id,
+                document_sha256=binding.original_sha256,
+                policy_sha256=binding.policy_sha256,
+                state=RequestState.FINALIZING.value,
+            )
+        except SignatureRequest.DoesNotExist:
+            raise SignatureLifecycleError(_ERROR) from None
+
+        now = timezone.now()
+        if not request.created_at <= now < request.expires_at:
+            raise SignatureLifecycleError("signature_request_expired")
+        participants = list(
+            SignatureParticipant.objects.using(using)
+            .select_for_update()
+            .filter(request=request)
+            .order_by("position")
+        )
+        if len(participants) != len(binding.roles):
+            raise SignatureLifecycleError(_ERROR)
+        # Request lock serializes all cooperating writers, then participant/session locks.
+        for position, (participant, expected) in enumerate(
+            zip(participants, binding.roles, strict=True), start=1
+        ):
+            if (
+                participant.pk != expected.participant_id
+                or participant.role != expected.role
+                or participant.position != position
+            ):
+                raise SignatureLifecycleError(_ERROR)
+            try:
+                session = (
+                    SignatureSession.objects.using(using)
+                    .select_for_update()
+                    .get(participant=participant, state=SessionState.CONSUMED.value)
+                )
+                stored = (
+                    SignatureEvidenceEnvelope.objects.using(using)
+                    .select_related("record")
+                    .get(pk=session.pk)
+                )
+            except (
+                SignatureSession.DoesNotExist,
+                SignatureEvidenceEnvelope.DoesNotExist,
+            ):
+                raise SignatureLifecycleError(_ERROR) from None
+            if (
+                session.consumed_at is None
+                or not request.created_at <= session.consumed_at < request.expires_at
+                or stored.record.evidence_id != expected.evidence_id
+                or stored.record.manifest_sha256 != expected.manifest_sha256
+                or stored.key_ref != expected.key_ref
+            ):
+                raise SignatureLifecycleError(_ERROR)
+            scope = ChallengeScope(
+                session.pk,
+                str(request.tenant_id),
+                str(request.pk),
+                str(request.revision_id),
+                str(participant.pk),
+                session.provider,
+                session.capabilities_sha256,
+                request.document_sha256,
+            )
+            artifact = read_staged_evidence(
+                expected_scope=scope,
+                expected_evidence_id=expected.evidence_id,
+                expected_policy_sha256=binding.policy_sha256,
+                expected_key_ref=expected.key_ref,
+                key_provider=key_provider,
+                using=using,
+            )
+            if verify_role_artifact(expected, scope, artifact) is not None:
+                raise SignatureLifecycleError(_ERROR)
+            del artifact
+
+        if verify_final_document(binding) is not None or transaction.get_rollback(using=using):
+            raise SignatureLifecycleError(_ERROR)
+        if timezone.now() >= request.expires_at:
+            raise SignatureLifecycleError("signature_request_expired")
+        event = OutboxCandidate(
+            event_id,
+            binding.tenant_id,
+            binding.request_id,
+            binding.revision_id,
+            binding.original_sha256,
+            binding.final_sha256,
+            finalization_manifest(binding),
+        )
+        stage_outbox_candidate(event, schema=schema, using=using)
+        updated = requests.filter(pk=request.pk, state=RequestState.FINALIZING.value).update(
+            state=RequestState.COMPLETED.value
+        )
+        if updated != 1:
+            raise SignatureLifecycleError(_ERROR)
+        return event_id

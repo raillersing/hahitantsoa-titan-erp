@@ -1,0 +1,247 @@
+"""Isolated candidate Core/Vault/outbox integration, synthetic trust verifiers only."""
+
+import os
+import subprocess
+import sys
+
+import pytest
+
+
+def test_candidate_finalization_transaction_on_postgresql():
+    if (
+        os.environ.get("POSTGRES_DB") != "titansign_ci_schema"
+        or os.environ.get("POSTGRES_USER") != "titansign_ci"
+        or os.environ.get("POSTGRES_HOST") != "localhost"
+        or os.environ.get("POSTGRES_PORT") != "5432"
+    ):
+        pytest.skip("Requires dedicated TitanSign CI PostgreSQL")
+    script = r"""
+import hashlib
+import sys
+from dataclasses import replace
+from datetime import timedelta
+from pathlib import Path
+from uuid import uuid4
+
+sys.path.insert(0, str(Path.cwd() / 'backend'))
+from django.conf import settings
+settings.configure(
+    INSTALLED_APPS=['apps.signatures'],
+    DATABASES={'default': {
+        'ENGINE': 'django.db.backends.postgresql',
+        'NAME': 'titansign_ci_schema', 'USER': 'titansign_ci',
+        'PASSWORD': 'titansign_ci', 'HOST': 'localhost', 'PORT': '5432',
+    }},
+    USE_TZ=True,
+)
+import django
+django.setup()
+from django.db import connection, transaction
+from django.utils import timezone
+from apps.signatures.challenge import ChallengeScope, issue_challenge
+from apps.signatures.consent import ConsentAcceptance
+from apps.signatures.evidence import EvidenceReference
+from apps.signatures.evidence_keys import KeyState, ScopedWrappingKey
+from apps.signatures.finalization_transaction import (
+    ExpectedRoleEvidence, FinalizationBinding, finalize_candidate_in_transaction,
+    finalization_manifest,
+)
+from apps.signatures.lifecycle import SignatureLifecycleError
+from apps.signatures.models import (
+    SignatureRequest, SignatureParticipant, SignatureSession,
+    SignatureConsumptionReceipt, SignatureRecord, SignatureEvidenceEnvelope,
+)
+from apps.signatures.outbox_store import (
+    OutboxCandidate, OutboxError, outbox_schema_statement,
+    outbox_guard_statements, stage_outbox_candidate,
+)
+from apps.signatures.transactions import stage_signature_record
+
+schema = 'ts_finalize_' + uuid4().hex
+with connection.cursor() as cursor:
+    cursor.execute('CREATE SCHEMA ' + schema)
+try:
+    with connection.cursor() as cursor:
+        cursor.execute('SET search_path TO ' + schema)
+        cursor.execute('SET statement_timeout TO 5000')
+        cursor.execute(outbox_schema_statement(schema))
+        for statement in outbox_guard_statements(schema):
+            cursor.execute(statement)
+    with connection.schema_editor() as editor:
+        for model in (
+            SignatureRequest, SignatureParticipant, SignatureSession,
+            SignatureConsumptionReceipt, SignatureRecord, SignatureEvidenceEnvelope,
+        ):
+            editor.create_model(model)
+
+    class Keys:
+        def active_key(self, tenant_id):
+            return ScopedWrappingKey(tenant_id, 'test-v1', KeyState.ACTIVE, b'k' * 32)
+        def historical_key(self, tenant_id, key_ref):
+            assert key_ref == 'test-v1'
+            return self.active_key(tenant_id)
+
+    now = timezone.now()
+    request = SignatureRequest.objects.create(
+        tenant_id=uuid4(), revision_id=uuid4(), document_sha256='a' * 64,
+        policy_sha256='b' * 64, created_at=now,
+        expires_at=now + timedelta(minutes=5), state='in_progress',
+    )
+    roles = ('client', 'operator')
+    expected = []
+    artifacts = {}
+    for position, role in enumerate(roles, 1):
+        participant = SignatureParticipant.objects.create(
+            request=request, role=role, position=position, signer_ref=role,
+        )
+        scope = ChallengeScope(
+            uuid4(), str(request.tenant_id), str(request.pk), str(request.revision_id),
+            str(participant.pk), 'web', 'c' * 64, request.document_sha256,
+        )
+        token, digest = issue_challenge(scope)
+        SignatureSession.objects.create(
+            id=scope.session_id, participant=participant, provider='web',
+            capabilities_sha256=scope.capabilities_sha256, challenge_digest=digest,
+            created_at=now, expires_at=request.expires_at, state='active',
+        )
+        artifact = ('synthetic artifact ' + role).encode()
+        reference = EvidenceReference(uuid4(), hashlib.sha256(artifact).hexdigest(), len(artifact))
+        with transaction.atomic():
+            stage_signature_record(
+                expected_scope=scope, expected_policy_sha256=request.policy_sha256,
+                token=token, idempotency_key=uuid4(), submission_sha256='d' * 64,
+                ordered_roles=roles, acceptance=ConsentAcceptance(
+                    scope, request.policy_sha256, 'v1', 'e' * 64, 'fr',
+                    'actor-1', role, now, True,
+                ),
+                consent_version='v1', consent_text_sha256='e' * 64, consent_locale='fr',
+                evidence=reference, artifact=artifact, key_provider=Keys(),
+            )
+        record = SignatureRecord.objects.get(pk=scope.session_id)
+        expected.append(ExpectedRoleEvidence(
+            participant.pk, role, reference.evidence_id, record.manifest_sha256, 'test-v1',
+        ))
+        artifacts[role] = (scope, artifact)
+
+    request.state = 'finalizing'
+    request.save(update_fields=['state'])
+    binding = FinalizationBinding(
+        request.tenant_id, request.pk, request.revision_id, request.document_sha256,
+        request.policy_sha256, 'f' * 64, tuple(expected),
+    )
+    event_id = uuid4()
+    seen = []
+
+    def verify_role(role, scope, artifact):
+        assert (scope, artifact) == artifacts[role.role]
+        seen.append(role.role)
+
+    def verify_pdf(value):
+        assert value == binding
+
+    args = dict(
+        binding=binding, event_id=event_id, schema=schema, key_provider=Keys(),
+        verify_role_artifact=verify_role, verify_final_document=verify_pdf,
+    )
+
+    def count():
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT count(*) FROM ' + schema + '.titansign_finalization_outbox')
+            return cursor.fetchone()[0]
+
+    def rejected(**changes):
+        with transaction.atomic():
+            try:
+                finalize_candidate_in_transaction(**(args | changes))
+            except (SignatureLifecycleError, OutboxError, RuntimeError):
+                pass
+            else:
+                raise AssertionError('Invalid finalization accepted')
+            request.refresh_from_db()
+            assert request.state == 'finalizing'
+        assert count() == 0
+
+    for altered in (
+        replace(binding, tenant_id=uuid4()),
+        replace(binding, revision_id=uuid4()),
+        replace(binding, policy_sha256='0' * 64),
+        replace(binding, roles=tuple(expected[:1])),
+        replace(binding, roles=tuple(reversed(expected))),
+        replace(binding, roles=(replace(expected[0], evidence_id=uuid4()), expected[1])),
+        replace(binding, roles=(replace(expected[0], manifest_sha256='0' * 64), expected[1])),
+        replace(binding, roles=(replace(expected[0], key_ref='other'), expected[1])),
+        replace(binding, final_sha256=binding.original_sha256),
+    ):
+        rejected(binding=altered)
+
+    rejected(verify_role_artifact=lambda *args: False)
+    rejected(verify_final_document=lambda value: False)
+
+    def fail_pdf(value):
+        raise RuntimeError('synthetic durable PDF failure')
+    rejected(verify_final_document=fail_pdf)
+
+    with transaction.atomic():
+        session_id = artifacts['operator'][0].session_id
+        SignatureEvidenceEnvelope.objects.filter(pk=session_id).update(ciphertext=b'corrupt')
+        rejected(verify_final_document=verify_pdf)
+        transaction.set_rollback(True)
+
+    # An outbox conflict must not change request state.
+    with transaction.atomic():
+        stage_outbox_candidate(
+            OutboxCandidate(
+                uuid4(), binding.tenant_id, binding.request_id, binding.revision_id,
+                binding.original_sha256, '1' * 64, '2' * 64,
+            ), schema=schema,
+        )
+        try:
+            finalize_candidate_in_transaction(**args)
+        except OutboxError:
+            pass
+        else:
+            raise AssertionError('Conflicting outbox event accepted')
+        request.refresh_from_db()
+        assert request.state == 'finalizing'
+        assert count() == 1
+        transaction.set_rollback(True)
+
+    seen.clear()
+    with transaction.atomic():
+        assert finalize_candidate_in_transaction(**args) == event_id
+        request.refresh_from_db()
+        assert request.state == 'completed' and count() == 1
+        transaction.set_rollback(True)
+    request.refresh_from_db()
+    assert request.state == 'finalizing' and count() == 0
+    assert seen == list(roles)
+
+    seen.clear()
+    with transaction.atomic():
+        assert finalize_candidate_in_transaction(**args) == event_id
+    request.refresh_from_db()
+    assert request.state == 'completed' and count() == 1
+    assert seen == list(roles)
+    with connection.cursor() as cursor:
+        cursor.execute(
+            'SELECT event_id, manifest_sha256 FROM '
+            + schema + '.titansign_finalization_outbox'
+        )
+        assert cursor.fetchone() == (event_id, finalization_manifest(binding))
+    with transaction.atomic():
+        try:
+            finalize_candidate_in_transaction(**args)
+        except SignatureLifecycleError:
+            pass
+        else:
+            raise AssertionError('Completed request accepted a new finalization')
+    assert count() == 1
+finally:
+    with connection.cursor() as cursor:
+        cursor.execute('SET search_path TO public')
+        cursor.execute('DROP SCHEMA ' + schema + ' CASCADE')
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=90, check=False
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
