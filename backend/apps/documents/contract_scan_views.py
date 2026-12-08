@@ -11,6 +11,7 @@ from rest_framework.views import APIView
 
 from apps.documents.contract_scan_review import (
     inspect_paper_scan_for_review,
+    list_paper_scan_targets,
     review_paper_contract_scan,
 )
 from apps.identity.permissions import HasReservationSensitiveAccess
@@ -95,3 +96,30 @@ class ContractScanReviewAPIView(APIView):
             message = {"detail": "Revue refusée : document ou décision incompatible."}
             return self._response(message, status.HTTP_409_CONFLICT)
         return self._response(result, status.HTTP_201_CREATED)
+
+
+class ContractScanTargetSerializer(serializers.Serializer):
+    proposal_id = serializers.UUIDField()
+    revision = serializers.IntegerField()
+    document_reference = serializers.CharField()
+
+
+class ContractScanTargetsAPIView(APIView):
+    permission_classes = [HasReservationSensitiveAccess]
+    http_method_names = ["get", "head", "options"]
+
+    @extend_schema(responses=ContractScanTargetSerializer(many=True))
+    def get(self, request, scope, dossier_id):
+        if getattr(settings, "CONTRACT_SCAN_REVIEW_API_ENABLED", False) is not True:
+            raise Http404()
+        if scope not in {"titan", "hahitantsoa"}:
+            raise Http404()
+        try:
+            items = list_paper_scan_targets(scope=scope, dossier_id=dossier_id, actor=request.user)
+        except ObjectDoesNotExist as error:
+            raise Http404() from error
+        except PermissionError:
+            return Response(status=status.HTTP_403_FORBIDDEN)
+        response = Response(items)
+        response["Cache-Control"] = "private, no-store"
+        return response

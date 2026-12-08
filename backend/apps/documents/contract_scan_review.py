@@ -9,7 +9,7 @@ from django.db import transaction
 
 from apps.audit.models import AuditEvent
 from apps.documents.contract_revision_binding import get_bound_signature_target
-from apps.documents.contract_revision_proposals import _scope_model
+from apps.documents.contract_revision_proposals import _scope_model, read_proposal_chain
 from apps.documents.contract_revision_render import (
     read_contract_artifact,
     verify_contract_pdf_bytes,
@@ -179,3 +179,34 @@ def inspect_paper_scan_for_review(*, scope, dossier_id, proposal_id, attachment_
         "review_id": str(review.pk) if review else None,
         "review_status": ("approved" if review.approved else "rejected") if review else "pending",
     }
+
+
+@transaction.atomic
+def list_paper_scan_targets(*, scope, dossier_id, actor):
+    """List candidate revisions, not signature or effectiveness assertions."""
+    actor = _current_actor(actor)
+    model, owner_field = _scope_model(scope)
+    draft = model.objects.select_for_update().get(pk=dossier_id)
+    if draft.is_deleted or draft.status not in {"draft", "confirmed"}:
+        return []
+    proposals = ContractRevisionProposal.objects.filter(**{owner_field: draft.pk})
+    items = []
+    for proposal in proposals.order_by("-revision_number", "-created_at")[:50]:
+        try:
+            chain = read_proposal_chain(scope=scope, dossier_id=draft.pk, proposal=proposal)
+            identity = chain[-1]["content"]["artifacts"]["identity"]
+            if identity["scope"] != scope or identity["dossier_id"] != str(draft.pk):
+                continue
+            reference = identity["document_reference"]
+            if not isinstance(reference, str):
+                continue
+        except KeyError, TypeError, ValueError:
+            continue
+        items.append(
+            {
+                "proposal_id": str(proposal.pk),
+                "revision": proposal.revision_number,
+                "document_reference": reference,
+            }
+        )
+    return items

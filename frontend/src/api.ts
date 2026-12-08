@@ -3123,3 +3123,53 @@ export function createWizardDischarge(id: string, version: number, payload: Docu
 export function prepareWizardProforma(id: string, version: number, validity: number, options?: { proforma_id?: string; revision_key?: string }): Promise<{ document: DocumentInstance; version: number }> {
   return postAuthenticatedJson(`${wizardSessionsUrl}${id}/proforma/`, { expected_version: version, proforma_validity_days: validity, ...options }, AbortSignal.timeout(10_000));
 }
+
+export type ContractScanTarget = {
+  proposal_id: string;
+  revision: number;
+  document_reference: string;
+};
+
+export type ContractScanComparison = {
+  proposal_id: string;
+  revision: number;
+  proposal_sha256: string;
+  unsigned_document_id: string;
+  unsigned_pdf_sha256: string;
+  attachment_id: string;
+  scan_sha256: string;
+  scan_size_bytes: number;
+  can_review: boolean;
+  review_id: string | null;
+  review_status: "pending" | "approved" | "rejected";
+};
+
+type ContractScanScope = "titan" | "hahitantsoa";
+
+function contractScanPath(scope: ContractScanScope, dossierId: string) {
+  return `/api/v1/documents/contract-scans/${scope}/${encodeURIComponent(dossierId)}/`;
+}
+
+export function getContractScanTargets(scope: ContractScanScope, dossierId: string, signal?: AbortSignal) {
+  return getAuthenticatedJson<ContractScanTarget[]>(`${contractScanPath(scope, dossierId)}targets/`, signal);
+}
+
+function contractScanReviewPath(scope: ContractScanScope, dossierId: string, proposalId: string, attachmentId: string) {
+  return `${contractScanPath(scope, dossierId)}${encodeURIComponent(proposalId)}/${encodeURIComponent(attachmentId)}/`;
+}
+
+export function getContractScanComparison(scope: ContractScanScope, dossierId: string, proposalId: string, attachmentId: string, signal?: AbortSignal) {
+  return getAuthenticatedJson<ContractScanComparison>(contractScanReviewPath(scope, dossierId, proposalId, attachmentId), signal);
+}
+
+export function submitContractScanReview(
+  scope: ContractScanScope, dossierId: string, comparison: ContractScanComparison,
+  decision: { approved: boolean; compared_all_pages: boolean; signer_identity_checked: boolean; review_note: string },
+  signal?: AbortSignal,
+) {
+  return postAuthenticatedJson<ContractScanComparison>(
+    contractScanReviewPath(scope, dossierId, comparison.proposal_id, comparison.attachment_id),
+    { ...decision, expected_scan_sha256: comparison.scan_sha256, expected_proposal_sha256: comparison.proposal_sha256 },
+    signal,
+  );
+}
