@@ -57,7 +57,10 @@ from apps.signatures.finalization_transaction import (
     require_finalization_vault_ready, _finalize_candidate_in_transaction,
     _consume_verified_finalization_candidate,
 )
+from apps.signatures.fields import SignatureField
+from apps.signatures.frozen_policy_binding import frozen_policy_digest
 from apps.signatures.lifecycle import SignatureLifecycleError
+from apps.signatures.policies import SignaturePolicySnapshot, SignatureRoleRule
 from apps.signatures.models import (
     SignatureRequest, SignatureParticipant, SignatureSession,
     SignatureConsumptionReceipt, SignatureRecord, SignatureEvidenceEnvelope,
@@ -97,10 +100,22 @@ try:
     original_pdf = b'%PDF-1.7\noriginal synthetic fixture\n%%EOF\n'
     final_pdf = b'%PDF-1.7\nfinal synthetic fixture\n%%EOF\n'
     now = timezone.now()
+    policy = SignaturePolicySnapshot(
+        'contract', 1, 'v1', 300,
+        (
+            SignatureRoleRule('client', frozenset({'native'})),
+            SignatureRoleRule('operator', frozenset({'native'})),
+        ),
+        (
+            SignatureField(1, 100000, 100000, 200000, 100000, 'client'),
+            SignatureField(1, 400000, 100000, 200000, 100000, 'operator'),
+        ),
+    )
+    policy_digest = frozen_policy_digest(policy, page_count=1)
     request = SignatureRequest.objects.create(
         tenant_id=uuid4(), revision_id=uuid4(),
         document_sha256=hashlib.sha256(original_pdf).hexdigest(),
-        policy_sha256='b' * 64, created_at=now,
+        policy_sha256=policy_digest, created_at=now,
         expires_at=now + timedelta(minutes=5), state='in_progress',
     )
     roles = ('client', 'operator')
@@ -133,22 +148,28 @@ try:
             body=body, evidence_id=uuid4(),
             expected_scope=scope, expected_policy_sha256=request.policy_sha256,
             token=token, idempotency_key=uuid4(),
-            ordered_roles=roles, acceptance=ConsentAcceptance(
+            frozen_policy=policy, page_count=1, acceptance=ConsentAcceptance(
                 scope, request.policy_sha256, 'v1', 'e' * 64, 'fr',
                 'actor-1', role, now, True,
             ),
-            consent_version='v1', consent_text_sha256='e' * 64, consent_locale='fr',
+            consent_text_sha256='e' * 64, consent_locale='fr',
             key_provider=Keys(),
         )
         with transaction.atomic():
             for overrides in (
                 {'body': b'{"version":"bad"}'},
                 {'expected_scope': replace(scope, provider='native_wacom_stu')},
+                {'frozen_policy': replace(policy, version=2)},
+                {'page_count': 2},
             ):
                 try:
                     stage_native_visual_record(**(facts | overrides))
                 except SignatureLifecycleError as exc:
-                    assert exc.code == 'signature_capture_invalid'
+                    expected_error = (
+                        'signature_policy_not_satisfied' if 'frozen_policy' in overrides
+                        or 'page_count' in overrides else 'signature_capture_invalid'
+                    )
+                    assert exc.code == expected_error
                 else:
                     raise AssertionError('Invalid visual capture was accepted')
                 assert SignatureSession.objects.get(pk=scope.session_id).state == 'active'
