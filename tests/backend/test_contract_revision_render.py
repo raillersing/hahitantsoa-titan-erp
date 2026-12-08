@@ -27,6 +27,8 @@ def document(scope="titan"):
         template_version="v1",
         document_reference="CT-1",
         document_date=date(2027, 1, 1),
+        amendment_sequence=None,
+        amendment_source_document_id=None,
         valid_until=datetime.now(UTC) + timedelta(days=15),
         status="prepared",
         storage_path=None,

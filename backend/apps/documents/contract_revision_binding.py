@@ -1,8 +1,10 @@
-"""Qualification service for new initial contract render-bound proposals.
+"""Qualification services for new render-bound contract and amendment proposals.
 
 No API or automatic production workflow invokes this service. It deliberately does
 not reconstruct old contracts, apply amendments, select an effective version or sign.
 """
+
+from datetime import datetime
 
 from django.db import transaction
 from django.db.models import Q
@@ -24,6 +26,10 @@ from apps.identity.authorization import require_reservation_sensitive_actor
 INITIAL_KEYS = {
     "titan": "titan.material_contract.v1",
     "hahitantsoa": "hahitantsoa.contract.v1",
+}
+AMENDMENT_KEYS = {
+    "titan": "titan.material_amendment.v1",
+    "hahitantsoa": "hahitantsoa.contract_amendment.v1",
 }
 CONTRACT_KEYS = (
     "titan.material_contract.v1",
@@ -74,6 +80,8 @@ def generate_initial_render_bound_proposal(*, scope, dossier_id, document_id, ac
         or document.customer_id != draft.customer_id
         or document.reservation_public_reference != draft.public_reference
         or document.status != "prepared"
+        or document.amendment_sequence is not None
+        or document.amendment_source_document_id is not None
     ):
         raise ValueError("Expected a new initial contract belonging to the dossier.")
 
@@ -92,10 +100,16 @@ def generate_initial_render_bound_proposal(*, scope, dossier_id, document_id, ac
     ):
         raise ValueError("Existing contract history requires a separate revision workflow.")
 
+    return _generate_bound_proposal(scope=scope, draft=draft, document=document, actor=actor)
+
+
+def _generate_bound_proposal(*, scope, draft, document, actor, predecessor=None):
     result = generate_document_instance_html(
         document_instance=document, actor=actor, capture_contract_revision=True
     )
     capture = result.contract_render_capture
+    if _render_period(scope, capture) != (draft.start_at, draft.end_at):
+        raise ValueError("Rendered period differs from the locked dossier.")
     issued = generate_document_instance_pdf(
         document_instance=result.document_instance,
         actor=actor,
@@ -105,9 +119,101 @@ def generate_initial_render_bound_proposal(*, scope, dossier_id, document_id, ac
     return persist_contract_revision_proposal(
         scope=scope,
         dossier_id=draft.pk,
-        predecessor_id=None,
+        predecessor_id=predecessor.pk if predecessor else None,
         content={"render_capture": capture, "artifacts": evidence},
         actor=actor,
+    )
+
+
+def _render_period(scope, capture):
+    key = "reservation_draft" if scope == "titan" else "event_draft"
+    try:
+        context = capture["context"]["context"][key]
+        start = datetime.fromisoformat(context["start_at"])
+        end = datetime.fromisoformat(context["end_at"])
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError("Proposal lacks a valid rendered period.") from error
+    if start.utcoffset() is None or end.utcoffset() is None or start >= end:
+        raise ValueError("Proposal lacks a valid rendered period.")
+    return start, end
+
+
+def _verify_bound_chain(*, scope, draft, owner_field, proposal):
+    chain = read_proposal_chain(scope=scope, dossier_id=draft.pk, proposal=proposal)
+    root_id = None
+    period = None
+    document_ids = set()
+    for index, entry in enumerate(chain):
+        content = entry["content"]
+        capture, evidence = content.get("render_capture"), content.get("artifacts")
+        if not isinstance(capture, dict) or not isinstance(evidence, dict):
+            raise ValueError("Proposal has no render-bound artifact evidence.")
+        identity = capture["identity"]
+        document = DocumentInstance.objects.select_for_update().get(
+            pk=identity["document_id"], **{owner_field: draft.pk}
+        )
+        if document.pk in document_ids:
+            raise ValueError("A document cannot represent two revisions.")
+        document_ids.add(document.pk)
+        if index == 0:
+            if (
+                document.template_key != INITIAL_KEYS[scope]
+                or document.amendment_sequence is not None
+                or document.amendment_source_document_id is not None
+            ):
+                raise ValueError("Invalid initial contract identity.")
+            root_id = document.pk
+            period = _render_period(scope, capture)
+        elif (
+            document.template_key != AMENDMENT_KEYS[scope]
+            or document.amendment_sequence != index
+            or document.amendment_source_document_id != root_id
+            or _render_period(scope, capture) != period
+        ):
+            raise ValueError("Invalid amendment sequence, source contract or period.")
+        if _read_artifacts(document, capture) != evidence:
+            raise ValueError("Stored artifacts differ from immutable proposal evidence.")
+    return chain, root_id, period
+
+
+@transaction.atomic
+def generate_amendment_render_bound_proposal(
+    *, scope, dossier_id, document_id, predecessor_id, actor
+):
+    """Qualify a new amendment over already selected dossier values, without applying it.
+
+    The caller must supply a prepared amendment after selecting candidate business values.
+    This is NOT authority to alter the dossier or to treat its predecessor as effective.
+    The operational amendment/signature workflow must separately enforce these conditions.
+    """
+    require_reservation_sensitive_actor(actor=actor)
+    model, owner_field = _scope_model(scope)
+    draft = model.objects.select_for_update().get(pk=dossier_id)
+    if draft.is_deleted or draft.status not in {"draft", "confirmed"}:
+        raise ValueError("Amendment requires an active dossier.")
+    owner = {owner_field: draft.pk}
+    predecessor = ContractRevisionProposal.objects.get(pk=predecessor_id, **owner)
+    _, root_id, period = _verify_bound_chain(
+        scope=scope, draft=draft, owner_field=owner_field, proposal=predecessor
+    )
+    if period != (draft.start_at, draft.end_at):
+        raise ValueError("Amendment cannot change the contract period.")
+    document = DocumentInstance.objects.select_for_update().filter(pk=document_id, **owner).first()
+    other_field = "hahitantsoa_event_draft_id" if scope == "titan" else "reservation_draft_id"
+    if (
+        document is None
+        or document.business_scope != scope
+        or document.template_key != AMENDMENT_KEYS[scope]
+        or getattr(document, other_field) is not None
+        or document.customer_id != draft.customer_id
+        or document.reservation_public_reference != draft.public_reference
+        or document.status != "prepared"
+        or document.amendment_sequence != predecessor.revision_number
+        or document.amendment_source_document_id != root_id
+    ):
+        raise ValueError("Expected a new amendment with the next sequence and root contract.")
+    return _generate_bound_proposal(
+        scope=scope, draft=draft, document=document, actor=actor, predecessor=predecessor
     )
 
 
@@ -118,17 +224,23 @@ def verify_initial_bound_proposal(*, scope, dossier_id, proposal_id, actor):
     model, owner_field = _scope_model(scope)
     draft = model.objects.select_for_update().get(pk=dossier_id)
     proposal = ContractRevisionProposal.objects.get(pk=proposal_id, **{owner_field: draft.pk})
-    chain = read_proposal_chain(scope=scope, dossier_id=draft.pk, proposal=proposal)
-    if len(chain) != 1:
+    if proposal.revision_number != 1:
         raise ValueError("Expected a bound initial proposal.")
-    content = chain[0]["content"]
-    capture, evidence = content.get("render_capture"), content.get("artifacts")
-    if not isinstance(capture, dict) or not isinstance(evidence, dict):
-        raise ValueError("Proposal has no render-bound artifact evidence.")
-    document = DocumentInstance.objects.select_for_update().get(
-        pk=capture["identity"]["document_id"], **{owner_field: draft.pk}
+    chain, _, _ = _verify_bound_chain(
+        scope=scope, draft=draft, owner_field=owner_field, proposal=proposal
     )
-    current = _read_artifacts(document, capture)
-    if current != evidence:
-        raise ValueError("Stored artifacts differ from immutable proposal evidence.")
-    return current
+    return chain[0]["content"]["artifacts"]
+
+
+@transaction.atomic
+def verify_bound_proposal_chain(*, scope, dossier_id, proposal_id, actor):
+    """Return only artifact identities and digests, not private rendered content."""
+    require_reservation_sensitive_actor(actor=actor)
+    model, owner_field = _scope_model(scope)
+    draft = model.objects.select_for_update().get(pk=dossier_id)
+    proposal = ContractRevisionProposal.objects.get(pk=proposal_id, **{owner_field: draft.pk})
+    chain, _, _ = _verify_bound_chain(
+        scope=scope, draft=draft, owner_field=owner_field, proposal=proposal
+    )
+    return tuple(entry["content"]["artifacts"] for entry in chain)
+

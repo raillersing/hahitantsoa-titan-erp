@@ -10,7 +10,9 @@ from django.utils import timezone
 from apps.audit.models import AuditEvent
 from apps.customers.models import Customer
 from apps.documents.contract_revision_binding import (
+    generate_amendment_render_bound_proposal,
     generate_initial_render_bound_proposal,
+    verify_bound_proposal_chain,
     verify_initial_bound_proposal,
 )
 from apps.documents.contract_revision_content import verify_contract_revision_chain
@@ -319,7 +321,71 @@ def test_initial_contract_binding_persists_immutable_evidence(
         generate_initial_render_bound_proposal(**kwargs, actor=actor)
     assert ContractRevisionProposal.objects.count() == 1
 
+    amendment_key, amendment_kind = (
+        ("titan.material_amendment.v1", "material_amendment")
+        if scope == "titan"
+        else ("hahitantsoa.contract_amendment.v1", "contract_amendment")
+    )
+
+    def prepare_amendment(sequence, source):
+        return DocumentInstance.objects.create(
+            **owner,
+            customer=customer,
+            template_key=amendment_key,
+            template_version="v1",
+            template_label="Fixture amendment",
+            business_scope=scope,
+            document_type=amendment_kind,
+            document_reference=f"TEST-AV-{sequence}",
+            amendment_sequence=sequence,
+            amendment_source_document_id=source,
+            reservation_public_reference=draft.public_reference,
+            reservation_status=draft.status,
+            customer_display_name=customer.display_name,
+        )
+
+    def bind_amendment(amendment, predecessor):
+        return generate_amendment_render_bound_proposal(
+            scope=scope,
+            dossier_id=draft.pk,
+            document_id=amendment.pk,
+            predecessor_id=predecessor.pk,
+            actor=actor,
+        )
+
+    wrong = prepare_amendment(2, document.pk)
+    with pytest.raises(ValueError, match="next sequence"):
+        bind_amendment(wrong, proposal)
+    second_document = prepare_amendment(1, document.pk)
+    original_end = draft.end_at
+    draft.end_at += timedelta(hours=1)
+    draft.save(update_fields=["end_at"])
+    with pytest.raises(ValueError, match="cannot change"):
+        bind_amendment(second_document, proposal)
+    draft.end_at = original_end
+    draft.save(update_fields=["end_at"])
+    second = bind_amendment(second_document, proposal)
+    third_document = prepare_amendment(2, document.pk)
+    third = bind_amendment(third_document, second)
+    assert [second.revision_number, third.revision_number] == [2, 3]
+    chain_kwargs = {
+        "scope": scope,
+        "dossier_id": draft.pk,
+        "proposal_id": third.pk,
+        "actor": actor,
+    }
+    chain = verify_bound_proposal_chain(**chain_kwargs)
+    assert [row["identity"]["document_id"] for row in chain] == [
+        str(document.pk),
+        str(second_document.pk),
+        str(third_document.pk),
+    ]
+    draft.refresh_from_db()
+    assert draft.contract_signed_at is None
+    assert draft.status == "draft"
     storage.delete(document.pdf_storage_path)
     storage.save(document.pdf_storage_path, ContentFile(b"%PDF-1.7 changed\n%%EOF"))
     with pytest.raises(ValueError, match="PDF integrity mismatch"):
         verify_initial_bound_proposal(**verify_kwargs)
+    with pytest.raises(ValueError, match="PDF integrity mismatch"):
+        verify_bound_proposal_chain(**chain_kwargs)

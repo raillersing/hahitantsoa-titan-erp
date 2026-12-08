@@ -66,6 +66,8 @@ def _identity(document):
         "template_version": document.template_version,
         "document_reference": document.document_reference,
         "document_date": _json_value(document.document_date),
+        "amendment_sequence": document.amendment_sequence,
+        "amendment_source_document_id": _json_value(document.amendment_source_document_id),
         "valid_until": valid_until.astimezone(UTC).isoformat() if valid_until else None,
     }
 
