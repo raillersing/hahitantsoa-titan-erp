@@ -67,7 +67,7 @@ def parse_visual_submission(body: bytes, *, scope: ChallengeScope) -> VisualSubm
             object_pairs_hook=_unique_object,
             parse_constant=_invalid_constant,
         )
-    except (ValueError, UnicodeError, RecursionError):
+    except ValueError, RecursionError:
         raise SignatureLifecycleError(_ERROR) from None
     if (
         type(payload) is not dict

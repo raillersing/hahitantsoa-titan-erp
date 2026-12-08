@@ -131,14 +131,14 @@ try:
         }).encode()
         facts = dict(
             body=body, evidence_id=uuid4(),
-                expected_scope=scope, expected_policy_sha256=request.policy_sha256,
-                token=token, idempotency_key=uuid4(),
-                ordered_roles=roles, acceptance=ConsentAcceptance(
-                    scope, request.policy_sha256, 'v1', 'e' * 64, 'fr',
-                    'actor-1', role, now, True,
-                ),
-                consent_version='v1', consent_text_sha256='e' * 64, consent_locale='fr',
-                key_provider=Keys(),
+            expected_scope=scope, expected_policy_sha256=request.policy_sha256,
+            token=token, idempotency_key=uuid4(),
+            ordered_roles=roles, acceptance=ConsentAcceptance(
+                scope, request.policy_sha256, 'v1', 'e' * 64, 'fr',
+                'actor-1', role, now, True,
+            ),
+            consent_version='v1', consent_text_sha256='e' * 64, consent_locale='fr',
+            key_provider=Keys(),
         )
         with transaction.atomic():
             for overrides in (
