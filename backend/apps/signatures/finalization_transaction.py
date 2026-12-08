@@ -156,6 +156,21 @@ def require_finalization_vault_ready(*, schema: str, using: str = "default") -> 
             require_evidence_runtime_privileges(cursor, schema=schema, runtime_role=runtime_role)
         except ValueError:
             raise SignatureLifecycleError("signature_vault_guard_unavailable") from None
+        # The ORM uses unqualified table names. Do not accept a shadow Core
+        # table in another schema while the outbox remains schema-qualified.
+        for model in (SignatureRequest, SignatureParticipant, SignatureSession):
+            table = model._meta.db_table
+            cursor.execute(
+                """
+                SELECT c.oid = pg_catalog.to_regclass(%s)
+                FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = %s AND c.relname = %s AND c.relkind = 'r'
+                """,
+                [table, schema, table],
+            )
+            if cursor.fetchone() != (True,):
+                raise SignatureLifecycleError("signature_vault_guard_unavailable")
         for model in (SignatureConsumptionReceipt, SignatureRecord, SignatureEvidenceEnvelope):
             table = model._meta.db_table
             cursor.execute(

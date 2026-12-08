@@ -343,6 +343,24 @@ try:
             cursor.execute(f'ALTER TABLE {table} ENABLE TRIGGER ts_evidence_append_only')
             cursor.execute(f'SET LOCAL ROLE "{role_name}"')
         require_finalization_vault_ready(schema=schema)
+        # Shadow an unqualified Core relation with an owner-created temp table.
+        # Even though the actual vault is intact, the public boundary must refuse.
+        with connection.cursor() as cursor:
+            cursor.execute('RESET ROLE')
+            core_table = connection.ops.quote_name(SignatureRequest._meta.db_table)
+            cursor.execute(f'CREATE TEMP TABLE {core_table} (id uuid)')
+            cursor.execute(f'SET LOCAL ROLE "{role_name}"')
+        try:
+            finalize_candidate_in_transaction(**args)
+        except SignatureLifecycleError as exc:
+            assert exc.code == 'signature_vault_guard_unavailable'
+        else:
+            raise AssertionError('Shadow Core relation accepted')
+        with connection.cursor() as cursor:
+            cursor.execute('RESET ROLE')
+            cursor.execute(f'DROP TABLE pg_temp.{core_table}')
+            cursor.execute(f'SET LOCAL ROLE "{role_name}"')
+        require_finalization_vault_ready(schema=schema)
         with connection.cursor() as cursor:
             cursor.execute('RESET ROLE')
             cursor.execute(
