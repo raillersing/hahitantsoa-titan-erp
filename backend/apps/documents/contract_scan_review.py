@@ -4,12 +4,15 @@ Human review attests comparison and acceptance, not cryptographic signature vali
 No endpoint, signature marker or operational state is changed by these primitives.
 """
 
+from decimal import Decimal
+
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.utils import timezone
 
 from apps.audit.models import AuditEvent
+from apps.billing.amendment_projection import project_amendment_finance
 from apps.documents.contract_revision_binding import get_bound_signature_target
 from apps.documents.contract_revision_proposals import _scope_model, read_proposal_chain
 from apps.documents.contract_revision_render import (
@@ -23,7 +26,10 @@ from apps.documents.models import (
     DocumentInstance,
     UploadedAttachment,
 )
-from apps.identity.authorization import require_reservation_sensitive_actor
+from apps.identity.authorization import (
+    is_financial_operation_actor,
+    require_reservation_sensitive_actor,
+)
 
 PAPER_SCAN_PROVIDER = "manual_paper_scan"
 
@@ -234,6 +240,18 @@ def inspect_paper_scan_for_review(*, scope, dossier_id, proposal_id, attachment_
         and target["revision"] > 1
         and approved_pending
     )
+    financial_projection = None
+    if current and target["revision"] > 1 and is_financial_operation_actor(actor=actor):
+        proposal = ContractRevisionProposal.objects.get(pk=proposal_id, **{owner_field: draft.pk})
+        chain = read_proposal_chain(scope=scope, dossier_id=draft.pk, proposal=proposal)
+        proposed_total = Decimal(chain[-1]["content"]["business_snapshot"]["total_amount"])
+        financial_projection = project_amendment_finance(draft=draft, proposed_total=proposed_total)
+        effective_total = Decimal(chain[-2]["content"]["business_snapshot"]["total_amount"])
+        financial_projection["effective_contract_total"] = effective_total
+        if effective_total != draft.total_amount:
+            financial_projection.update(
+                requires_review=True, projected_overpayment=None, projected_remaining_due=None
+            )
     return {
         "proposal_id": str(proposal_id),
         "revision": target["revision"],
@@ -249,6 +267,14 @@ def inspect_paper_scan_for_review(*, scope, dossier_id, proposal_id, attachment_
         "can_apply_initial": can_apply_initial,
         "can_apply_amendment": can_apply_amendment,
         "application_receipt_id": str(receipt.pk) if receipt else None,
+        "financial_projection": (
+            {
+                key: str(value) if isinstance(value, Decimal) else value
+                for key, value in financial_projection.items()
+            }
+            if financial_projection is not None
+            else None
+        ),
     }
 
 

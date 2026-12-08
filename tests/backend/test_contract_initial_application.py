@@ -632,6 +632,17 @@ def test_initial_paper_application_atomic_and_idempotent(
     )
 
     v3_review = approve_amendment(v3, "amendment-v3.pdf")
+    comparison = api.get(
+        f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/{v3.pk}/{v3_review.attachment_id}/"
+    )
+    assert comparison.status_code == 200
+    projection = comparison.data["financial_projection"]
+    assert Decimal(projection["effective_contract_total"]) == old_total
+    assert Decimal(projection["proposed_total"]) == expected_total
+    assert projection["requires_review"] is False
+    assert Decimal(projection["commercial_received"]) == sum(
+        (amount for _, amount, _ in payments_before), Decimal("0.00")
+    )
     v3_args = {
         "dossier_id": draft.pk,
         "proposal_id": v3.pk,

@@ -57,6 +57,7 @@ class ContractScanReviewResultSerializer(serializers.Serializer):
     can_apply_initial = serializers.BooleanField()
     can_apply_amendment = serializers.BooleanField()
     application_receipt_id = serializers.UUIDField(allow_null=True)
+    financial_projection = serializers.DictField(allow_null=True)
 
 
 class ContractScanReviewAPIView(APIView):
