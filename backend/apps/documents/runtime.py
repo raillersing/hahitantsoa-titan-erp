@@ -760,6 +760,18 @@ def generate_document_instance_html(
     capture_contract_revision: bool = False,
     contract_candidate=None,
 ) -> DocumentGenerationResult:
+    if not capture_contract_revision:
+        from apps.documents.contract_workflow import (
+            lock_contract_generation_owner,
+            requires_bound_contract_generation,
+        )
+
+        owner = lock_contract_generation_owner(document_instance)
+        if requires_bound_contract_generation(document_instance, owner):
+            raise DocumentRuntimeGenerationError(
+                "Le contrat doit être généré par le parcours versionné.",
+                code="bound_contract_generation_required",
+            )
     if contract_candidate is not None:
         owner_by_template = {
             "titan.material_amendment.v1": document_instance.reservation_draft_id,

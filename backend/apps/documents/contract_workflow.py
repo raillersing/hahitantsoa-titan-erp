@@ -2,9 +2,13 @@
 
 from django.conf import settings
 
-from apps.documents.contract_revision_binding import CONTRACT_KEYS, has_legacy_contract_history
+from apps.documents.contract_revision_binding import (
+    CONTRACT_KEYS,
+    INITIAL_KEYS,
+    has_legacy_contract_history,
+)
 from apps.documents.contract_revision_proposals import _scope_model, read_proposal_chain
-from apps.documents.models import ContractRevisionApplication, ContractRevisionProposal
+from apps.documents.models import ContractRevisionApplication, ContractRevisionProposal, DocumentInstance
 
 
 def get_contract_workflow(*, scope, dossier_id):
@@ -95,3 +99,55 @@ def contract_document_projection(instance, cache):
     if key not in cache:
         cache[key] = project_contract_documents(scope=scope, dossier_id=dossier_id)
     return cache[key].get(str(instance.pk))
+
+
+def lock_contract_generation_owner(instance):
+    """Lock dossier before document; all versioned rendering paths use this order."""
+    if instance.template_key not in CONTRACT_KEYS:
+        return None
+    scope = instance.business_scope
+    if scope not in INITIAL_KEYS:
+        raise ValueError("Invalid contract scope.")
+    model, owner_field = _scope_model(scope)
+    dossier_id = getattr(instance, owner_field)
+    if dossier_id is None:
+        return None
+    return model.objects.select_for_update().get(pk=dossier_id)
+
+
+def requires_bound_contract_generation(instance, draft):
+    """Prevent unbound writes once enrolled; preserve genuinely historical dossiers."""
+    if draft is None:
+        return False
+    if draft.contract_revision_proposals.exists():
+        return True
+    return (
+        instance.template_key in INITIAL_KEYS.values()
+        and getattr(settings, "CONTRACT_SCAN_REVIEW_API_ENABLED", False) is True
+        and getattr(settings, "CONTRACT_INITIAL_APPLICATION_API_ENABLED", False) is True
+        and draft.status == "draft"
+        and not draft.is_deleted
+        and draft.contract_signed_at is None
+        and draft.contract_signed_by_id is None
+        and not draft.payments.exists()
+        and not has_legacy_contract_history(draft)
+    )
+
+
+def read_existing_bound_pdf(*, instance, draft, actor):
+    """A repeated legacy PDF request may read, but never regenerate, the exact bound artifact."""
+    if draft is None or not draft.contract_revision_proposals.exists():
+        return None
+    from apps.documents.contract_revision_binding import get_bound_signature_target
+
+    projection = project_contract_documents(scope=instance.business_scope, dossier_id=draft.pk)
+    entry = projection.get(str(instance.pk))
+    if entry is None:
+        raise ValueError("Document is not a versioned contract proposal.")
+    target = get_bound_signature_target(
+        scope=instance.business_scope,
+        dossier_id=draft.pk,
+        proposal_id=entry["proposal_id"],
+        actor=actor,
+    )
+    return DocumentInstance.objects.get(pk=target["document_id"])

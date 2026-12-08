@@ -1203,7 +1203,23 @@ def generate_document_instance_pdf(
     from django.core.files.base import ContentFile
     from django.core.files.storage import default_storage
 
+    from apps.documents.contract_workflow import (
+        lock_contract_generation_owner,
+        read_existing_bound_pdf,
+    )
+
+    owner = lock_contract_generation_owner(document_instance)
     locked_instance = _get_locked_document_instance(document_instance_id=document_instance.id)
+    if contract_render_capture is None and owner is not None:
+        try:
+            existing = read_existing_bound_pdf(instance=locked_instance, draft=owner, actor=actor)
+        except (ValueError, OSError, PermissionError) as error:
+            raise DocumentPDFGenerationError(
+                "Le PDF contractuel versionné ne peut pas être remplacé.",
+                code="bound_contract_pdf_immutable",
+            ) from error
+        if existing is not None:
+            return existing
     already_had_pdf = bool(locked_instance.pdf_generated_at or locked_instance.pdf_storage_path)
     if contract_render_capture is not None:
         from apps.documents.contract_revision_render import (

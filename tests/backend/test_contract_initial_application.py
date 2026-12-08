@@ -27,7 +27,7 @@ from apps.documents.models import (
     DocumentInstance,
     UploadedAttachment,
 )
-from apps.documents.runtime import generate_document_instance_html
+from apps.documents.runtime import DocumentRuntimeGenerationError, generate_document_instance_html
 from apps.documents.services import (
     create_document_instance_from_hahitantsoa_event_draft,
     create_document_instance_from_reservation_draft,
@@ -122,6 +122,8 @@ def test_initial_paper_application_atomic_and_idempotent(
         patch.setattr(settings, "CONTRACT_INITIAL_APPLICATION_API_ENABLED", True, raising=False)
         workflow_url = f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/workflow/"
         assert api.get(workflow_url).data["initial_proposal_enabled"] is True
+        with pytest.raises(DocumentRuntimeGenerationError, match="parcours versionné"):
+            generate_document_instance_html(document_instance=document, actor=actor)
         prepared = api.post(prepare_url, {"document_id": str(document.pk)}, format="json")
         assert prepared.status_code == 201
         replay = api.post(prepare_url, {}, format="json")
@@ -137,6 +139,13 @@ def test_initial_paper_application_atomic_and_idempotent(
     assert api.get(workflow_url).data["amendment_mode"] == "blocked"
     projection = project_contract_documents(scope=scope, dossier_id=draft.pk)
     assert projection[str(document.pk)]["state"] == "proposed"
+    document.refresh_from_db()
+    original_digest = document.pdf_content_checksum
+    with pytest.raises(DocumentRuntimeGenerationError, match="parcours versionné"):
+        generate_document_instance_html(document_instance=document, actor=actor, force=True)
+    retrieved = generate_document_instance_pdf(document_instance=document, actor=actor)
+    assert retrieved.pk == document.pk
+    assert retrieved.pdf_content_checksum == original_digest
     with pytest.raises(ValueError, match="approved application receipt"):
         if scope == "titan":
             mark_reservation_draft_contract_signed(reservation_draft=draft, actor=actor)
