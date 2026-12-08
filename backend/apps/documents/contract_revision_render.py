@@ -20,8 +20,10 @@ MAX_ARTIFACT_BYTES = 32 * 1024 * 1024
 
 
 def _json_value(value):
-    if value is None or isinstance(value, (str, bool, int)):
+    if value is None or type(value) in (bool, int):
         return value
+    if isinstance(value, str):
+        return str(value)
     if isinstance(value, Decimal) and value.is_finite():
         return format(value, "f")
     if isinstance(value, datetime):

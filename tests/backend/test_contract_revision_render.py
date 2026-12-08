@@ -20,7 +20,9 @@ def document(scope="titan"):
         reservation_draft_id=UUID(int=2) if scope == "titan" else None,
         hahitantsoa_event_draft_id=UUID(int=2) if scope == "hahitantsoa" else None,
         business_scope=scope,
-        template_key="titan.material_contract.v1" if scope == "titan" else "hahitantsoa.contract.v1",
+        template_key=(
+            "titan.material_contract.v1" if scope == "titan" else "hahitantsoa.contract.v1"
+        ),
         document_type="material_contract" if scope == "titan" else "contract",
         template_version="v1",
         document_reference="CT-1",

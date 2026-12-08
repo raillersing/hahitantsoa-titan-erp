@@ -3,6 +3,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 import pytest
+from django.core.files.storage import FileSystemStorage
 from django.utils import timezone
 
 from apps.customers.models import Customer
@@ -10,6 +11,7 @@ from apps.documents.contract_revision_content import verify_contract_revision_ch
 from apps.documents.contract_revision_snapshot import freeze_new_dossier_revision
 from apps.documents.legacy_contract_evidence import inspect_legacy_contract_documents
 from apps.documents.models import DocumentInstance
+from apps.documents.runtime import generate_document_instance_html
 from apps.hahitantsoa.models import HahitantsoaEventDraft, HahitantsoaEventDraftLine
 from apps.inventory.models import InventoryItem
 from apps.reservations.models import ReservationDraft, ReservationDraftLine
@@ -154,3 +156,71 @@ def test_new_revision_captures_prepared_document_identity(scope, django_assert_n
     document.business_scope = "hahitantsoa" if scope == "titan" else "titan"
     with pytest.raises(ValueError):
         capture()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("scope", ["titan", "hahitantsoa"])
+def test_runtime_capture_uses_actual_renderer_input(scope, tmp_path, monkeypatch):
+    storage = FileSystemStorage(location=str(tmp_path))
+    monkeypatch.setattr("apps.documents.runtime.default_storage", storage)
+    customer = Customer.objects.create(display_name="Fixture customer")
+    start = timezone.now() + timedelta(days=10)
+    fields = {
+        "customer": customer,
+        "start_at": start,
+        "end_at": start + timedelta(hours=8),
+        "total_amount": Decimal("100.00"),
+    }
+    item = InventoryItem.objects.create(name="Fixture chair", kind="material")
+    if scope == "titan":
+        draft = ReservationDraft.objects.create(subtotal_amount=Decimal("100.00"), **fields)
+        owner = {"reservation_draft": draft}
+        key, kind = "titan.material_contract.v1", "material_contract"
+        ReservationDraftLine.objects.create(
+            reservation_draft=draft, inventory_item=item, quantity=2, unit_rental_price=50
+        )
+    else:
+        draft = HahitantsoaEventDraft.objects.create(
+            event_name="Fixture", logistics_amount=Decimal("100.00"), **fields
+        )
+        owner = {"hahitantsoa_event_draft": draft}
+        key, kind = "hahitantsoa.contract.v1", "contract"
+        HahitantsoaEventDraftLine.objects.create(
+            event_draft=draft, inventory_item=item, quantity=2, unit_rental_price=50
+        )
+    document = DocumentInstance.objects.create(
+        **owner,
+        customer=customer,
+        template_key=key,
+        template_version="v1",
+        template_label="Fixture",
+        business_scope=scope,
+        document_type=kind,
+        document_reference="TEST-RENDER",
+        reservation_public_reference=draft.public_reference,
+        reservation_status=draft.status,
+        customer_display_name="Stored customer name",
+    )
+    result = generate_document_instance_html(
+        document_instance=document, capture_contract_revision=True
+    )
+    capture = result.contract_render_capture
+    assert capture["identity"]["dossier_id"] == str(draft.pk)
+    assert capture["identity"]["document_id"] == str(document.pk)
+    assert capture["html"]["sha256"] == result.content_checksum
+    assert capture["html"]["size_bytes"] == len(result.html_content.encode())
+    with storage.open(document.storage_path, "rb") as artifact:
+        assert artifact.read() == result.html_content.encode()
+    assert "Stored customer name" in result.html_content
+    context = capture["context"]["context"]
+    if scope == "hahitantsoa":
+        assert context["event_draft"]["invoice_amount_decimal"] == "100.00"
+        assert context["event_draft"]["access_schedule"] in {"day_before", "same_day"}
+        assert context["event_draft"]["article_3_access_text"]
+    else:
+        assert context["reservation_draft"]["customer"]["display_name"] == "Stored customer name"
+        assert context["reservation_draft"]["lines"][0]["inventory_item_name"] == "Fixture chair"
+    with pytest.raises(ValueError):
+        generate_document_instance_html(
+            document_instance=document, force=True, capture_contract_revision=True
+        )
