@@ -397,3 +397,51 @@ class NumberingSequence(UUIDModel, TimestampedModel, AuditableModel):
             else self.suffix_template
         )
         return f"{self.prefix}{formatted_num}{suffix}"
+
+
+class ContractRevisionProposal(UUIDModel):
+    """Frozen new-revision content; never a signed or effective revision."""
+
+    reservation_draft = models.ForeignKey(
+        ReservationDraft,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="contract_revision_proposals",
+    )
+    hahitantsoa_event_draft = models.ForeignKey(
+        HahitantsoaEventDraft,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="contract_revision_proposals",
+    )
+    revision_number = models.PositiveIntegerField()
+    predecessor = models.ForeignKey(
+        "self", null=True, blank=True, on_delete=models.PROTECT, related_name="successors"
+    )
+    canonical_content = models.BinaryField(editable=False)
+    content_sha256 = models.CharField(max_length=64, unique=True, editable=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+
+    class Meta:
+        ordering = ["revision_number", "created_at", "id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(reservation_draft__isnull=False, hahitantsoa_event_draft__isnull=True)
+                    | models.Q(reservation_draft__isnull=True, hahitantsoa_event_draft__isnull=False)
+                ),
+                name="contract_revision_proposal_single_owner",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(revision_number=1, predecessor__isnull=True)
+                    | models.Q(revision_number__gt=1, predecessor__isnull=False)
+                ),
+                name="contract_revision_proposal_predecessor",
+            ),
+        ]

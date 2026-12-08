@@ -1,0 +1,92 @@
+from datetime import timedelta
+
+import pytest
+from django.db import IntegrityError, transaction
+from django.utils import timezone
+
+from apps.audit.models import AuditEvent
+from apps.customers.models import Customer
+from apps.documents.contract_revision_proposals import (
+    persist_contract_revision_proposal,
+    read_proposal_chain,
+)
+from apps.documents.models import ContractRevisionProposal
+from apps.hahitantsoa.models import HahitantsoaEventDraft
+from apps.reservations.models import ReservationDraft
+
+pytestmark = pytest.mark.django_db
+
+
+@pytest.fixture
+def actor(django_user_model):
+    return django_user_model.objects.create_user(username="revision-actor", is_staff=True)
+
+
+def make_dossier(scope):
+    customer = Customer.objects.create(display_name="Revision fixture")
+    start = timezone.now() + timedelta(days=10)
+    fields = {"customer": customer, "start_at": start, "end_at": start + timedelta(hours=8)}
+    if scope == "titan":
+        return ReservationDraft.objects.create(**fields)
+    return HahitantsoaEventDraft.objects.create(event_name="Revision fixture", **fields)
+
+
+def persist(scope, draft, actor, predecessor=None, amount="100.00"):
+    return persist_contract_revision_proposal(
+        scope=scope,
+        dossier_id=draft.pk,
+        predecessor_id=predecessor.pk if predecessor else None,
+        content={"total_amount": amount},
+        actor=actor,
+    )
+
+
+@pytest.mark.parametrize("scope", ["titan", "hahitantsoa"])
+def test_proposals_are_idempotent_and_chainable(scope, actor):
+    draft = make_dossier(scope)
+    first = persist(scope, draft, actor)
+    assert persist(scope, draft, actor).pk == first.pk
+    second = persist(scope, draft, actor, first, "200.00")
+    third = persist(scope, draft, actor, second, "300.00")
+    competing = persist(scope, draft, actor, first, "250.00")
+    assert second.pk != competing.pk
+    assert second.revision_number == competing.revision_number == 2
+    chain = read_proposal_chain(scope=scope, dossier_id=draft.pk, proposal=third)
+    assert [row["revision"] for row in chain] == [1, 2, 3]
+    assert ContractRevisionProposal.objects.count() == 4
+    assert AuditEvent.objects.filter(action="contract_revision_proposal.created").count() == 4
+    draft.refresh_from_db()
+    assert draft.contract_signed_at is None
+    assert draft.status == "draft"
+    assert draft.document_instances.count() == 0
+
+
+def test_wrong_owner_and_unauthorized_actor_are_rejected(actor):
+    draft = make_dossier("titan")
+    first = persist("titan", draft, actor)
+    other = make_dossier("hahitantsoa")
+    with pytest.raises(ValueError):
+        persist("hahitantsoa", other, actor, first)
+    with pytest.raises(PermissionError):
+        persist("titan", draft, None)
+    assert ContractRevisionProposal.objects.count() == 1
+
+
+def test_database_rejects_updates_and_deletes(actor):
+    draft = make_dossier("titan")
+    proposal = persist("titan", draft, actor)
+    with pytest.raises(IntegrityError), transaction.atomic():
+        ContractRevisionProposal.objects.filter(pk=proposal.pk).update(revision_number=7)
+    with pytest.raises(IntegrityError), transaction.atomic():
+        ContractRevisionProposal.objects.filter(pk=proposal.pk).delete()
+    proposal.refresh_from_db()
+    assert proposal.revision_number == 1
+
+
+def test_proposal_and_audit_roll_back_together(actor):
+    draft = make_dossier("titan")
+    with pytest.raises(RuntimeError), transaction.atomic():
+        persist("titan", draft, actor)
+        raise RuntimeError("abort")
+    assert ContractRevisionProposal.objects.count() == 0
+    assert AuditEvent.objects.filter(action="contract_revision_proposal.created").count() == 0
