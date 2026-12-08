@@ -75,7 +75,9 @@ def test_fails_closed_on_invalid_configuration(changes):
         require_provider_selection(**args)
 
 
-@pytest.mark.parametrize("provider", ["native_wacom_stu", "wacom_commercial", "signotec", "docusign"])
+@pytest.mark.parametrize(
+    "provider", ["native_wacom_stu", "wacom_commercial", "signotec", "docusign"]
+)
 def test_external_provider_requires_license_evidence(provider):
     args = fixture(provider)
     args["facts"] = replace(args["facts"], license_verified=False)
