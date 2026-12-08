@@ -2,7 +2,7 @@
 
 from django.conf import settings
 
-from apps.documents.contract_revision_binding import CONTRACT_KEYS
+from apps.documents.contract_revision_binding import CONTRACT_KEYS, has_legacy_contract_history
 from apps.documents.contract_revision_proposals import _scope_model, read_proposal_chain
 from apps.documents.models import ContractRevisionApplication, ContractRevisionProposal
 
@@ -22,9 +22,23 @@ def get_contract_workflow(*, scope, dossier_id):
         mode = "versioned" if enabled and amendment_enabled and latest else "blocked"
     if draft.is_deleted or draft.status not in {"draft", "confirmed"}:
         mode = "blocked"
+    eligible = (
+        enabled
+        and initial_enabled
+        and not bound
+        and not draft.is_deleted
+        and draft.status == "draft"
+        and draft.contract_signed_at is None
+        and draft.contract_signed_by_id is None
+        and draft.required_deposit_received_at is None
+        and draft.required_deposit_received_by_id is None
+        and not draft.payments.exists()
+        and not has_legacy_contract_history(draft)
+    )
     return {
         "amendment_mode": mode,
-        "initial_proposal_enabled": enabled and initial_enabled and not bound,
+        "initial_proposal_enabled": eligible,
+        "has_bound_contract": bound,
         "effective_revision": latest.revision_number if latest else None,
     }
 

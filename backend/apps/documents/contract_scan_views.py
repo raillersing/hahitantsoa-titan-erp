@@ -14,7 +14,7 @@ from apps.documents.contract_hahitantsoa_amendment import (
     prepare_hahitantsoa_signed_amendment,
 )
 from apps.documents.contract_initial_application import apply_initial_approved_paper_contract
-from apps.documents.contract_revision_binding import generate_initial_render_bound_proposal
+from apps.documents.contract_revision_binding import prepare_initial_contract_proposal
 from apps.documents.contract_scan_review import (
     inspect_paper_scan_for_review,
     list_paper_scan_targets,
@@ -220,7 +220,13 @@ class AmendmentPaperApplicationAPIView(InitialPaperApplicationAPIView):
 
 
 class InitialProposalInputSerializer(serializers.Serializer):
-    document_id = serializers.UUIDField()
+    document_id = serializers.UUIDField(required=False)
+    proforma_id = serializers.UUIDField(required=False)
+
+    def validate(self, attrs):
+        if "document_id" in attrs and "proforma_id" in attrs:
+            raise serializers.ValidationError("Choose a contract or a proforma.")
+        return attrs
 
 
 class AmendmentLineInputSerializer(serializers.Serializer):
@@ -268,7 +274,7 @@ class InitialContractProposalAPIView(APIView):
     def prepare(self, *, scope, dossier_id, request):
         serializer = InitialProposalInputSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        return generate_initial_render_bound_proposal(
+        return prepare_initial_contract_proposal(
             scope=scope,
             dossier_id=dossier_id,
             actor=request.user,
@@ -359,6 +365,7 @@ class AmendmentContractProposalAPIView(InitialContractProposalAPIView):
 class ContractWorkflowSerializer(serializers.Serializer):
     amendment_mode = serializers.ChoiceField(choices=["legacy", "versioned", "blocked"])
     initial_proposal_enabled = serializers.BooleanField()
+    has_bound_contract = serializers.BooleanField()
     effective_revision = serializers.IntegerField(allow_null=True)
 
 

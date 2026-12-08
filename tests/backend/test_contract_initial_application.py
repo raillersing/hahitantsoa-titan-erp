@@ -120,8 +120,18 @@ def test_initial_paper_application_atomic_and_idempotent(
     with monkeypatch.context() as patch:
         patch.setattr(settings, "CONTRACT_SCAN_REVIEW_API_ENABLED", True, raising=False)
         patch.setattr(settings, "CONTRACT_INITIAL_APPLICATION_API_ENABLED", True, raising=False)
+        workflow_url = f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/workflow/"
+        assert api.get(workflow_url).data["initial_proposal_enabled"] is True
         prepared = api.post(prepare_url, {"document_id": str(document.pk)}, format="json")
         assert prepared.status_code == 201
+        replay = api.post(prepare_url, {}, format="json")
+        assert replay.status_code == 201
+        assert replay.data == prepared.data
+        replay = api.post(prepare_url, {"document_id": str(document.pk)}, format="json")
+        assert replay.data == prepared.data
+        assert ContractRevisionProposal.objects.count() == 1
+        assert api.get(workflow_url).data["has_bound_contract"] is True
+        assert api.get(workflow_url).data["initial_proposal_enabled"] is False
     proposal = ContractRevisionProposal.objects.get(pk=prepared.data["proposal_id"])
     workflow_url = f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/workflow/"
     assert api.get(workflow_url).data["amendment_mode"] == "blocked"

@@ -25,7 +25,12 @@ from apps.documents.contract_revision_snapshot import (
 from apps.documents.contract_revision_transition import build_expected_signature_binding
 from apps.documents.models import ContractRevisionProposal, DocumentInstance
 from apps.documents.runtime import generate_document_instance_html
-from apps.documents.services import generate_document_instance_pdf
+from apps.documents.services import (
+    create_document_instance_from_hahitantsoa_event_draft,
+    create_document_instance_from_reservation_draft,
+    generate_document_instance_pdf,
+    prepare_contract_from_proforma,
+)
 from apps.identity.authorization import require_reservation_sensitive_actor
 
 INITIAL_KEYS = {
@@ -52,6 +57,93 @@ def _read_artifacts(document, capture):
         render_capture=capture,
         html_bytes=read_contract_artifact(storage=default_storage, path=document.storage_path),
         pdf_bytes=read_contract_artifact(storage=default_storage, path=document.pdf_storage_path),
+    )
+
+
+def has_legacy_contract_history(draft):
+    return (
+        draft.document_instances.filter(template_key__in=CONTRACT_KEYS)
+        .filter(
+            Q(status__in=("generated", "issued", "voided"))
+            | Q(pdf_generated_at__isnull=False)
+            | (Q(storage_path__isnull=False) & ~Q(storage_path=""))
+            | (Q(pdf_storage_path__isnull=False) & ~Q(pdf_storage_path=""))
+            | (Q(content_checksum__isnull=False) & ~Q(content_checksum=""))
+            | (Q(pdf_content_checksum__isnull=False) & ~Q(pdf_content_checksum=""))
+        )
+        .exists()
+    )
+
+
+@transaction.atomic
+def prepare_initial_contract_proposal(
+    *, scope, dossier_id, actor, document_id=None, proforma_id=None
+):
+    """Prepare and bind V1 atomically; recover the exact same proposal on retry."""
+    require_reservation_sensitive_actor(actor=actor)
+    if document_id is not None and proforma_id is not None:
+        raise ValueError("Choose a prepared contract or a source proforma.")
+    model, owner_field = _scope_model(scope)
+    draft = model.objects.select_for_update().get(pk=dossier_id)
+    if (
+        draft.is_deleted
+        or draft.status != "draft"
+        or draft.contract_signed_at is not None
+        or draft.contract_signed_by_id is not None
+        or draft.required_deposit_received_at is not None
+        or draft.required_deposit_received_by_id is not None
+        or draft.payments.exists()
+    ):
+        raise ValueError("Initial proposal requires an active, unsigned and unpaid draft.")
+    owner = {owner_field: draft.pk}
+    source = None
+    if proforma_id is not None:
+        source = DocumentInstance.objects.select_for_update().get(pk=proforma_id, **owner)
+        if source.template_key != f"{scope}.proforma.v1":
+            raise ValueError("Invalid source proforma.")
+    prior = list(draft.contract_revision_proposals.filter(revision_number=1)[:2])
+    if prior:
+        if len(prior) != 1:
+            raise ValueError("Conflicting initial proposals require review.")
+        proposal = prior[0]
+        target = get_bound_signature_target(
+            scope=scope, dossier_id=draft.pk, proposal_id=proposal.pk, actor=actor
+        )
+        doc = DocumentInstance.objects.select_for_update().get(pk=target["document_id"], **owner)
+        if document_id is not None and doc.pk != document_id:
+            raise ValueError("A different initial proposal already exists.")
+        if source is not None and doc.notes != f"Converted from proforma {source.pk}":
+            raise ValueError("The existing proposal belongs to a different source proforma.")
+        if doc.valid_until is not None and doc.valid_until <= timezone.now():
+            raise ValueError("The initial proposal has expired.")
+        return proposal
+    if has_legacy_contract_history(draft):
+        raise ValueError("Historical contract artifacts cannot be retroactively bound.")
+    if source is not None:
+        document, _ = prepare_contract_from_proforma(document_instance_id=source.pk, actor=actor)
+        document_id = document.pk
+    elif document_id is None:
+        prepared = list(
+            draft.document_instances.select_for_update()
+            .filter(template_key=INITIAL_KEYS[scope], status="prepared")
+            .order_by("pk")[:2]
+        )
+        if len(prepared) > 1:
+            raise ValueError("Multiple prepared contracts require explicit selection.")
+        if prepared:
+            document_id = prepared[0].pk
+        elif scope == "titan":
+            document = create_document_instance_from_reservation_draft(
+                reservation_draft=draft, template_key=INITIAL_KEYS[scope], actor=actor
+            )
+            document_id = document.pk
+        else:
+            document = create_document_instance_from_hahitantsoa_event_draft(
+                event_draft=draft, template_key=INITIAL_KEYS[scope], actor=actor
+            )
+            document_id = document.pk
+    return generate_initial_render_bound_proposal(
+        scope=scope, dossier_id=draft.pk, document_id=document_id, actor=actor
     )
 
 
