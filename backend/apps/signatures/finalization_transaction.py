@@ -271,7 +271,7 @@ def _verify_locked_request(
         raise SignatureLifecycleError(_ERROR)
 
 
-def finalize_candidate_in_transaction(
+def _finalize_candidate_in_transaction(
     *,
     binding: FinalizationBinding,
     event_id: UUID,
@@ -347,7 +347,7 @@ def finalize_candidate_in_transaction(
         return event_id
 
 
-def consume_verified_finalization_candidate(
+def _consume_verified_finalization_candidate(
     *,
     schema: str,
     resolve_inputs: Callable[[OutboxCandidate, str], tuple[FinalizationBinding, PDFReadbackSource]],
@@ -420,3 +420,52 @@ def consume_verified_finalization_candidate(
             raise SignatureLifecycleError(_ERROR)
 
     return consume_next_candidate(schema=schema, apply_database_projection=apply, using=using)
+
+
+def finalize_candidate_in_transaction(
+    *,
+    binding: FinalizationBinding,
+    event_id: UUID,
+    schema: str,
+    key_provider: EvidenceKeyProvider,
+    verify_role_artifact: Callable[[ExpectedRoleEvidence, ChallengeScope, bytes], None],
+    document_source: PDFReadbackSource,
+    verify_final_document: Callable[[FinalizationBinding, bytes, bytes], None],
+    using: str = "default",
+) -> UUID:
+    """Guarded candidate entry point; authorization remains the caller's duty."""
+    require_finalization_vault_ready(schema=schema, using=using)
+    return _finalize_candidate_in_transaction(
+        binding=binding,
+        event_id=event_id,
+        schema=schema,
+        key_provider=key_provider,
+        verify_role_artifact=verify_role_artifact,
+        document_source=document_source,
+        verify_final_document=verify_final_document,
+        using=using,
+    )
+
+
+def consume_verified_finalization_candidate(
+    *,
+    schema: str,
+    resolve_inputs: Callable[[OutboxCandidate, str], tuple[FinalizationBinding, PDFReadbackSource]],
+    key_provider: EvidenceKeyProvider,
+    verify_role_artifact: Callable[[ExpectedRoleEvidence, ChallengeScope, bytes], None],
+    verify_final_document: Callable[[FinalizationBinding, bytes, bytes], None],
+    apply_database_projection: Callable[[OutboxCandidate, str], None],
+    using: str = "default",
+) -> str | None:
+    """Guard the consumer in the same transaction and alias as delivery."""
+    with transaction.atomic(using=using):
+        require_finalization_vault_ready(schema=schema, using=using)
+        return _consume_verified_finalization_candidate(
+            schema=schema,
+            resolve_inputs=resolve_inputs,
+            key_provider=key_provider,
+            verify_role_artifact=verify_role_artifact,
+            verify_final_document=verify_final_document,
+            apply_database_projection=apply_database_projection,
+            using=using,
+        )

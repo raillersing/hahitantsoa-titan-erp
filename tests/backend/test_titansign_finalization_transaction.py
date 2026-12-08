@@ -54,7 +54,8 @@ from apps.signatures.final_document_readback import (
 from apps.signatures.finalization_transaction import (
     ExpectedRoleEvidence, FinalizationBinding, finalize_candidate_in_transaction,
     finalization_manifest, consume_verified_finalization_candidate,
-    require_finalization_vault_ready,
+    require_finalization_vault_ready, _finalize_candidate_in_transaction,
+    _consume_verified_finalization_candidate,
 )
 from apps.signatures.lifecycle import SignatureLifecycleError
 from apps.signatures.models import (
@@ -180,7 +181,7 @@ try:
     def rejected(**changes):
         with transaction.atomic():
             try:
-                finalize_candidate_in_transaction(**(args | changes))
+                _finalize_candidate_in_transaction(**(args | changes))
             except (SignatureLifecycleError, OutboxError, RuntimeError):
                 pass
             else:
@@ -240,7 +241,7 @@ try:
             ), schema=schema,
         )
         try:
-            finalize_candidate_in_transaction(**args)
+            _finalize_candidate_in_transaction(**args)
         except OutboxError:
             pass
         else:
@@ -249,6 +250,16 @@ try:
         assert request.state == 'finalizing'
         assert count() == 1
         transaction.set_rollback(True)
+
+    # The public boundary must refuse the database owner, even with valid inputs.
+    with transaction.atomic():
+        try:
+            finalize_candidate_in_transaction(**args)
+        except SignatureLifecycleError as exc:
+            assert exc.code == 'signature_vault_guard_unavailable'
+        else:
+            raise AssertionError('Owner bypassed the mandatory guard')
+    assert count() == 0
 
     # Install existing append-only guards after destructive negative fixtures.
     with connection.cursor() as cursor:
@@ -280,7 +291,7 @@ try:
             cursor.execute(f'ALTER TABLE {table} DISABLE TRIGGER ts_evidence_append_only')
             cursor.execute(f'SET LOCAL ROLE "{role_name}"')
         try:
-            require_finalization_vault_ready(schema=schema)
+            finalize_candidate_in_transaction(**args)
         except SignatureLifecycleError as exc:
             assert exc.code == 'signature_vault_guard_unavailable'
         else:
@@ -325,7 +336,7 @@ try:
 
     seen.clear()
     with transaction.atomic():
-        assert finalize_candidate_in_transaction(**args) == event_id
+        assert _finalize_candidate_in_transaction(**args) == event_id
     request.refresh_from_db()
     assert request.state == 'completed' and count() == 1
     assert seen == list(roles)
@@ -337,7 +348,7 @@ try:
         assert cursor.fetchone() == (event_id, finalization_manifest(binding))
     with transaction.atomic():
         try:
-            finalize_candidate_in_transaction(**args)
+            _finalize_candidate_in_transaction(**args)
         except SignatureLifecycleError:
             pass
         else:
@@ -365,7 +376,7 @@ try:
 
     def refused_projection(**changes):
         try:
-            consume_verified_finalization_candidate(**(consumer | changes))
+            _consume_verified_finalization_candidate(**(consumer | changes))
         except SignatureLifecycleError:
             pass
         else:
@@ -384,13 +395,13 @@ try:
     objects[pdf_artifact_key(final_ref)] = final_pdf
     refused_projection(verify_role_artifact=lambda *args: False)
     with transaction.atomic():
-        assert consume_verified_finalization_candidate(**consumer) == 'delivered'
+        assert _consume_verified_finalization_candidate(**consumer) == 'delivered'
         assert projection_state() == (1, 'delivered')
         transaction.set_rollback(True)
     assert projection_state() == (0, 'pending')
-    assert consume_verified_finalization_candidate(**consumer) == 'delivered'
+    assert _consume_verified_finalization_candidate(**consumer) == 'delivered'
     assert projection_state() == (1, 'delivered')
-    assert consume_verified_finalization_candidate(**consumer) is None
+    assert _consume_verified_finalization_candidate(**consumer) is None
 finally:
     with connection.cursor() as cursor:
         cursor.execute('SET search_path TO public')
