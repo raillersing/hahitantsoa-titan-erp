@@ -3,15 +3,18 @@ from datetime import timedelta
 from decimal import Decimal
 
 import pytest
+from django.core.files.base import ContentFile
 from django.core.files.storage import FileSystemStorage
 from django.utils import timezone
 
 from apps.customers.models import Customer
 from apps.documents.contract_revision_content import verify_contract_revision_chain
+from apps.documents.contract_revision_render import verify_contract_artifact_bytes
 from apps.documents.contract_revision_snapshot import freeze_new_dossier_revision
 from apps.documents.legacy_contract_evidence import inspect_legacy_contract_documents
 from apps.documents.models import DocumentInstance
 from apps.documents.runtime import generate_document_instance_html
+from apps.documents.services import generate_document_instance_pdf
 from apps.hahitantsoa.models import HahitantsoaEventDraft, HahitantsoaEventDraftLine
 from apps.inventory.models import InventoryItem
 from apps.reservations.models import ReservationDraft, ReservationDraftLine
@@ -160,9 +163,11 @@ def test_new_revision_captures_prepared_document_identity(scope, django_assert_n
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("scope", ["titan", "hahitantsoa"])
-def test_runtime_capture_uses_actual_renderer_input(scope, tmp_path, monkeypatch):
+def test_runtime_capture_uses_actual_renderer_input(scope, tmp_path, monkeypatch, settings):
     storage = FileSystemStorage(location=str(tmp_path))
     monkeypatch.setattr("apps.documents.runtime.default_storage", storage)
+    monkeypatch.setattr("django.core.files.storage.default_storage", storage)
+    settings.DOCUMENT_PDF_GENERATOR_CLASS = "apps.documents.pdf.WeasyPrintPDFGenerator"
     customer = Customer.objects.create(display_name="Fixture customer")
     start = timezone.now() + timedelta(days=10)
     fields = {
@@ -223,4 +228,29 @@ def test_runtime_capture_uses_actual_renderer_input(scope, tmp_path, monkeypatch
     with pytest.raises(ValueError):
         generate_document_instance_html(
             document_instance=document, force=True, capture_contract_revision=True
+        )
+
+    original_html = result.html_content.encode()
+    storage.delete(document.storage_path)
+    storage.save(document.storage_path, ContentFile(original_html + b"changed"))
+    with pytest.raises(ValueError, match="HTML integrity mismatch"):
+        generate_document_instance_pdf(
+            document_instance=document, contract_render_capture=capture
+        )
+    document.refresh_from_db()
+    assert document.pdf_generated_at is None
+    storage.delete(document.storage_path)
+    storage.save(document.storage_path, ContentFile(original_html))
+    issued = generate_document_instance_pdf(
+        document_instance=document, contract_render_capture=capture
+    )
+    with storage.open(issued.pdf_storage_path, "rb") as artifact:
+        pdf = artifact.read()
+    evidence = verify_contract_artifact_bytes(
+        document=issued, render_capture=capture, html_bytes=original_html, pdf_bytes=pdf
+    )
+    assert evidence["pdf"]["sha256"] == issued.pdf_content_checksum
+    with pytest.raises(ValueError, match="regenerated"):
+        generate_document_instance_pdf(
+            document_instance=issued, contract_render_capture=capture
         )

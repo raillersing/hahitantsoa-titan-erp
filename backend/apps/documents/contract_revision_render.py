@@ -101,27 +101,52 @@ def capture_render_output(*, render_input, html_content):
     return {**render_input, "html": _fingerprint(html_content.encode("utf-8"))}
 
 
+def read_contract_artifact(*, storage, path):
+    """Read a bounded artifact from trusted storage; never accept a user-supplied path."""
+    if not path or path.startswith("/") or ".." in path or "\\" in path:
+        raise ValueError("Invalid contract artifact path.")
+    with storage.open(path, "rb") as artifact:
+        content = artifact.read(MAX_ARTIFACT_BYTES + 1)
+    _fingerprint(content)
+    return content
+
+
+def verify_contract_html_bytes(*, document, render_capture, html_bytes):
+    """Verify the precise HTML input that a new PDF generation is about to consume."""
+    if render_capture["identity"] != _identity(document):
+        raise ValueError("Document identity differs from the captured render.")
+    if document.status not in {"generated", "issued"} or not document.storage_path:
+        raise ValueError("Document has no generated HTML.")
+    html = _fingerprint(html_bytes)
+    if (
+        html != render_capture["html"]
+        or html["sha256"] != document.content_checksum
+        or html["size_bytes"] != document.generated_content_size_bytes
+    ):
+        raise ValueError("Contract HTML integrity mismatch.")
+    return html
+
+
+def verify_contract_pdf_bytes(pdf_bytes):
+    """Check PDF byte bounds and envelope; this is not full PDF parsing."""
+    pdf = _fingerprint(pdf_bytes)
+    if not pdf_bytes.startswith(b"%PDF-") or not pdf_bytes.rstrip().endswith(b"%%EOF"):
+        raise ValueError("Invalid PDF envelope.")
+    return pdf
+
+
 def verify_contract_artifact_bytes(*, document, render_capture, html_bytes, pdf_bytes):
     """Check actual bytes against a trusted new-render capture and stored metadata.
 
     The caller must obtain bytes from trusted storage under the document lock.
     This does not prove the PDF derives from the HTML or that either was signed.
     """
-    if render_capture["identity"] != _identity(document):
-        raise ValueError("Document identity differs from the captured render.")
-    if document.status not in {"generated", "issued"} or document.pdf_generated_at is None:
+    html = verify_contract_html_bytes(
+        document=document, render_capture=render_capture, html_bytes=html_bytes
+    )
+    if document.pdf_generated_at is None or not document.pdf_storage_path:
         raise ValueError("Document has no generated PDF.")
-    if not document.storage_path or not document.pdf_storage_path:
-        raise ValueError("Document artifact paths are missing.")
-    html = _fingerprint(html_bytes)
-    pdf = _fingerprint(pdf_bytes)
-    if (
-        html != render_capture["html"]
-        or html["sha256"] != document.content_checksum
-        or html["size_bytes"] != document.generated_content_size_bytes
-        or pdf["sha256"] != document.pdf_content_checksum
-    ):
-        raise ValueError("Contract artifact integrity mismatch.")
-    if not pdf_bytes.startswith(b"%PDF-") or not pdf_bytes.rstrip().endswith(b"%%EOF"):
-        raise ValueError("Invalid PDF envelope.")
+    pdf = verify_contract_pdf_bytes(pdf_bytes)
+    if pdf["sha256"] != document.pdf_content_checksum:
+        raise ValueError("Contract PDF integrity mismatch.")
     return {"identity": _identity(document), "html": html, "pdf": pdf}

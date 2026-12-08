@@ -1191,6 +1191,7 @@ def generate_document_instance_pdf(
     *,
     document_instance: DocumentInstance,
     actor: object | None = None,
+    contract_render_capture: dict | None = None,
 ) -> DocumentInstance:
     """Generate a PDF artifact from an already-generated HTML document instance.
 
@@ -1203,6 +1204,16 @@ def generate_document_instance_pdf(
 
     locked_instance = _get_locked_document_instance(document_instance_id=document_instance.id)
     already_had_pdf = bool(locked_instance.pdf_generated_at or locked_instance.pdf_storage_path)
+    if contract_render_capture is not None:
+        from apps.documents.contract_revision_render import (
+            read_contract_artifact,
+            verify_contract_artifact_bytes,
+            verify_contract_html_bytes,
+            verify_contract_pdf_bytes,
+        )
+
+        if already_had_pdf or locked_instance.pdf_content_checksum or locked_instance.issued_at:
+            raise ValueError("Cannot bind a regenerated or historically issued contract PDF.")
 
     if (
         locked_instance.template_key in {"titan.invoice.v1", "hahitantsoa.invoice.v1"}
@@ -1253,7 +1264,18 @@ def generate_document_instance_pdf(
             code="document_html_artifact_not_found",
         )
 
-    html_content = default_storage.open(locked_instance.storage_path).read().decode("utf-8")
+    if contract_render_capture is not None:
+        html_bytes = read_contract_artifact(
+            storage=default_storage, path=locked_instance.storage_path
+        )
+        verify_contract_html_bytes(
+            document=locked_instance,
+            render_capture=contract_render_capture,
+            html_bytes=html_bytes,
+        )
+        html_content = html_bytes.decode("utf-8")
+    else:
+        html_content = default_storage.open(locked_instance.storage_path).read().decode("utf-8")
     if not html_content or not html_content.strip():
         raise DocumentPDFGenerationError(
             "Stored HTML content is empty.",
@@ -1269,6 +1291,8 @@ def generate_document_instance_pdf(
             code="pdf_generator_empty_output",
         )
 
+    if contract_render_capture is not None:
+        verify_contract_pdf_bytes(pdf_bytes)
     checksum = calculate_pdf_checksum(pdf_bytes)
     pdf_path = build_pdf_artifact_storage_path(locked_instance, checksum)
 
@@ -1281,6 +1305,10 @@ def generate_document_instance_pdf(
 
     if not default_storage.exists(pdf_path):
         default_storage.save(pdf_path, ContentFile(pdf_bytes))
+    if contract_render_capture is not None:
+        stored_pdf = read_contract_artifact(storage=default_storage, path=pdf_path)
+        if stored_pdf != pdf_bytes:
+            raise ValueError("Stored PDF differs from the newly generated artifact.")
 
     issued_at = timezone.now()
     locked_instance.pdf_storage_path = pdf_path
@@ -1305,6 +1333,13 @@ def generate_document_instance_pdf(
         locked_instance.status = DocumentInstanceStatus.ISSUED
         update_fields.extend(["issued_at", "valid_until", "status"])
     locked_instance.save(update_fields=update_fields)
+    if contract_render_capture is not None:
+        verify_contract_artifact_bytes(
+            document=locked_instance,
+            render_capture=contract_render_capture,
+            html_bytes=html_bytes,
+            pdf_bytes=stored_pdf,
+        )
 
     if not already_had_pdf and locked_instance.template_key in {
         "titan.invoice.v1",
