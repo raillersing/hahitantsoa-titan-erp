@@ -21,7 +21,6 @@ from apps.documents.models import (
 )
 from apps.documents.revision_integrity import (
     ArtifactFingerprint,
-    RevisionIntegrityError,
     fingerprint_artifact,
     verify_artifact,
 )
@@ -101,8 +100,7 @@ def prepare_paper_scan_review(
         or document.pdf_content_checksum != expected_pdf_sha256
         or not document.pdf_storage_path
         or document.pdf_generated_at is None
-        or document.status
-        not in (DocumentInstanceStatus.GENERATED, DocumentInstanceStatus.ISSUED)
+        or document.status not in (DocumentInstanceStatus.GENERATED, DocumentInstanceStatus.ISSUED)
         or not isinstance(now, datetime)
         or not is_aware(now)
         or not isinstance(document.valid_until, datetime)
