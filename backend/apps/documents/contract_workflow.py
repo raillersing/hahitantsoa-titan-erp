@@ -34,9 +34,7 @@ def project_contract_documents(*, scope, dossier_id):
     _, owner_field = _scope_model(scope)
     owner = {owner_field: dossier_id}
     proposals = ContractRevisionProposal.objects.filter(**owner).select_related("predecessor")
-    receipts = {
-        row.proposal_id: row for row in ContractRevisionApplication.objects.filter(**owner)
-    }
+    receipts = {row.proposal_id: row for row in ContractRevisionApplication.objects.filter(**owner)}
     latest = max(receipts.values(), key=lambda row: row.revision_number, default=None)
     result = {}
     for proposal in proposals:

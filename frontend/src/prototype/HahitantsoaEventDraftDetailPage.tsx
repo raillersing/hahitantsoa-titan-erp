@@ -1447,7 +1447,6 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
   const returnNoteDoc = docMap.get("shared.return_note.v1");
   const breakageDoc = docMap.get("hahitantsoa.breakage_repair_invoice.v1");
   const refundReceiptDoc = docMap.get("shared.payment_refund_receipt.v1");
-  const amendmentDoc = docMap.get("hahitantsoa.contract_amendment.v1");
   const invoiceDoc = docMap.get("hahitantsoa.invoice.v1");
   const hasIssuedInvoice = Boolean(invoiceDoc && (invoiceDoc.status === "issued" || (invoiceDoc.status === "generated" && invoiceDoc.pdf_generated_at && invoiceDoc.pdf_storage_path)));
 

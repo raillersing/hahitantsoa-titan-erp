@@ -78,10 +78,12 @@ describe("ContractScanReviewPanel", () => {
     const apply = vi.spyOn(api, "applyPaperAmendment").mockResolvedValue({
       receipt_id: "receipt2", proposal_id: "p1", revision: 2, status: "contract_applied",
     });
-    render(<ContractScanReviewPanel domain="hahitantsoa" dossierId="h1" attachmentId="a1" targets={[version]} onClose={() => {}} />);
+    const onApplied = vi.fn();
+    render(<ContractScanReviewPanel domain="hahitantsoa" dossierId="h1" attachmentId="a1" targets={[version]} onClose={() => {}} onApplied={onApplied} />);
     fireEvent.change(screen.getByLabelText("Version contractuelle"), { target: { value: "p1" } });
     fireEvent.click(await screen.findByRole("button", { name: "Appliquer l'avenant signé" }));
     expect(await screen.findByText(/Avenant appliqué/)).toBeInTheDocument();
+    await waitFor(() => expect(onApplied).toHaveBeenCalledTimes(1));
     expect(apply).toHaveBeenCalledWith("hahitantsoa", "h1", "p1", "r2", expect.any(AbortSignal));
   });
 

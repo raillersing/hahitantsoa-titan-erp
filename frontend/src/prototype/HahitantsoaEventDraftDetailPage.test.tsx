@@ -11,6 +11,8 @@ import type {
 } from "../types";
 
 const mockGetDraft = vi.fn();
+const mockGetContractWorkflow = vi.fn();
+const mockPrepareContractAmendment = vi.fn();
 const mockGetDrafts = vi.fn();
 const mockUpdateDraft = vi.fn();
 const mockGetCustomer = vi.fn();
@@ -49,8 +51,8 @@ const mockResumeDraft = vi.fn();
 const mockGetDocumentPreview = vi.fn();
 
 vi.mock("../api", () => ({
-  getContractWorkflow: vi.fn().mockResolvedValue({ amendment_mode: "legacy", initial_proposal_enabled: false, effective_revision: null }),
-  prepareContractAmendment: vi.fn(),
+  getContractWorkflow: (...args: unknown[]) => mockGetContractWorkflow(...args),
+  prepareContractAmendment: (...args: unknown[]) => mockPrepareContractAmendment(...args),
   getHahitantsoaEventDraft: (...args: unknown[]) => mockGetDraft(...args),
   getHahitantsoaEventDrafts: (...args: unknown[]) => mockGetDrafts(...args) ?? Promise.resolve([]),
   updateHahitantsoaEventDraft: (...args: unknown[]) => mockUpdateDraft(...args) ?? Promise.resolve({}),
@@ -226,6 +228,8 @@ describe("HahitantsoaEventDraftDetailPage", () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
+    mockGetContractWorkflow.mockReset().mockResolvedValue({ amendment_mode: "legacy", initial_proposal_enabled: false, effective_revision: null });
+    mockPrepareContractAmendment.mockReset().mockResolvedValue({ proposal_id: "proposal-v2", revision: 2, proposal_sha256: "a".repeat(64) });
     currentDraft = { ...DRAFT };
     currentPreflight = preflight();
     currentPayments = [];
@@ -575,7 +579,8 @@ describe("HahitantsoaEventDraftDetailPage", () => {
     expect(mockCloseDraft).not.toHaveBeenCalled();
   });
 
-  it("opens the 5-step studio d'avenant, navigates wizard, selects night option 1, and submits", async () => {
+  it.each(["legacy", "versioned"] as const)("opens the 5-step studio d'avenant (%s), selects night option 1, and submits", async (mode) => {
+    mockGetContractWorkflow.mockResolvedValue({ amendment_mode: mode, initial_proposal_enabled: false, effective_revision: mode === "versioned" ? 1 : null });
     currentDraft = { ...DRAFT, status: "confirmed" };
     mockCreateAmendment.mockResolvedValue({
       amendment_request: { id: "amend-1", status: "draft" },
@@ -641,7 +646,14 @@ describe("HahitantsoaEventDraftDetailPage", () => {
         }),
       );
       expect(mockCreateAmendment.mock.calls[0][1]).not.toHaveProperty("changed_guest_count");
-      expect(mockApplyAmendment).toHaveBeenCalledWith(DRAFT.id, "amend-1");
+      if (mode === "versioned") {
+        expect(mockPrepareContractAmendment).toHaveBeenCalledWith("hahitantsoa", DRAFT.id, { request_id: "amend-1" });
+        expect(mockApplyAmendment).not.toHaveBeenCalled();
+        expect(mockCreateDocumentInstance).not.toHaveBeenCalled();
+        expect(mockUpdateDraft).not.toHaveBeenCalled();
+      } else {
+        expect(mockApplyAmendment).toHaveBeenCalledWith(DRAFT.id, "amend-1");
+      }
     });
   });
 

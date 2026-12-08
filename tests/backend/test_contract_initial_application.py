@@ -20,6 +20,7 @@ from apps.documents.contract_titan_amendment import (
     apply_titan_approved_amendment,
     prepare_titan_signed_amendment,
 )
+from apps.documents.contract_workflow import project_contract_documents
 from apps.documents.models import (
     ContractRevisionApplication,
     ContractRevisionProposal,
@@ -102,6 +103,10 @@ def test_initial_paper_application_atomic_and_idempotent(
         prepared = api.post(prepare_url, {"document_id": str(document.pk)}, format="json")
         assert prepared.status_code == 201
     proposal = ContractRevisionProposal.objects.get(pk=prepared.data["proposal_id"])
+    workflow_url = f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/workflow/"
+    assert api.get(workflow_url).data["amendment_mode"] == "blocked"
+    projection = project_contract_documents(scope=scope, dossier_id=draft.pk)
+    assert projection[str(document.pk)]["state"] == "proposed"
     with pytest.raises(ValueError, match="approved application receipt"):
         if scope == "titan":
             mark_reservation_draft_contract_signed(reservation_draft=draft, actor=actor)
@@ -196,6 +201,9 @@ def test_initial_paper_application_atomic_and_idempotent(
     assert comparison.data["application_receipt_id"] == str(receipt.pk)
     draft.refresh_from_db()
     assert receipt.proposal_id == proposal.pk
+    projection = project_contract_documents(scope=scope, dossier_id=draft.pk)
+    assert projection[str(document.pk)]["state"] == "effective"
+    assert projection[str(document.pk)]["applied_at"] is not None
     assert draft.contract_signed_at is not None
     assert draft.contract_signed_by_id == actor.pk
     assert draft.status == "draft"
@@ -264,6 +272,7 @@ def test_initial_paper_application_atomic_and_idempotent(
         request_body = {"request_id": str(request.pk)}
         assert api.post(prepare_amend_url, request_body, format="json").status_code == 404
         settings.CONTRACT_AMENDMENT_API_ENABLED = True
+        assert api.get(workflow_url).data["amendment_mode"] == "versioned"
         prepared = api.post(prepare_amend_url, request_body, format="json")
         assert prepared.status_code == 201
         amendment = ContractRevisionProposal.objects.get(pk=prepared.data["proposal_id"])
@@ -272,6 +281,12 @@ def test_initial_paper_application_atomic_and_idempotent(
         assert draft.total_amount == Decimal("100.00")
         assert draft.venue_name != "Salle annexe"
         assert request.status == "draft"
+        projection = project_contract_documents(scope=scope, dossier_id=draft.pk)
+        pending = next(
+            row for row in projection.values() if row["proposal_id"] == str(amendment.pk)
+        )
+        assert pending["state"] == "proposed"
+        assert pending["request_id"] == str(request.pk)
         reviewed = approve_amendment(amendment, "hahitantsoa-amendment.pdf")
         amend_args = {
             "dossier_id": draft.pk,
@@ -326,6 +341,10 @@ def test_initial_paper_application_atomic_and_idempotent(
         assert draft.status == "confirmed"
         assert request.status == "applied"
         assert request.document_instance_id is not None
+        projection = project_contract_documents(scope=scope, dossier_id=draft.pk)
+        assert projection[str(document.pk)]["state"] == "superseded"
+        assert projection[str(request.document_instance_id)]["state"] == "effective"
+        assert api.get(workflow_url).data["effective_revision"] == 2
         assert Payment.objects.count() == 1
         assert InventoryAvailability.objects.filter(is_deleted=False).count() == 0
         assert apply_hahitantsoa_approved_amendment(**amend_args).pk == amended.pk
@@ -341,6 +360,7 @@ def test_initial_paper_application_atomic_and_idempotent(
     prepare_amend_url = f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/prepare-amendment/"
     assert api.post(prepare_amend_url, request, format="json").status_code == 404
     settings.CONTRACT_AMENDMENT_API_ENABLED = True
+    assert api.get(workflow_url).data["amendment_mode"] == "versioned"
     prepared = api.post(prepare_amend_url, request, format="json")
     assert prepared.status_code == 201
     amendment = ContractRevisionProposal.objects.get(pk=prepared.data["proposal_id"])
@@ -400,6 +420,14 @@ def test_initial_paper_application_atomic_and_idempotent(
     assert draft.required_deposit_amount == Decimal("50.00")
     assert draft.lines.get(is_deleted=False).quantity == 2
     assert draft.amendments.get().document_instance_id is not None
+    projection = project_contract_documents(scope=scope, dossier_id=draft.pk)
+    states = {row["proposal_id"]: row["state"] for row in projection.values()}
+    assert states == {
+        str(proposal.pk): "superseded",
+        str(amendment.pk): "effective",
+        str(alternative.pk): "obsolete",
+    }
+    assert api.get(workflow_url).data["effective_revision"] == 2
     assert draft.status == "draft"
     assert Payment.objects.count() == 0
     assert InventoryAvailability.objects.count() == 0
