@@ -465,6 +465,7 @@ def _build_hahitantsoa_contract_runtime_context(
             ),
             "space_rental_amount": _format_ariary_amount(linked_event_draft.space_rental_amount),
             "total_amount": _format_ariary_amount(calculated_total),
+            "invoice_amount_decimal": calculated_total,
             "sub_total": _format_ariary_amount(calculated_total),
             "discount": "0,00",
             "total_amount_in_words": format_ariary_amount_in_words(calculated_total),
@@ -754,6 +755,15 @@ def generate_document_instance_html(
         raise DocumentRuntimeGenerationError(
             "The Hahitantsoa house rules are not generated as a document template.",
             code="house_rules_document_generation_disabled",
+        )
+    if (
+        document_instance.template_key in {"titan.invoice.v1", "hahitantsoa.invoice.v1"}
+        and document_instance.invoice_amount_snapshot is not None
+        and document_instance.pdf_generated_at is not None
+    ):
+        raise DocumentRuntimeGenerationError(
+            "An issued final invoice cannot be overwritten; preserve the original artifact.",
+            code="issued_final_invoice_immutable",
         )
     if not force and document_instance.status != DocumentInstanceStatus.PREPARED:
         raise DocumentRuntimeGenerationError(
@@ -1059,11 +1069,16 @@ def generate_document_instance_html(
     document_instance.content_checksum = checksum
     document_instance.generated_content_size_bytes = size_bytes
     document_instance.storage_path = storage_path
+    if document_instance.template_key == "titan.invoice.v1":
+        document_instance.invoice_amount_snapshot = Decimal(context.reservation_draft.total_amount)
+    elif document_instance.template_key == "hahitantsoa.invoice.v1":
+        document_instance.invoice_amount_snapshot = context["event_draft"]["invoice_amount_decimal"]
     document_instance.save(
         update_fields=[
             "status",
             "content_checksum",
             "generated_content_size_bytes",
+            "invoice_amount_snapshot",
             "storage_path",
             "updated_at",
         ]

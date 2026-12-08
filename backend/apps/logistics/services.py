@@ -141,6 +141,17 @@ def create_logistics_event(
             "Exactly one business draft is required for a logistics event.",
             code="logistics_event_single_business_draft_required",
         )
+    if event_type == LogisticsEventType.PREPARATION:
+        from apps.common.dossier_lifecycle import commercial_status
+
+        dossier = reservation_draft if reservation_draft is not None else hahitantsoa_event_draft
+        dossier = type(dossier).objects.select_for_update().get(pk=dossier.pk)
+        if dossier.is_deleted or commercial_status(dossier) != "confirmed":
+            raise LogisticsServiceError(
+                "La préparation exige une réservation confirmée, "
+                "avec contrat signé et versement enregistré.",
+                code="preparation_requires_confirmed_reservation",
+            )
     reservation_start_at = (
         reservation_draft.start_at
         if reservation_draft is not None

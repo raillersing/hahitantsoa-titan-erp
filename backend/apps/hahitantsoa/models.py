@@ -98,6 +98,7 @@ class HahitantsoaEventDraft(UUIDModel, TimestampedModel, SoftDeleteModel, Audita
         choices=HahitantsoaEventDraftStatus.choices,
         default=HahitantsoaEventDraftStatus.DRAFT,
     )
+    proforma_requested_at = models.DateTimeField(null=True, blank=True, editable=False)
     contract_signed_at = models.DateTimeField(null=True, blank=True)
     contract_signed_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
