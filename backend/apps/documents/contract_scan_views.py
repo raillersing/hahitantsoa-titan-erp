@@ -246,7 +246,7 @@ class HahitantsoaAmendmentInputSerializer(serializers.Serializer):
         existing = "request_id" in attrs
         new = "request" in attrs and "lines" in attrs
         if existing == new or (existing and set(attrs) != {"request_id"}):
-            raise serializers.ValidationError("Supply an existing request or a complete new request.")
+            raise serializers.ValidationError("Supply an existing or complete new request.")
         if new:
             ids = [line["inventory_item"].pk for line in attrs["lines"]]
             if len(ids) != len(set(ids)):

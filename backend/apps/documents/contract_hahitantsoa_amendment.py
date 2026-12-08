@@ -8,6 +8,7 @@ from apps.documents.contract_amendment_common import (
     assert_effective_amendment_base,
     effective_amendment_receipt,
     persist_amendment_lines,
+    revise_proforma_after_amendment,
     validate_amendment_finance,
 )
 from apps.documents.contract_revision_application import inspect_application_candidate
@@ -181,6 +182,9 @@ def apply_hahitantsoa_approved_amendment(
         proof_id=claims["proof_id"],
         signed_pdf_sha256=claims["signed_pdf_sha256"],
         applied_by=actor,
+    )
+    revise_proforma_after_amendment(
+        scope=SCOPE, draft=draft, receipt=receipt, document=document, actor=actor
     )
     AuditEvent.objects.create(
         actor=actor,

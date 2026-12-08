@@ -183,3 +183,56 @@ def persist_amendment_lines(*, scope, draft, candidate, actor):
             for key, value in values.items():
                 setattr(existing, key, value)
             existing.save(update_fields=[*values, "updated_at"])
+
+
+def revise_proforma_after_amendment(*, scope, draft, receipt, document, actor):
+    """Issue a new explicitly linked proforma only after effective amendment application.
+
+    Keep the existing PDF and reference; do not create an invoice or change payment
+    records. Caller owns the transaction, including the application receipt.
+    """
+    from apps.documents.runtime import generate_document_instance_html
+    from apps.documents.services import (
+        create_document_instance_from_hahitantsoa_event_draft,
+        create_document_instance_from_reservation_draft,
+        generate_document_instance_pdf,
+    )
+
+    template_key = f"{scope}.proforma.v1"
+    previous = (
+        draft.document_instances.select_for_update()
+        .filter(
+            template_key=template_key,
+            status__in=("generated", "issued"),
+            pdf_generated_at__isnull=False,
+        )
+        .exclude(pdf_storage_path__isnull=True)
+        .exclude(pdf_storage_path="")
+        .order_by("-created_at", "-id")
+        .first()
+    )
+    if previous is None:
+        return None
+    kwargs = {
+        "template_key": template_key,
+        "actor": actor,
+        "notes": f"Proforma révisé après application de l'avenant {receipt.revision_number - 1}.",
+        "proforma_validity_days": previous.proforma_validity_days,
+        "amendment_sequence": receipt.revision_number - 1,
+        "amendment_source_document_id": document.pk,
+    }
+    if scope == "titan":
+        replacement = create_document_instance_from_reservation_draft(
+            reservation_draft=draft, **kwargs
+        )
+    else:
+        replacement = create_document_instance_from_hahitantsoa_event_draft(
+            event_draft=draft, **kwargs
+        )
+    if previous.document_reference:
+        replacement.document_reference = previous.document_reference
+        replacement.save(update_fields=["document_reference", "updated_at"])
+    generated = generate_document_instance_html(document_instance=replacement, actor=actor)
+    return generate_document_instance_pdf(
+        document_instance=generated.document_instance, actor=actor
+    )

@@ -27,6 +27,12 @@ from apps.documents.models import (
     DocumentInstance,
     UploadedAttachment,
 )
+from apps.documents.runtime import generate_document_instance_html
+from apps.documents.services import (
+    create_document_instance_from_hahitantsoa_event_draft,
+    create_document_instance_from_reservation_draft,
+    generate_document_instance_pdf,
+)
 from apps.hahitantsoa.models import HahitantsoaEventDraft
 from apps.hahitantsoa.services import (
     apply_hahitantsoa_event_draft_amendment_request,
@@ -78,6 +84,20 @@ def test_initial_paper_application_atomic_and_idempotent(
         )
         owner = {"hahitantsoa_event_draft": draft}
         key, kind = "hahitantsoa.contract.v1", "contract"
+    if scope == "titan":
+        proforma = create_document_instance_from_reservation_draft(
+            reservation_draft=draft, template_key="titan.proforma.v1", actor=actor
+        )
+    else:
+        proforma = create_document_instance_from_hahitantsoa_event_draft(
+            event_draft=draft, template_key="hahitantsoa.proforma.v1", actor=actor
+        )
+    generated = generate_document_instance_html(document_instance=proforma, actor=actor)
+    proforma = generate_document_instance_pdf(
+        document_instance=generated.document_instance, actor=actor
+    )
+    original_proforma_digest = proforma.pdf_content_checksum
+
     document = DocumentInstance.objects.create(
         **owner,
         customer=customer,
@@ -215,6 +235,19 @@ def test_initial_paper_application_atomic_and_idempotent(
     with pytest.raises(ValueError, match="Replay"):
         apply_initial_approved_paper_contract(**{**args, "operation_id": uuid4()})
 
+    def assert_revised_proforma(amendment_document_id):
+        original = DocumentInstance.objects.get(pk=proforma.pk)
+        revised = draft.document_instances.get(
+            template_key=f"{scope}.proforma.v1", amendment_sequence=1
+        )
+        assert original.pdf_content_checksum == original_proforma_digest
+        assert original.status in {"generated", "issued"}
+        assert revised.document_reference == original.document_reference
+        assert revised.amendment_source_document_id == amendment_document_id
+        assert revised.pdf_generated_at is not None
+        assert revised.pdf_content_checksum != original_proforma_digest
+        assert not draft.document_instances.filter(template_key=f"{scope}.invoice.v1").exists()
+
     def approve_amendment(candidate, filename):
         content = f"%PDF-1.7\nSynthetic amendment review {filename}\n%%EOF".encode()
         scan = UploadedAttachment(
@@ -303,6 +336,7 @@ def test_initial_paper_application_atomic_and_idempotent(
         )
         assert pending["state"] == "proposed"
         assert pending["request_id"] == str(request.pk)
+        assert draft.document_instances.filter(template_key=f"{scope}.proforma.v1").count() == 1
         reviewed = approve_amendment(amendment, "hahitantsoa-amendment.pdf")
         amend_args = {
             "dossier_id": draft.pk,
@@ -361,6 +395,7 @@ def test_initial_paper_application_atomic_and_idempotent(
         assert projection[str(document.pk)]["state"] == "superseded"
         assert projection[str(request.document_instance_id)]["state"] == "effective"
         assert api.get(workflow_url).data["effective_revision"] == 2
+        assert_revised_proforma(request.document_instance_id)
         assert Payment.objects.count() == 1
         assert InventoryAvailability.objects.filter(is_deleted=False).count() == 0
         assert apply_hahitantsoa_approved_amendment(**amend_args).pk == amended.pk
@@ -392,6 +427,7 @@ def test_initial_paper_application_atomic_and_idempotent(
     assert draft.total_amount == Decimal("100.00")
     assert draft.lines.get(is_deleted=False).quantity == 1
     assert draft.amendments.count() == 0
+    assert draft.document_instances.filter(template_key=f"{scope}.proforma.v1").count() == 1
     assert InventoryAvailability.objects.count() == 0
 
     reviewed = approve_amendment(amendment, "amendment.pdf")
@@ -444,6 +480,7 @@ def test_initial_paper_application_atomic_and_idempotent(
         str(alternative.pk): "obsolete",
     }
     assert api.get(workflow_url).data["effective_revision"] == 2
+    assert_revised_proforma(draft.amendments.get().document_instance_id)
     assert draft.status == "draft"
     assert Payment.objects.count() == 0
     assert InventoryAvailability.objects.count() == 0
