@@ -433,7 +433,9 @@ class ContractRevisionProposal(UUIDModel):
             models.CheckConstraint(
                 condition=(
                     models.Q(reservation_draft__isnull=False, hahitantsoa_event_draft__isnull=True)
-                    | models.Q(reservation_draft__isnull=True, hahitantsoa_event_draft__isnull=False)
+                    | models.Q(
+                        reservation_draft__isnull=True, hahitantsoa_event_draft__isnull=False
+                    )
                 ),
                 name="contract_revision_proposal_single_owner",
             ),

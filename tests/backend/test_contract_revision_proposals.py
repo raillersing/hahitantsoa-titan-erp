@@ -1,7 +1,9 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Barrier
 
 import pytest
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, close_old_connections, connections, transaction
 from django.utils import timezone
 
 from apps.audit.models import AuditEvent
@@ -98,3 +100,47 @@ def test_proposal_and_audit_roll_back_together(actor):
         raise RuntimeError("abort")
     assert ContractRevisionProposal.objects.count() == 0
     assert AuditEvent.objects.filter(action="contract_revision_proposal.created").count() == 0
+
+
+def test_database_rejects_missing_or_double_owner(actor):
+    titan = make_dossier("titan")
+    hahitantsoa = make_dossier("hahitantsoa")
+    for owner in ({}, {"reservation_draft": titan, "hahitantsoa_event_draft": hahitantsoa}):
+        with pytest.raises(IntegrityError), transaction.atomic():
+            ContractRevisionProposal.objects.create(
+                **owner,
+                revision_number=1,
+                canonical_content=b"fixture",
+                content_sha256="a" * 64,
+                created_by=actor,
+            )
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_identical_proposals_create_one_row_and_audit(django_user_model):
+    actor = django_user_model.objects.create_user(username="concurrent-revision", is_staff=True)
+    draft = make_dossier("titan")
+    actor_id, draft_id = actor.pk, draft.pk
+    barrier = Barrier(2)
+
+    def worker():
+        close_old_connections()
+        try:
+            worker_actor = django_user_model.objects.get(pk=actor_id)
+            barrier.wait(timeout=10)
+            return persist_contract_revision_proposal(
+                scope="titan",
+                dossier_id=draft_id,
+                predecessor_id=None,
+                content={"total_amount": "100.00"},
+                actor=worker_actor,
+            ).pk
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [executor.submit(worker) for _ in range(2)]
+        ids = [future.result(timeout=30) for future in futures]
+    assert ids[0] == ids[1]
+    assert ContractRevisionProposal.objects.count() == 1
+    assert AuditEvent.objects.filter(action="contract_revision_proposal.created").count() == 1
