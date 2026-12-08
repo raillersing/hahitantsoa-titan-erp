@@ -7,13 +7,14 @@ policy, protected review record, and atomic business projection remain required.
 import hashlib
 import json
 from dataclasses import dataclass
+from datetime import UTC
 from uuid import UUID
 
+from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
 
 from apps.audit.models import AuditEvent
-from apps.documents.models import UploadedAttachment
 from apps.identity.authorization import capabilities_for_persisted_actor
 from apps.signatures.paper_scan import PaperScanReviewCandidate, PaperScanReviewError
 from apps.signatures.paper_scan_service import inspect_current_paper_scan
@@ -36,12 +37,15 @@ class PaperReviewChecks:
 def paper_review_fingerprint(candidate: PaperScanReviewCandidate) -> str:
     """Bind a displayed candidate to the exact dossier, document and scan bytes."""
     payload = [
-        "titansign-paper-review-v1",
+        "titansign-paper-review-v2",
         candidate.business_scope,
         str(candidate.dossier_id),
         str(candidate.customer_id),
         str(candidate.document_id),
         str(candidate.attachment_id),
+        candidate.generated_at.astimezone(UTC).isoformat(timespec="microseconds"),
+        candidate.valid_until.astimezone(UTC).isoformat(timespec="microseconds"),
+        candidate.uploader_id,
         candidate.original.sha256_hex,
         candidate.original.size_bytes,
         candidate.scan.sha256_hex,
@@ -92,9 +96,19 @@ def record_paper_review_observation(
     elif outcome == "rejected":
         if not isinstance(rejection_reason, str) or rejection_reason not in _REASONS:
             raise PaperScanReviewError(error)
+        failed_check = {
+            "missing_pages": checks.pages_complete,
+            "content_mismatch": checks.content_matches,
+            "signature_missing": checks.signature_present,
+            "identity_uncertain": checks.signer_checked,
+        }
+        if all(values) or failed_check.get(rejection_reason, False):
+            raise PaperScanReviewError(error)
     else:
         raise PaperScanReviewError(error)
 
+    if not isinstance(actor, get_user_model()) or actor.pk is None:
+        raise PermissionDenied("paper_scan_review_access_denied")
     capabilities = capabilities_for_persisted_actor(actor=actor)
     if not capabilities.get("canSensitiveWrite") or not capabilities.get("canViewAudit"):
         raise PermissionDenied("paper_scan_review_access_denied")
@@ -109,25 +123,26 @@ def record_paper_review_observation(
         expected_pdf_sha256=expected_pdf_sha256,
         expected_scan_sha256=expected_scan_sha256,
     )
+    actor_id = actor.pk
+    if candidate.uploader_id is None or candidate.uploader_id == actor_id:
+        raise PermissionDenied("paper_scan_independent_reviewer_required")
     fingerprint = paper_review_fingerprint(candidate)
     if reviewed_fingerprint != fingerprint:
         raise PaperScanReviewError(error)
-
-    attachment = UploadedAttachment.objects.get(pk=candidate.attachment_id)
-    actor_id = actor.pk
-    if attachment.created_by_id is None or attachment.created_by_id == actor_id:
-        raise PermissionDenied("paper_scan_independent_reviewer_required")
     capabilities = capabilities_for_persisted_actor(actor=actor)
     if not capabilities.get("canSensitiveWrite") or not capabilities.get("canViewAudit"):
         raise PermissionDenied("paper_scan_review_access_denied")
 
     metadata = {
-        "version": 1,
+        "version": 2,
         "method": "paper_scan",
         "business_scope": business_scope,
         "dossier_id": str(dossier_id),
         "attachment_id": str(attachment_id),
         "candidate_sha256": fingerprint,
+        "uploader_id": candidate.uploader_id,
+        "generated_at": candidate.generated_at.astimezone(UTC).isoformat(timespec="microseconds"),
+        "valid_until": candidate.valid_until.astimezone(UTC).isoformat(timespec="microseconds"),
         "original_sha256": candidate.original.sha256_hex,
         "scan_sha256": candidate.scan.sha256_hex,
         "outcome": outcome,

@@ -46,6 +46,9 @@ class PaperScanReviewCandidate:
     customer_id: UUID
     document_id: UUID
     attachment_id: UUID
+    generated_at: datetime
+    valid_until: datetime
+    uploader_id: int | None
     original: ArtifactFingerprint
     scan: ArtifactFingerprint
 
@@ -99,13 +102,14 @@ def prepare_paper_scan_review(
         or not _digest(expected_pdf_sha256)
         or document.pdf_content_checksum != expected_pdf_sha256
         or not document.pdf_storage_path
-        or document.pdf_generated_at is None
+        or not isinstance(document.pdf_generated_at, datetime)
+        or not is_aware(document.pdf_generated_at)
         or document.status not in (DocumentInstanceStatus.GENERATED, DocumentInstanceStatus.ISSUED)
         or not isinstance(now, datetime)
         or not is_aware(now)
         or not isinstance(document.valid_until, datetime)
         or not is_aware(document.valid_until)
-        or now >= document.valid_until
+        or not document.pdf_generated_at <= now < document.valid_until
     ):
         raise _reject()
 
@@ -174,6 +178,9 @@ def prepare_paper_scan_review(
         customer_id=document.customer_id,
         document_id=document.pk,
         attachment_id=attachment.pk,
+        generated_at=document.pdf_generated_at,
+        valid_until=document.valid_until,
+        uploader_id=attachment.created_by_id,
         original=original,
         scan=scan,
     )
