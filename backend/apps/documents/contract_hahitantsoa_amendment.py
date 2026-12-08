@@ -43,7 +43,10 @@ def prepare_hahitantsoa_signed_amendment(*, dossier_id, request_id, actor):
     draft = HahitantsoaEventDraft.objects.select_for_update().get(pk=dossier_id)
     receipt = effective_amendment_receipt(scope=SCOPE, draft=draft)
     _, root_id, period = _verify_bound_chain(
-        scope=SCOPE, draft=draft, owner_field="hahitantsoa_event_draft_id", proposal=receipt.proposal
+        scope=SCOPE,
+        draft=draft,
+        owner_field="hahitantsoa_event_draft_id",
+        proposal=receipt.proposal,
     )
     if period != (draft.start_at, draft.end_at):
         raise ValueError("The dossier period differs from the effective contract.")
@@ -72,7 +75,9 @@ def prepare_hahitantsoa_signed_amendment(*, dossier_id, request_id, actor):
 
 
 @transaction.atomic
-def apply_hahitantsoa_approved_amendment(*, dossier_id, proposal_id, review_id, operation_id, actor):
+def apply_hahitantsoa_approved_amendment(
+    *, dossier_id, proposal_id, review_id, operation_id, actor
+):
     require_reservation_sensitive_actor(actor=actor)
     draft = HahitantsoaEventDraft.objects.select_for_update().get(pk=dossier_id)
     proposal = ContractRevisionProposal.objects.get(pk=proposal_id, hahitantsoa_event_draft=draft)

@@ -13,6 +13,10 @@ from rest_framework.test import APIClient
 
 from apps.audit.models import AuditEvent
 from apps.customers.models import Customer
+from apps.documents.contract_hahitantsoa_amendment import (
+    apply_hahitantsoa_approved_amendment,
+    prepare_hahitantsoa_signed_amendment,
+)
 from apps.documents.contract_initial_application import apply_initial_approved_paper_contract
 from apps.documents.contract_revision_binding import generate_initial_render_bound_proposal
 from apps.documents.contract_scan_review import review_paper_contract_scan
@@ -22,9 +26,14 @@ from apps.documents.contract_titan_amendment import (
 )
 from apps.documents.models import ContractRevisionApplication, DocumentInstance, UploadedAttachment
 from apps.hahitantsoa.models import HahitantsoaEventDraft
-from apps.hahitantsoa.services import mark_hahitantsoa_event_draft_contract_signed
+from apps.hahitantsoa.services import (
+    apply_hahitantsoa_event_draft_amendment_request,
+    create_hahitantsoa_event_draft_amendment_request,
+    mark_hahitantsoa_event_draft_contract_signed,
+)
 from apps.inventory.models import InventoryAvailability, InventoryItem
-from apps.payments.models import Payment
+from apps.payments.models import Payment, PaymentMethod
+from apps.payments.services import record_confirmed_deposit
 from apps.reservations.amendments import create_reservation_draft_amendment
 from apps.reservations.confirmation import mark_reservation_draft_contract_signed
 from apps.reservations.models import ReservationDraft, ReservationDraftLine
@@ -189,31 +198,6 @@ def test_initial_paper_application_atomic_and_idempotent(
     with pytest.raises(ValueError, match="Replay"):
         apply_initial_approved_paper_contract(**{**args, "operation_id": uuid4()})
 
-    if scope != "titan":
-        return
-
-    request = {
-        "reason": "Deux articles au lieu d'un",
-        "notes": "",
-        "lines": [{"inventory_item_id": str(item.pk), "quantity": 2, "notes": ""}],
-    }
-    with pytest.raises(ValueError, match="versionné"):
-        create_reservation_draft_amendment(reservation_draft=draft, actor=actor, reason="Bypass")
-    amendment = prepare_titan_signed_amendment(dossier_id=draft.pk, request=request, actor=actor)
-    alternative = prepare_titan_signed_amendment(
-        dossier_id=draft.pk,
-        request={**request, "reason": "Alternative"},
-        actor=actor,
-    )
-    assert amendment.pk != alternative.pk
-    assert amendment.revision_number == 2
-    assert amendment.predecessor_id == proposal.pk
-    draft.refresh_from_db()
-    assert draft.total_amount == Decimal("100.00")
-    assert draft.lines.get(is_deleted=False).quantity == 1
-    assert draft.amendments.count() == 0
-    assert InventoryAvailability.objects.count() == 0
-
     def approve_amendment(candidate, filename):
         content = f"%PDF-1.7\nSynthetic amendment review {filename}\n%%EOF".encode()
         scan = UploadedAttachment(
@@ -242,6 +226,108 @@ def test_initial_paper_application_atomic_and_idempotent(
             review_note="Synthetic amendment fixture.",
             actor=reviewer,
         )
+
+    if scope == "hahitantsoa":
+        recorded = record_confirmed_deposit(
+            actor=actor,
+            hahitantsoa_event_draft=draft,
+            payment_method=PaymentMethod.CASH,
+            amount=Decimal("25.00"),
+            idempotency_key="fixture-hahitantsoa-deposit",
+        )
+        draft.refresh_from_db()
+        assert draft.status == "confirmed"
+        assert recorded.payment.amount == Decimal("25.00")
+        request = create_hahitantsoa_event_draft_amendment_request(
+            event_draft=draft,
+            actor=actor,
+            reason="Changement de salle et tarif négocié",
+            changed_venue_name="Salle annexe",
+            changed_space_rental_amount=Decimal("150.00"),
+        ).amendment_request
+        with pytest.raises(ValueError, match="versionné"):
+            apply_hahitantsoa_event_draft_amendment_request(
+                event_draft=draft, amendment_request=request, actor=actor
+            )
+        amendment = prepare_hahitantsoa_signed_amendment(
+            dossier_id=draft.pk, request_id=request.pk, actor=actor
+        )
+        draft.refresh_from_db()
+        request.refresh_from_db()
+        assert draft.total_amount == Decimal("100.00")
+        assert draft.venue_name != "Salle annexe"
+        assert request.status == "draft"
+        reviewed = approve_amendment(amendment, "hahitantsoa-amendment.pdf")
+        amend_args = {
+            "dossier_id": draft.pk,
+            "proposal_id": amendment.pk,
+            "review_id": reviewed.pk,
+            "operation_id": uuid4(),
+            "actor": actor,
+        }
+        request.changed_space_rental_amount = Decimal("175.00")
+        request.save(update_fields=["changed_space_rental_amount"])
+        with pytest.raises(ValueError, match="request or its base"):
+            apply_hahitantsoa_approved_amendment(**amend_args)
+        request.changed_space_rental_amount = Decimal("150.00")
+        request.save(update_fields=["changed_space_rental_amount"])
+        conflict = HahitantsoaEventDraft.objects.create(
+            customer=customer,
+            event_name="Conflict",
+            venue_name="Salle annexe",
+            start_at=draft.start_at,
+            end_at=draft.end_at,
+            status="confirmed",
+            confirmed_at=timezone.now(),
+            confirmed_by=actor,
+        )
+        with pytest.raises(ValueError, match="venue is unavailable"):
+            apply_hahitantsoa_approved_amendment(**amend_args)
+        conflict.delete()
+        with monkeypatch.context() as patch:
+            patch.setattr(AuditEvent.objects, "create", fail_application_audit)
+            with pytest.raises(RuntimeError, match="fixture rollback"):
+                apply_hahitantsoa_approved_amendment(**amend_args)
+        draft.refresh_from_db()
+        request.refresh_from_db()
+        assert draft.total_amount == Decimal("100.00")
+        assert request.status == "draft"
+        amended = apply_hahitantsoa_approved_amendment(**amend_args)
+        draft.refresh_from_db()
+        request.refresh_from_db()
+        assert amended.predecessor_application_id == receipt.pk
+        assert draft.venue_name == "Salle annexe"
+        assert draft.total_amount == Decimal("150.00")
+        assert draft.required_deposit_amount == Decimal("25.00")
+        assert draft.status == "confirmed"
+        assert request.status == "applied"
+        assert request.document_instance_id is not None
+        assert Payment.objects.count() == 1
+        assert InventoryAvailability.objects.filter(is_deleted=False).count() == 0
+        assert apply_hahitantsoa_approved_amendment(**amend_args).pk == amended.pk
+        return
+
+    request = {
+        "reason": "Deux articles au lieu d'un",
+        "notes": "",
+        "lines": [{"inventory_item_id": str(item.pk), "quantity": 2, "notes": ""}],
+    }
+    with pytest.raises(ValueError, match="versionné"):
+        create_reservation_draft_amendment(reservation_draft=draft, actor=actor, reason="Bypass")
+    amendment = prepare_titan_signed_amendment(dossier_id=draft.pk, request=request, actor=actor)
+    alternative = prepare_titan_signed_amendment(
+        dossier_id=draft.pk,
+        request={**request, "reason": "Alternative"},
+        actor=actor,
+    )
+    assert amendment.pk != alternative.pk
+    assert amendment.revision_number == 2
+    assert amendment.predecessor_id == proposal.pk
+    draft.refresh_from_db()
+    assert draft.total_amount == Decimal("100.00")
+    assert draft.lines.get(is_deleted=False).quantity == 1
+    assert draft.amendments.count() == 0
+    assert InventoryAvailability.objects.count() == 0
 
     reviewed = approve_amendment(amendment, "amendment.pdf")
     other_review = approve_amendment(alternative, "alternative.pdf")
