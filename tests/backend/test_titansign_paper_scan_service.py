@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 from hashlib import sha256
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
@@ -187,3 +188,25 @@ def test_reject_noncanonical_attachment_path(settings, tmp_path, actor):
     attachment.save(update_fields=["file"])
     with pytest.raises(PaperScanReviewError):
         inspect_current_paper_scan(**args)
+
+
+@pytest.mark.parametrize("invalid", ["customer", "type", "expiry", "future_pdf"])
+def test_invalid_metadata_never_opens_private_storage(settings, tmp_path, actor, invalid, monkeypatch):
+    _, doc, attachment, args = fixture(settings, tmp_path, actor)
+    if invalid == "customer":
+        attachment.customer = Customer.objects.create(display_name="Synthetic other customer")
+        attachment.save(update_fields=["customer"])
+    elif invalid == "type":
+        attachment.content_type = "image/png"
+        attachment.save(update_fields=["content_type"])
+    elif invalid == "expiry":
+        doc.valid_until = timezone.now() - timedelta(seconds=1)
+        doc.save(update_fields=["valid_until"])
+    else:
+        doc.pdf_generated_at = timezone.now() + timedelta(days=1)
+        doc.save(update_fields=["pdf_generated_at"])
+    opened = Mock(side_effect=AssertionError("unexpected private read"))
+    monkeypatch.setattr(type(default_storage._wrapped), "open", opened)
+    with pytest.raises(PaperScanReviewError):
+        inspect_current_paper_scan(**args)
+    opened.assert_not_called()
