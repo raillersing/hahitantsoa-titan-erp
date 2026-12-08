@@ -1,0 +1,7 @@
+# TEST ONLY — independent reproducibility evidence
+
+DO NOT MERGE OR DEPLOY. These exact files were previously tested locally, not part of the official tooling. The files are placed under docs/audits on the existing disposable ref solely for independent reproduction. The checker uses supplied facts and is not an authorization boundary, live reservation lock, or proof of branch enforcement.
+
+Reproduce in an isolated temporary directory: `python -m pytest -q test_preflight.py`. Report actual runtime and exit status. Original pytest XML: 37 tests, zero failures/errors/skips, 2.153s, SHA-256 a2dcc8bdc528a51ececcd4bd000c9c01cd69e5b48523a063f728033774945a4b. Original log: 37 passed in 2.15s. These are implementer-reported results, not CI or independent evidence. Exact source blobs: bf0eb0fca2e7c785ed08241da30eadcc4d7ad389 and 4a510c53b299394e05272660b4f0269264093341. No code changed from the original archive.
+
+Concurrent disposable ref exercise: starting head 852aadd9b6eb092e83e669448ac4022099fb6cd3. Two sibling commits submitted via concurrent non-forced update_ref with same expected head: ee3f1b8adef37a19193379aef6663c38580aaf37 succeeded, 57ac4b609e0c3542686f97996eb3c6dd8bbdf3d6 returned generic GraphQL error. Final head verified equal to first candidate before this evidence publication. This is one observed run; non-fast-forward protection may also explain rejection, not proof of general CAS linearizability or live scope locking. No test of main or integration permissions. No merge, no app code, no CI change.

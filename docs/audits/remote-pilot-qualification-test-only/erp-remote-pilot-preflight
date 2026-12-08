@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Read-only decision check for a trusted qualification snapshot; not an access-control boundary."""
+import json
+import re
+import sys
+from datetime import datetime
+from pathlib import PurePosixPath
+
+SHA = re.compile(r"[0-9a-f]{40}\Z")
+REPO = "raillersing/hahitantsoa-titan-erp"
+GATE_NAMES = {"scope", "diff", "docs", "profile", "backend", "frontend", "security", "migration", "finance", "browser", "ci", "review"}
+STATES = {"PASS", "FAIL", "NOT_RUN", "NOT_APPLICABLE", "SKIPPED"}
+
+
+def paths(value):
+    if not isinstance(value, list) or any(type(p) is not str for p in value):
+        raise ValueError("invalid paths")
+    for p in value:
+        if (not p or p.startswith("/") or "\\" in p or str(PurePosixPath(p)) != p
+                or any(part in {".", ".."} for part in p.split("/"))
+                or any(ch in p for ch in "*?[]\n\r\x00")):
+            raise ValueError("nonliteral or unsafe path")
+    if len(set(value)) != len(value):
+        raise ValueError("duplicate paths")
+    return set(value)
+
+
+def overlap(left, right):
+    return any(a == b or a.startswith(b + "/") or b.startswith(a + "/")
+               for a in left for b in right)
+
+
+def secret_path(path):
+    parts = path.lower().split("/")
+    return any(p == ".env" or p.startswith(".env.") or p in {"secrets", ".ssh", ".git"}
+               or p.endswith((".pem", ".key", ".p12", ".pfx")) for p in parts)
+
+
+def check(s):
+    """Return reason codes. Inputs must be independently attested, not caller claims."""
+    reasons = []
+    try:
+        if not isinstance(s, dict):
+            return ["invalid_snapshot"]
+        if s.get("repository") != REPO:
+            reasons.append("wrong_repository")
+        if s.get("profile_state") != "ACTIVE" or s.get("protection_verified") is not True:
+            reasons.append("unqualified_or_unprotected")
+        if s.get("local_scopes_reconciled") is not True:
+            reasons.append("unknown_local_scope")
+        if s.get("operation") not in {"publish_draft", "ready_for_review"}:
+            reasons.append("forbidden_operation")
+        if s.get("force") is not False or s.get("production_access") is not False or s.get("secret_access") is not False:
+            reasons.append("forbidden_force_or_access")
+        r = s["reservation"]
+        if (r.get("active") is not True or r.get("human_granted") is not True
+                or r.get("owner") != s.get("actor") or r.get("task_id") != s.get("task_id")
+                or not all(type(r.get(k)) is str and r[k].strip() for k in ("id", "owner", "task_id"))):
+            reasons.append("no_valid_reservation")
+        checked = datetime.fromisoformat(s["checked_at"])
+        expires = datetime.fromisoformat(r["expires_at"])
+        if checked.utcoffset() is None or expires.utcoffset() is None or checked >= expires:
+            reasons.append("expired_or_undated_reservation")
+        branch = s.get("branch")
+        if (type(branch) is not str or not branch.startswith(("feat/", "fix/", "docs/", "chore/"))
+                or branch != r.get("branch")):
+            reasons.append("protected_or_unreserved_ref")
+        if not all(type(s.get(k)) is str and SHA.fullmatch(s[k]) for k in ("base", "live_base", "expected_head", "live_head")):
+            reasons.append("invalid_sha")
+        if s.get("base") != s.get("live_base") or s.get("base") != r.get("base"):
+            reasons.append("stale_base")
+        if s.get("expected_head") != s.get("live_head") or s.get("expected_head") != r.get("head") or s.get("cas_available") is not True:
+            reasons.append("stale_head_or_no_cas")
+        changed = paths(s["changed_paths"])
+        allowed = paths(r["allowed_paths"])
+        forbidden = paths(r["forbidden_paths"])
+        if not changed or not changed <= allowed or overlap(changed, forbidden) or any(secret_path(p) for p in changed):
+            reasons.append("out_of_scope_or_secret_path")
+        others = s["other_active_scopes"]
+        if not isinstance(others, list):
+            raise ValueError("invalid other scopes")
+        if any(overlap(allowed, paths(scope)) for scope in others):
+            reasons.append("overlapping_reservation")
+        required = s["required_gates"]
+        gates = s["gates"]
+        if (not isinstance(required, list) or not {"scope", "diff"} <= set(required)
+                or not set(required) <= GATE_NAMES or not isinstance(gates, dict)
+                or set(required) != set(r["required_gates"]) or len(required) != len(set(required))):
+            raise ValueError("invalid gate matrix")
+        for name in required:
+            gate = gates.get(name)
+            if not isinstance(gate, dict) or gate.get("observed") not in STATES or gate.get("reported") != gate.get("observed"):
+                reasons.append("missing_or_misreported_gate:" + name)
+                continue
+            if name in {"scope", "diff"} or s.get("operation") == "ready_for_review":
+                if gate["observed"] != "PASS":
+                    reasons.append("required_gate_not_pass:" + name)
+            elif gate["observed"] not in {"PASS", "NOT_RUN"}:
+                reasons.append("invalid_draft_gate:" + name)
+        if s.get("operation") == "ready_for_review":
+            if (not {"ci", "review"} <= set(required) or not s.get("reviewer") or s.get("reviewer") == s.get("actor")
+                    or s.get("independent_review_verified") is not True):
+                reasons.append("missing_independent_review")
+    except (KeyError, TypeError, ValueError, AttributeError):
+        reasons.append("invalid_snapshot")
+    return reasons
+
+
+def main():
+    try:
+        s = json.load(sys.stdin)
+        reasons = check(s)
+    except (ValueError, TypeError):
+        reasons = ["invalid_json"]
+    print(json.dumps({"decision": "BLOCK" if reasons else "ALLOW_CANDIDATE_ONLY", "reasons": reasons}))
+    return 1 if reasons else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
