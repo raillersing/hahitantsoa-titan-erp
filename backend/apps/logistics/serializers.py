@@ -92,6 +92,8 @@ class LogisticsEventSerializer(serializers.ModelSerializer):
             "signed_by_client_name",
             "signed_by",
             "signed_at",
+            "contract_revision_application",
+            "correction_kind",
             "item_lines",
             "created_at",
             "updated_at",
@@ -114,6 +116,8 @@ class LogisticsEventSerializer(serializers.ModelSerializer):
             "signed_by_client_name",
             "signed_by",
             "signed_at",
+            "contract_revision_application",
+            "correction_kind",
             "dossier_reference",
             "customer_name",
             "delivery_note_reference",
@@ -244,3 +248,23 @@ class LogisticsEventSignatureUpdateSerializer(serializers.Serializer):
                 "signature_exception_reason is required when signature_status is 'exception'."
             )
         return attrs
+
+
+class AmendmentComplementaryOutboundSerializer(serializers.Serializer):
+    application_id = serializers.UUIDField()
+    scheduled_at = serializers.DateTimeField(required=False, allow_null=True)
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+class AmendmentCorrectiveReturnLineSerializer(serializers.Serializer):
+    inventory_item_id = serializers.UUIDField()
+    conforming_quantity = serializers.IntegerField(min_value=0)
+    breakage_quantity = serializers.IntegerField(min_value=0, default=0)
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+class AmendmentCorrectiveReturnSerializer(serializers.Serializer):
+    application_id = serializers.UUIDField()
+    scheduled_at = serializers.DateTimeField(required=False, allow_null=True)
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
+    lines = AmendmentCorrectiveReturnLineSerializer(many=True, required=False)

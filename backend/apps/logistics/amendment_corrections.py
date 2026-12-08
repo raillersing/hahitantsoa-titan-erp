@@ -1,0 +1,679 @@
+"""Transactional SYNC-04 post-dispatch logistics corrections for applied contract amendments.
+
+Supports:
+- Complementary outbound dispatches when a signed amendment increases quantities or adds items
+  after stock has already been dispatched.
+- Corrective returns when a signed amendment reduces quantities or removes items after dispatch,
+  recording both conforming reintegration and canonical breakage (casse) while preserving stock
+  truth, strict lock ordering, DB-backed idempotency, and on-commit audit events.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass
+from uuid import UUID
+
+from django.db import IntegrityError, transaction
+from django.db.models import Sum
+from django.utils import timezone
+
+from apps.audit.services import record_audit_event_on_commit
+from apps.documents.models import ContractRevisionApplication
+from apps.hahitantsoa.models import HahitantsoaEventDraft, HahitantsoaEventDraftLine
+from apps.inventory.models import (
+    InventoryItem,
+    InventoryReturnOperation,
+    InventoryReturnOperationLine,
+    InventoryReturnOperationLineConditionStatus,
+    InventoryReturnOperationStatus,
+    InventoryStockMovement,
+    InventoryStockMovementType,
+)
+from apps.inventory.services import (
+    create_inventory_stock_movement,
+    get_current_inventory_stock,
+)
+from apps.inventory.stock_alerts import reconcile_inventory_stock_alerts
+from apps.logistics.models import (
+    LogisticsAmendmentCorrectionKind,
+    LogisticsEvent,
+    LogisticsEventItemLine,
+    LogisticsEventStatus,
+    LogisticsEventType,
+    LogisticsOperationKind,
+)
+from apps.logistics.services import LogisticsServiceError, _require_logistics_actor
+from apps.reservations.models import ReservationDraft, ReservationDraftLine
+
+AMENDMENT_LOGISTICS_INVALID_SCOPE = "amendment_logistics_invalid_scope"
+AMENDMENT_LOGISTICS_DOSSIER_CLOSED = "amendment_logistics_dossier_closed"
+AMENDMENT_LOGISTICS_INVALID_APPLICATION = "amendment_logistics_invalid_application"
+AMENDMENT_LOGISTICS_NO_PRIOR_DISPATCH = "amendment_logistics_no_prior_dispatch"
+AMENDMENT_LOGISTICS_NO_COMPLEMENTARY_OUTBOUND = "amendment_logistics_no_complementary_outbound"
+AMENDMENT_LOGISTICS_NO_CORRECTIVE_RETURN = "amendment_logistics_no_corrective_return"
+AMENDMENT_LOGISTICS_INSUFFICIENT_STOCK = "amendment_logistics_insufficient_stock"
+AMENDMENT_LOGISTICS_INVALID_RETURN_BREAKDOWN = "amendment_logistics_invalid_return_breakdown"
+
+
+@dataclass(frozen=True)
+class AmendmentLogisticsCorrectionResult:
+    correction_kind: str
+    logistics_event: LogisticsEvent
+    stock_movements: tuple[InventoryStockMovement, ...]
+    return_operation: InventoryReturnOperation | None = None
+    replayed: bool = False
+
+
+def _resolve_scope(scope: str):
+    if scope == "titan":
+        return ReservationDraft, "reservation_draft"
+    if scope == "hahitantsoa":
+        return HahitantsoaEventDraft, "hahitantsoa_event_draft"
+    raise LogisticsServiceError(
+        "Périmètre logistique invalide.", code=AMENDMENT_LOGISTICS_INVALID_SCOPE
+    )
+
+
+def _assert_dossier_open(*, scope: str, draft) -> None:
+    if draft.is_deleted:
+        raise LogisticsServiceError(
+            "Le dossier est supprimé.", code=AMENDMENT_LOGISTICS_INVALID_APPLICATION
+        )
+    if scope == "titan":
+        from apps.reservations.closeout import is_reservation_closed
+
+        if is_reservation_closed(draft.pk):
+            raise LogisticsServiceError(
+                "Ce dossier est clôturé. Aucune correction logistique n'est autorisée.",
+                code=AMENDMENT_LOGISTICS_DOSSIER_CLOSED,
+            )
+    else:
+        from apps.hahitantsoa.closeout import is_hahitantsoa_event_closed
+
+        if is_hahitantsoa_event_closed(draft.pk):
+            raise LogisticsServiceError(
+                "Cet événement est clôturé. Aucune correction logistique n'est autorisée.",
+                code=AMENDMENT_LOGISTICS_DOSSIER_CLOSED,
+            )
+
+
+def _require_effective_amendment_application(*, scope: str, draft, application_id):
+    _, owner_field = _resolve_scope(scope)
+    owner_filter = {f"{owner_field}_id": draft.pk}
+    application = (
+        ContractRevisionApplication.objects.select_for_update()
+        .filter(pk=application_id, **owner_filter)
+        .first()
+    )
+    if application is None or application.revision_number <= 1:
+        raise LogisticsServiceError(
+            "Un avenant contractuel appliqué est requis pour une correction logistique.",
+            code=AMENDMENT_LOGISTICS_INVALID_APPLICATION,
+        )
+    latest = (
+        ContractRevisionApplication.objects.filter(**owner_filter)
+        .order_by("-revision_number")
+        .first()
+    )
+    if latest is None or latest.pk != application.pk:
+        raise LogisticsServiceError(
+            "Seule la révision contractuelle effective courante peut être corrigée.",
+            code=AMENDMENT_LOGISTICS_INVALID_APPLICATION,
+        )
+    return application
+
+
+def _target_material_quantities(*, scope: str, draft) -> dict[UUID, int]:
+    totals: dict[UUID, int] = defaultdict(int)
+    if scope == "titan":
+        rows = (
+            ReservationDraftLine.objects.filter(
+                reservation_draft=draft,
+                is_deleted=False,
+                inventory_item__isnull=False,
+            )
+            .values("inventory_item_id")
+            .annotate(total_qty=Sum("quantity"))
+        )
+    else:
+        rows = (
+            HahitantsoaEventDraftLine.objects.filter(
+                event_draft=draft,
+                is_deleted=False,
+                inventory_item__isnull=False,
+            )
+            .values("inventory_item_id")
+            .annotate(total_qty=Sum("quantity"))
+        )
+    for row in rows:
+        qty = int(row["total_qty"] or 0)
+        if qty > 0:
+            totals[row["inventory_item_id"]] += qty
+    return dict(totals)
+
+
+def _physical_dispatch_snapshot(*, scope: str, draft) -> tuple[bool, dict[UUID, int]]:
+    _, owner_field = _resolve_scope(scope)
+    owner_filter = {f"{owner_field}_id": draft.pk}
+
+    outbound_rows = (
+        InventoryStockMovement.objects.filter(
+            **owner_filter,
+            movement_type=InventoryStockMovementType.OUTBOUND_DELIVERY,
+        )
+        .values("inventory_item_id")
+        .annotate(total_qty=Sum("quantity"))
+    )
+    dispatched: dict[UUID, int] = {}
+    for row in outbound_rows:
+        qty = int(row["total_qty"] or 0)
+        if qty > 0:
+            dispatched[row["inventory_item_id"]] = qty
+
+    has_prior_dispatch = bool(dispatched)
+
+    # Account for validated return operations (conforming + breakage = expected_quantity)
+    # plus any standalone inbound returns not tied to a return operation.
+    returned: dict[UUID, int] = defaultdict(int)
+    return_line_rows = (
+        InventoryReturnOperationLine.objects.filter(
+            **{f"return_operation__{owner_field}_id": draft.pk},
+            return_operation__status=InventoryReturnOperationStatus.VALIDATED,
+        )
+        .values("inventory_item_id")
+        .annotate(total_qty=Sum("expected_quantity"))
+    )
+    for row in return_line_rows:
+        returned[row["inventory_item_id"]] += int(row["total_qty"] or 0)
+
+    standalone_return_rows = (
+        InventoryStockMovement.objects.filter(
+            **owner_filter,
+            movement_type=InventoryStockMovementType.INBOUND_RETURN,
+            return_operation__isnull=True,
+        )
+        .values("inventory_item_id")
+        .annotate(total_qty=Sum("quantity"))
+    )
+    for row in standalone_return_rows:
+        returned[row["inventory_item_id"]] += int(row["total_qty"] or 0)
+
+    net_dispatched: dict[UUID, int] = {}
+    for item_id in dispatched.keys() | returned.keys():
+        net_qty = max(dispatched.get(item_id, 0) - returned.get(item_id, 0), 0)
+        if net_qty > 0:
+            net_dispatched[item_id] = net_qty
+    return has_prior_dispatch, net_dispatched
+
+
+def compute_post_dispatch_amendment_deltas(*, scope: str, draft) -> dict:
+    """Compute post-dispatch material deltas between effective contract lines and physical stock."""
+    _, owner_field = _resolve_scope(scope)
+    owner_filter = {f"{owner_field}_id": draft.pk}
+    latest = (
+        ContractRevisionApplication.objects.filter(**owner_filter)
+        .order_by("-revision_number")
+        .first()
+    )
+    target = _target_material_quantities(scope=scope, draft=draft)
+    has_prior_dispatch, net_dispatched = _physical_dispatch_snapshot(scope=scope, draft=draft)
+
+    item_ids = sorted(target.keys() | net_dispatched.keys())
+    items_by_id = InventoryItem.objects.in_bulk(item_ids)
+
+    complementary_outbound: list[dict] = []
+    corrective_return: list[dict] = []
+    for item_id in item_ids:
+        target_qty = target.get(item_id, 0)
+        dispatched_qty = net_dispatched.get(item_id, 0)
+        delta = target_qty - dispatched_qty
+        item = items_by_id.get(item_id)
+        item_name = item.name if item is not None else str(item_id)
+        if delta > 0:
+            complementary_outbound.append(
+                {
+                    "inventory_item_id": item_id,
+                    "inventory_item_name": item_name,
+                    "target_quantity": target_qty,
+                    "net_dispatched_quantity": dispatched_qty,
+                    "quantity": delta,
+                }
+            )
+        elif delta < 0:
+            corrective_return.append(
+                {
+                    "inventory_item_id": item_id,
+                    "inventory_item_name": item_name,
+                    "target_quantity": target_qty,
+                    "net_dispatched_quantity": dispatched_qty,
+                    "quantity": abs(delta),
+                }
+            )
+
+    return {
+        "scope": scope,
+        "dossier_id": draft.pk,
+        "effective_application_id": latest.pk if latest is not None else None,
+        "effective_revision_number": latest.revision_number if latest is not None else None,
+        "has_prior_dispatch": has_prior_dispatch,
+        "complementary_outbound_lines": complementary_outbound,
+        "corrective_return_lines": corrective_return,
+    }
+
+
+def _replayed_outbound_result(
+    *, event: LogisticsEvent, application: ContractRevisionApplication
+) -> AmendmentLogisticsCorrectionResult:
+    movements = tuple(
+        InventoryStockMovement.objects.filter(
+            source_label=f"amendment_complementary_outbound:{application.pk}",
+            movement_type=InventoryStockMovementType.OUTBOUND_DELIVERY,
+        ).order_by("created_at", "id")
+    )
+    return AmendmentLogisticsCorrectionResult(
+        correction_kind=LogisticsAmendmentCorrectionKind.COMPLEMENTARY_OUTBOUND,
+        logistics_event=event,
+        stock_movements=movements,
+        return_operation=None,
+        replayed=True,
+    )
+
+
+def _replayed_return_result(*, event: LogisticsEvent) -> AmendmentLogisticsCorrectionResult:
+    return_operation = (
+        InventoryReturnOperation.objects.filter(logistics_event=event)
+        .prefetch_related("lines")
+        .first()
+    )
+    movements = (
+        tuple(
+            InventoryStockMovement.objects.filter(return_operation=return_operation).order_by(
+                "created_at", "id"
+            )
+        )
+        if return_operation is not None
+        else ()
+    )
+    return AmendmentLogisticsCorrectionResult(
+        correction_kind=LogisticsAmendmentCorrectionKind.CORRECTIVE_RETURN,
+        logistics_event=event,
+        stock_movements=movements,
+        return_operation=return_operation,
+        replayed=True,
+    )
+
+
+@transaction.atomic
+def execute_complementary_outbound_for_amendment(
+    *,
+    scope: str,
+    dossier_id,
+    application_id,
+    actor: object | None,
+    scheduled_at=None,
+    notes: str = "",
+) -> AmendmentLogisticsCorrectionResult:
+    """Execute (or idempotently replay) a post-dispatch complementary outbound for an amendment."""
+    _require_logistics_actor(actor=actor)
+    model, owner_field = _resolve_scope(scope)
+    draft = model.objects.select_for_update().get(pk=dossier_id)
+    _assert_dossier_open(scope=scope, draft=draft)
+    application = _require_effective_amendment_application(
+        scope=scope, draft=draft, application_id=application_id
+    )
+
+    existing = (
+        LogisticsEvent.objects.select_for_update()
+        .filter(
+            contract_revision_application=application,
+            correction_kind=LogisticsAmendmentCorrectionKind.COMPLEMENTARY_OUTBOUND,
+        )
+        .first()
+    )
+    if existing is not None:
+        return _replayed_outbound_result(event=existing, application=application)
+
+    deltas = compute_post_dispatch_amendment_deltas(scope=scope, draft=draft)
+    if not deltas["has_prior_dispatch"]:
+        raise LogisticsServiceError(
+            "Aucune sortie de stock initiale n'a encore été effectuée pour ce dossier.",
+            code=AMENDMENT_LOGISTICS_NO_PRIOR_DISPATCH,
+        )
+    outbound_lines = deltas["complementary_outbound_lines"]
+    if not outbound_lines:
+        raise LogisticsServiceError(
+            "Aucune sortie complémentaire n'est nécessaire pour cet avenant.",
+            code=AMENDMENT_LOGISTICS_NO_COMPLEMENTARY_OUTBOUND,
+        )
+
+    item_ids = sorted(line["inventory_item_id"] for line in outbound_lines)
+    locked_items = {
+        item.id: item
+        for item in InventoryItem.objects.select_for_update().filter(id__in=item_ids).order_by("id")
+    }
+    for line in outbound_lines:
+        item = locked_items[line["inventory_item_id"]]
+        current_stock = get_current_inventory_stock(inventory_item_id=item.id)
+        if current_stock < line["quantity"]:
+            raise LogisticsServiceError(
+                (
+                    f"Stock insuffisant pour la sortie complémentaire de {item.name} : "
+                    f"{current_stock} disponible(s) pour {line['quantity']} requis."
+                ),
+                code=AMENDMENT_LOGISTICS_INSUFFICIENT_STOCK,
+            )
+
+    effective_at = scheduled_at or timezone.now()
+    event_notes = notes.strip() or (
+        f"Sortie complémentaire suite à l'avenant signé (révision {application.revision_number})."
+    )
+    try:
+        with transaction.atomic():
+            event = LogisticsEvent.objects.create(
+                **{owner_field: draft},
+                event_type=LogisticsEventType.DELIVERY,
+                operation=LogisticsOperationKind.OUTBOUND,
+                status=LogisticsEventStatus.COMPLETED,
+                scheduled_at=effective_at,
+                executed_at=effective_at,
+                notes=event_notes,
+                contract_revision_application=application,
+                correction_kind=LogisticsAmendmentCorrectionKind.COMPLEMENTARY_OUTBOUND,
+                created_by=actor,
+                updated_by=actor,
+            )
+    except IntegrityError:
+        concurrent_event = LogisticsEvent.objects.get(
+            contract_revision_application=application,
+            correction_kind=LogisticsAmendmentCorrectionKind.COMPLEMENTARY_OUTBOUND,
+        )
+        return _replayed_outbound_result(event=concurrent_event, application=application)
+
+    source_label = f"amendment_complementary_outbound:{application.pk}"
+    movements: list[InventoryStockMovement] = []
+    for line in outbound_lines:
+        item = locked_items[line["inventory_item_id"]]
+        LogisticsEventItemLine.objects.create(
+            logistics_event=event,
+            inventory_item=item,
+            quantity=line["quantity"],
+            notes=event_notes,
+            created_by=actor,
+            updated_by=actor,
+        )
+        movement = create_inventory_stock_movement(
+            actor=actor,
+            inventory_item=item,
+            **{owner_field: draft},
+            movement_type=InventoryStockMovementType.OUTBOUND_DELIVERY,
+            quantity=line["quantity"],
+            source_label=source_label,
+            notes=event_notes,
+            effective_at=effective_at,
+            _reconcile_alerts=False,
+        )
+        movements.append(movement)
+
+    reconcile_inventory_stock_alerts(item_ids=item_ids)
+
+    record_audit_event_on_commit(
+        actor=actor,
+        action="logistics.amendment_complementary_outbound_executed",
+        target_type="logistics_event",
+        target_id=str(event.pk),
+        metadata={
+            "scope": scope,
+            "dossier_id": str(draft.pk),
+            "contract_revision_application_id": str(application.pk),
+            "revision_number": application.revision_number,
+            "line_count": len(outbound_lines),
+            "total_quantity": sum(line["quantity"] for line in outbound_lines),
+        },
+    )
+    return AmendmentLogisticsCorrectionResult(
+        correction_kind=LogisticsAmendmentCorrectionKind.COMPLEMENTARY_OUTBOUND,
+        logistics_event=event,
+        stock_movements=tuple(movements),
+        return_operation=None,
+        replayed=False,
+    )
+
+
+def _normalize_corrective_return_breakdown(
+    *, return_lines: list[dict], requested_lines: list[dict] | None
+) -> dict[UUID, tuple[int, int, str]]:
+    expected_by_item = {line["inventory_item_id"]: line["quantity"] for line in return_lines}
+    if not requested_lines:
+        return {item_id: (qty, 0, "") for item_id, qty in expected_by_item.items()}
+
+    normalized: dict[UUID, tuple[int, int, str]] = {}
+    for entry in requested_lines:
+        raw_item_id = entry.get("inventory_item_id")
+        try:
+            item_id = raw_item_id if isinstance(raw_item_id, UUID) else UUID(str(raw_item_id))
+        except (TypeError, ValueError) as error:
+            raise LogisticsServiceError(
+                "Identifiant d'article invalide dans le détail du retour correctif.",
+                code=AMENDMENT_LOGISTICS_INVALID_RETURN_BREAKDOWN,
+            ) from error
+        if item_id not in expected_by_item:
+            raise LogisticsServiceError(
+                "Le détail du retour correctif contient un article non attendu.",
+                code=AMENDMENT_LOGISTICS_INVALID_RETURN_BREAKDOWN,
+            )
+        if item_id in normalized:
+            raise LogisticsServiceError(
+                "Un article apparaît en double dans le détail du retour correctif.",
+                code=AMENDMENT_LOGISTICS_INVALID_RETURN_BREAKDOWN,
+            )
+        conforming = entry.get("conforming_quantity", 0)
+        breakage = entry.get("breakage_quantity", 0)
+        if (
+            isinstance(conforming, bool)
+            or isinstance(breakage, bool)
+            or not isinstance(conforming, int)
+            or not isinstance(breakage, int)
+            or conforming < 0
+            or breakage < 0
+        ):
+            raise LogisticsServiceError(
+                "Les quantités conformes et de casse doivent être des entiers positifs ou nuls.",
+                code=AMENDMENT_LOGISTICS_INVALID_RETURN_BREAKDOWN,
+            )
+        expected_qty = expected_by_item[item_id]
+        if conforming + breakage != expected_qty:
+            raise LogisticsServiceError(
+                (
+                    f"La somme conforme ({conforming}) + casse ({breakage}) doit égaler "
+                    f"la quantité attendue ({expected_qty})."
+                ),
+                code=AMENDMENT_LOGISTICS_INVALID_RETURN_BREAKDOWN,
+            )
+        normalized[item_id] = (conforming, breakage, (entry.get("notes") or "").strip())
+
+    if set(normalized.keys()) != set(expected_by_item.keys()):
+        raise LogisticsServiceError(
+            "Chaque article en retour correctif doit être détaillé.",
+            code=AMENDMENT_LOGISTICS_INVALID_RETURN_BREAKDOWN,
+        )
+    return normalized
+
+
+@transaction.atomic
+def execute_corrective_return_for_amendment(
+    *,
+    scope: str,
+    dossier_id,
+    application_id,
+    actor: object | None,
+    scheduled_at=None,
+    notes: str = "",
+    lines: list[dict] | None = None,
+) -> AmendmentLogisticsCorrectionResult:
+    """Execute (or idempotently replay) a post-dispatch corrective return for an amendment."""
+    _require_logistics_actor(actor=actor)
+    model, owner_field = _resolve_scope(scope)
+    draft = model.objects.select_for_update().get(pk=dossier_id)
+    _assert_dossier_open(scope=scope, draft=draft)
+    application = _require_effective_amendment_application(
+        scope=scope, draft=draft, application_id=application_id
+    )
+
+    existing = (
+        LogisticsEvent.objects.select_for_update()
+        .filter(
+            contract_revision_application=application,
+            correction_kind=LogisticsAmendmentCorrectionKind.CORRECTIVE_RETURN,
+        )
+        .first()
+    )
+    if existing is not None:
+        return _replayed_return_result(event=existing)
+
+    deltas = compute_post_dispatch_amendment_deltas(scope=scope, draft=draft)
+    if not deltas["has_prior_dispatch"]:
+        raise LogisticsServiceError(
+            "Aucune sortie de stock initiale n'a encore été effectuée pour ce dossier.",
+            code=AMENDMENT_LOGISTICS_NO_PRIOR_DISPATCH,
+        )
+    return_lines = deltas["corrective_return_lines"]
+    if not return_lines:
+        raise LogisticsServiceError(
+            "Aucun retour correctif n'est nécessaire pour cet avenant.",
+            code=AMENDMENT_LOGISTICS_NO_CORRECTIVE_RETURN,
+        )
+
+    breakdown = _normalize_corrective_return_breakdown(
+        return_lines=return_lines, requested_lines=lines
+    )
+
+    item_ids = sorted(line["inventory_item_id"] for line in return_lines)
+    locked_items = {
+        item.id: item
+        for item in InventoryItem.objects.select_for_update().filter(id__in=item_ids).order_by("id")
+    }
+
+    effective_at = scheduled_at or timezone.now()
+    event_notes = notes.strip() or (
+        f"Retour correctif suite à l'avenant signé (révision {application.revision_number})."
+    )
+    try:
+        with transaction.atomic():
+            event = LogisticsEvent.objects.create(
+                **{owner_field: draft},
+                event_type=LogisticsEventType.PICKUP,
+                operation=LogisticsOperationKind.RETURN,
+                status=LogisticsEventStatus.COMPLETED,
+                scheduled_at=effective_at,
+                executed_at=effective_at,
+                notes=event_notes,
+                contract_revision_application=application,
+                correction_kind=LogisticsAmendmentCorrectionKind.CORRECTIVE_RETURN,
+                created_by=actor,
+                updated_by=actor,
+            )
+    except IntegrityError:
+        concurrent_event = LogisticsEvent.objects.get(
+            contract_revision_application=application,
+            correction_kind=LogisticsAmendmentCorrectionKind.CORRECTIVE_RETURN,
+        )
+        return _replayed_return_result(event=concurrent_event)
+
+    return_operation = InventoryReturnOperation.objects.create(
+        **{owner_field: draft},
+        logistics_event=event,
+        status=InventoryReturnOperationStatus.VALIDATED,
+        notes=event_notes,
+        idempotency_key=f"sync04-corrective-return:{application.pk}",
+        validated_at=effective_at,
+        validated_by=actor,
+        created_by=actor,
+        updated_by=actor,
+    )
+
+    movements: list[InventoryStockMovement] = []
+    total_conforming = 0
+    total_breakage = 0
+    for line in return_lines:
+        item = locked_items[line["inventory_item_id"]]
+        conforming_qty, breakage_qty, line_notes = breakdown[item.id]
+        expected_qty = line["quantity"]
+        total_conforming += conforming_qty
+        total_breakage += breakage_qty
+
+        LogisticsEventItemLine.objects.create(
+            logistics_event=event,
+            inventory_item=item,
+            quantity=expected_qty,
+            notes=line_notes or event_notes,
+            created_by=actor,
+            updated_by=actor,
+        )
+        if breakage_qty == 0:
+            condition = InventoryReturnOperationLineConditionStatus.INTACT
+        elif conforming_qty == 0:
+            condition = InventoryReturnOperationLineConditionStatus.BREAKAGE
+        else:
+            condition = InventoryReturnOperationLineConditionStatus.MIXED
+
+        op_line = InventoryReturnOperationLine(
+            return_operation=return_operation,
+            inventory_item=item,
+            expected_quantity=expected_qty,
+            conforming_quantity=conforming_qty,
+            breakage_quantity=breakage_qty,
+            returned_quantity=expected_qty,
+            damaged_quantity=breakage_qty,
+            missing_quantity=0,
+            condition_status=condition,
+            notes=line_notes or event_notes,
+            created_by=actor,
+            updated_by=actor,
+        )
+        op_line.full_clean()
+        op_line.save()
+
+        # Canonical stock truth: only conforming units re-enter available stock;
+        # breakage (casse) stays out of stock without a second outbound movement.
+        if conforming_qty > 0:
+            movement = create_inventory_stock_movement(
+                actor=actor,
+                inventory_item=item,
+                **{owner_field: draft},
+                return_operation=return_operation,
+                return_operation_line=op_line,
+                movement_type=InventoryStockMovementType.INBOUND_RETURN,
+                quantity=conforming_qty,
+                source_label=f"amendment_corrective_return:{application.pk}",
+                notes=line_notes or event_notes,
+                effective_at=effective_at,
+                _reconcile_alerts=False,
+            )
+            movements.append(movement)
+
+    reconcile_inventory_stock_alerts(item_ids=item_ids)
+
+    record_audit_event_on_commit(
+        actor=actor,
+        action="logistics.amendment_corrective_return_executed",
+        target_type="logistics_event",
+        target_id=str(event.pk),
+        metadata={
+            "scope": scope,
+            "dossier_id": str(draft.pk),
+            "contract_revision_application_id": str(application.pk),
+            "revision_number": application.revision_number,
+            "return_operation_id": str(return_operation.pk),
+            "total_expected": total_conforming + total_breakage,
+            "total_conforming": total_conforming,
+            "total_breakage": total_breakage,
+        },
+    )
+    return AmendmentLogisticsCorrectionResult(
+        correction_kind=LogisticsAmendmentCorrectionKind.CORRECTIVE_RETURN,
+        logistics_event=event,
+        stock_movements=tuple(movements),
+        return_operation=return_operation,
+        replayed=False,
+    )

@@ -1,6 +1,9 @@
 from django.urls import path
 
 from .views import (
+    LogisticsAmendmentComplementaryOutboundAPIView,
+    LogisticsAmendmentCorrectiveReturnAPIView,
+    LogisticsAmendmentDeltasAPIView,
     LogisticsEventCompletePassationAPIView,
     LogisticsEventCreateAPIView,
     LogisticsEventItemLineAddAPIView,
@@ -61,5 +64,20 @@ urlpatterns = [
         "events/<uuid:id>/signature/",
         LogisticsEventSignatureUpdateAPIView.as_view(),
         name="logistics-event-signature-update",
+    ),
+    path(
+        "amendment-corrections/<str:scope>/<uuid:dossier_id>/",
+        LogisticsAmendmentDeltasAPIView.as_view(),
+        name="logistics-amendment-deltas",
+    ),
+    path(
+        "amendment-corrections/<str:scope>/<uuid:dossier_id>/complementary-outbound/",
+        LogisticsAmendmentComplementaryOutboundAPIView.as_view(),
+        name="logistics-amendment-complementary-outbound",
+    ),
+    path(
+        "amendment-corrections/<str:scope>/<uuid:dossier_id>/corrective-return/",
+        LogisticsAmendmentCorrectiveReturnAPIView.as_view(),
+        name="logistics-amendment-corrective-return",
     ),
 ]
