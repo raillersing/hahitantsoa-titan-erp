@@ -16,7 +16,7 @@ from apps.documents.contract_revision_render import (
     read_contract_artifact,
     verify_contract_artifact_bytes,
 )
-from apps.documents.models import DocumentInstance
+from apps.documents.models import ContractRevisionProposal, DocumentInstance
 from apps.documents.runtime import generate_document_instance_html
 from apps.documents.services import generate_document_instance_pdf
 from apps.identity.authorization import require_reservation_sensitive_actor
@@ -112,11 +112,14 @@ def generate_initial_render_bound_proposal(*, scope, dossier_id, document_id, ac
 
 
 @transaction.atomic
-def verify_initial_bound_proposal(*, scope, dossier_id, proposal, actor):
+def verify_initial_bound_proposal(*, scope, dossier_id, proposal_id, actor):
     """Verify current artifact bytes against immutable persisted initial evidence."""
     require_reservation_sensitive_actor(actor=actor)
     model, owner_field = _scope_model(scope)
     draft = model.objects.select_for_update().get(pk=dossier_id)
+    proposal = ContractRevisionProposal.objects.get(
+        pk=proposal_id, **{owner_field: draft.pk}
+    )
     chain = read_proposal_chain(scope=scope, dossier_id=draft.pk, proposal=proposal)
     if len(chain) != 1:
         raise ValueError("Expected a bound initial proposal.")

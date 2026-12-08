@@ -305,7 +305,7 @@ def test_initial_contract_binding_persists_immutable_evidence(
     verify_kwargs = {
         "scope": scope,
         "dossier_id": draft.pk,
-        "proposal": proposal,
+        "proposal_id": proposal.pk,
         "actor": actor,
     }
     assert verify_initial_bound_proposal(**verify_kwargs) == content["artifacts"]
