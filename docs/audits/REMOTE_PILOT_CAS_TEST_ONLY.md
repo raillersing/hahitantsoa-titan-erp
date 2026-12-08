@@ -1,3 +1,3 @@
-# TEST ONLY — remote pilot compare-and-swap qualification
+# TEST ONLY — concurrent update A
 
-Synthetic disposable ref exercise. No product changes. Do not merge or deploy.
+Synthetic qualification on disposable ref only; no product code. DO NOT MERGE.
