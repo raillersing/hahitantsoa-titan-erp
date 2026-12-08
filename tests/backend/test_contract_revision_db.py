@@ -234,9 +234,7 @@ def test_runtime_capture_uses_actual_renderer_input(scope, tmp_path, monkeypatch
     storage.delete(document.storage_path)
     storage.save(document.storage_path, ContentFile(original_html + b"changed"))
     with pytest.raises(ValueError, match="HTML integrity mismatch"):
-        generate_document_instance_pdf(
-            document_instance=document, contract_render_capture=capture
-        )
+        generate_document_instance_pdf(document_instance=document, contract_render_capture=capture)
     document.refresh_from_db()
     assert document.pdf_generated_at is None
     storage.delete(document.storage_path)
@@ -251,6 +249,4 @@ def test_runtime_capture_uses_actual_renderer_input(scope, tmp_path, monkeypatch
     )
     assert evidence["pdf"]["sha256"] == issued.pdf_content_checksum
     with pytest.raises(ValueError, match="regenerated"):
-        generate_document_instance_pdf(
-            document_instance=issued, contract_render_capture=capture
-        )
+        generate_document_instance_pdf(document_instance=issued, contract_render_capture=capture)
