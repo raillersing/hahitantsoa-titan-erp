@@ -8,6 +8,7 @@ import pytest
 from django.core.files.base import ContentFile
 from django.core.files.storage import FileSystemStorage
 from django.utils import timezone
+from rest_framework.test import APIClient
 
 from apps.audit.models import AuditEvent
 from apps.customers.models import Customer
@@ -490,7 +491,33 @@ def test_initial_contract_binding_persists_immutable_evidence(
     }
     with pytest.raises(ValueError, match="not approved"):
         resolve_approved_paper_scan(**resolve_args, review_id=rejected.pk)
-    review = review_paper_contract_scan(**scan_args)
+    api = APIClient()
+    url = f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/{proposal.pk}/{scan.pk}/"
+    api.force_authenticate(user=reviewer)
+    assert api.get(url).status_code == 404
+    settings.CONTRACT_SCAN_REVIEW_API_ENABLED = True
+    api.force_authenticate(user=None)
+    assert api.get(url).status_code in (401, 403)
+    api.force_authenticate(user=actor)
+    assert api.get(url).data["can_review"] is False
+    api.force_authenticate(user=reviewer)
+    preview = api.get(url)
+    assert preview.status_code == 200
+    assert preview["Cache-Control"] == "private, no-store"
+    assert preview.data["scan_sha256"] == digest
+    assert preview.data["proposal_sha256"] == proposal.content_sha256
+    assert preview.data["review_status"] == "pending"
+    assert preview.data["can_review"] is True
+    body = {
+        key: value
+        for key, value in scan_args.items()
+        if key not in {"scope", "dossier_id", "proposal_id", "attachment_id", "actor"}
+    }
+    assert api.post(url, {**body, "expected_scan_sha256": "a" * 64}, format="json").status_code == 409
+    response = api.post(url, body, format="json")
+    assert response.status_code == 201
+    assert response.data["review_status"] == "approved"
+    review = ContractScanReview.objects.get(pk=response.data["review_id"])
     with pytest.raises(ValueError, match="already been reviewed"):
         review_paper_contract_scan(**scan_args)
     duplicate_scan = upload_scan(signed)

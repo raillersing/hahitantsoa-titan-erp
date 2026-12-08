@@ -150,3 +150,32 @@ def resolve_approved_paper_scan(*, scope, dossier_id, proposal_id, review_id, ac
         "proof_id": str(review.pk),
         "signed_pdf_sha256": review.scan_sha256,
     }, content
+
+
+@transaction.atomic
+def inspect_paper_scan_for_review(*, scope, dossier_id, proposal_id, attachment_id, actor):
+    """Return the scoped comparison target and exact scan metadata, never file bytes."""
+    actor = _current_actor(actor)
+    model, owner_field = _scope_model(scope)
+    draft = model.objects.select_for_update().get(pk=dossier_id)
+    target = get_bound_signature_target(
+        scope=scope, dossier_id=draft.pk, proposal_id=proposal_id, actor=actor
+    )
+    attachment = UploadedAttachment.objects.select_for_update().get(pk=attachment_id)
+    _attachment_bytes(attachment, draft, owner_field, target)
+    review = ContractScanReview.objects.filter(attachment=attachment).first()
+    if review is not None and str(review.proposal_id) != str(proposal_id):
+        raise ValueError("Scan already reviewed for a different proposal.")
+    return {
+        "proposal_id": str(proposal_id),
+        "revision": target["revision"],
+        "proposal_sha256": target["content_sha256"],
+        "unsigned_document_id": target["document_id"],
+        "unsigned_pdf_sha256": target["unsigned_pdf_sha256"],
+        "attachment_id": str(attachment.pk),
+        "scan_sha256": attachment.sha256,
+        "scan_size_bytes": attachment.size_bytes,
+        "can_review": review is None and attachment.created_by_id != actor.pk,
+        "review_id": str(review.pk) if review else None,
+        "review_status": ("approved" if review.approved else "rejected") if review else "pending",
+    }
