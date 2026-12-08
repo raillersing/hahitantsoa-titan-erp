@@ -97,10 +97,12 @@ def review_paper_contract_scan(
         raise PermissionError("The uploader cannot review their own scan.")
     if ContractScanReview.objects.filter(attachment=attachment).exists():
         raise ValueError("This upload has already been reviewed; submit a new upload.")
-    if approved and ContractScanReview.objects.filter(
-        scan_sha256=attachment.sha256, approved=True
-    ).exists():
-        raise ValueError("This scanned PDF has already been approved.")
+    if approved:
+        duplicate = ContractScanReview.objects.filter(
+            scan_sha256=attachment.sha256, approved=True
+        ).exists()
+        if duplicate:
+            raise ValueError("This scanned PDF has already been approved.")
     review = ContractScanReview.objects.create(
         proposal=proposal,
         attachment=attachment,
