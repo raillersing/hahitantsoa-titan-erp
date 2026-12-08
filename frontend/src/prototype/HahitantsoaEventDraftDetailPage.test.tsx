@@ -49,6 +49,8 @@ const mockResumeDraft = vi.fn();
 const mockGetDocumentPreview = vi.fn();
 
 vi.mock("../api", () => ({
+  getContractWorkflow: vi.fn().mockResolvedValue({ amendment_mode: "legacy", initial_proposal_enabled: false, effective_revision: null }),
+  prepareContractAmendment: vi.fn(),
   getHahitantsoaEventDraft: (...args: unknown[]) => mockGetDraft(...args),
   getHahitantsoaEventDrafts: (...args: unknown[]) => mockGetDrafts(...args) ?? Promise.resolve([]),
   updateHahitantsoaEventDraft: (...args: unknown[]) => mockUpdateDraft(...args) ?? Promise.resolve({}),

@@ -3214,3 +3214,13 @@ export function prepareContractAmendment(
     `${contractScanPath(scope, dossierId)}prepare-amendment/`, candidate, signal,
   );
 }
+
+export type ContractWorkflow = {
+  amendment_mode: "legacy" | "versioned" | "blocked";
+  initial_proposal_enabled: boolean;
+  effective_revision: number | null;
+};
+
+export function getContractWorkflow(scope: ContractScanScope, dossierId: string, signal?: AbortSignal) {
+  return getAuthenticatedJson<ContractWorkflow>(`${contractScanPath(scope, dossierId)}workflow/`, signal);
+}

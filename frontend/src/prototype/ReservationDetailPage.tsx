@@ -34,6 +34,8 @@ import {
   getPayments,
   recordConfirmedDeposit,
   createReservationDraftAmendment,
+  getContractWorkflow,
+  prepareContractAmendment,
   closeReservationDraft,
   getReservationDraftCloseoutSummary,
   getReservationDraftLifecycle,
@@ -536,6 +538,21 @@ export default function ReservationDetailPage({
         return;
       }
 
+      const workflow = await getContractWorkflow("titan", draft.id);
+      if (workflow.amendment_mode === "blocked") {
+        throw new Error("Le contrat versionné ne permet pas encore de préparer un avenant.");
+      }
+      if (workflow.amendment_mode === "versioned") {
+        await prepareContractAmendment("titan", draft.id, {
+          reason: amendmentReason.trim(),
+          notes: amendmentNotes.trim(),
+          lines: allLines,
+        });
+        setShowAmendmentForm(false);
+        showToast("Avenant proposé, en attente de signature. Le dossier reste inchangé.", "success");
+        await load();
+        return;
+      }
       await createReservationDraftAmendment(draft.id, {
         reason: amendmentReason.trim(),
         notes: amendmentNotes.trim(),
@@ -791,7 +808,8 @@ export default function ReservationDetailPage({
     .filter(
       (documentInstance) =>
         (documentInstance.template_key === "titan.material_contract.v1" ||
-          documentInstance.template_key === "titan.material_amendment.v1") &&
+          (documentInstance.template_key === "titan.material_amendment.v1" &&
+            (!documentInstance.contract_revision || documentInstance.contract_revision.state === "effective"))) &&
         (documentInstance.status === "generated" || documentInstance.status === "issued"),
     )
     .sort((a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime());
@@ -842,10 +860,11 @@ export default function ReservationDetailPage({
 
   const titanAmendments = useMemo(() => {
     return documentInstances
-      .filter((d) => d.template_key === "titan.material_amendment.v1")
+      .filter((d) => d.template_key === "titan.material_amendment.v1" &&
+        (!d.contract_revision || ["effective", "superseded"].includes(d.contract_revision.state)))
       .map((d, i) => ({
         amendment_sequence: d.amendment_sequence ?? i + 1,
-        applied_at: d.created_at,
+        applied_at: d.contract_revision?.applied_at || d.created_at,
         status: "applied",
       }));
   }, [documentInstances]);
@@ -2628,7 +2647,7 @@ export default function ReservationDetailPage({
                   <span>Documents & Pièces contractuelles</span>
                   <span className="text-xs text-slate-500 font-normal">Aperçus et documents générés</span>
                 </h4>
-                <DossierAttachmentsPanel key={draft.id} domain="titan" dossierId={draft.id} customerId={draft.customer_id} canWrite={canSensitiveWrite} />
+                <DossierAttachmentsPanel key={draft.id} domain="titan" dossierId={draft.id} customerId={draft.customer_id} canWrite={canSensitiveWrite} onApplied={load} />
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                   {/* 1. Proforma */}
                   <div className="border border-slate-200 rounded-xl p-4 bg-slate-50/60 flex flex-col justify-between">
@@ -3978,7 +3997,7 @@ export default function ReservationDetailPage({
                   <div>
                     <h4 className="font-bold text-indigo-950 text-base">Avenants au contrat de location</h4>
                     <p className="mt-1 text-xs text-indigo-800">
-                      Modifications contractuelles des articles, des dates ou des conditions de location.
+                      Modifications contractuelles des articles et conditions de location, sans changement de période.
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -4006,6 +4025,15 @@ export default function ReservationDetailPage({
                     </button>
                   </div>
                 </div>
+                {documentInstances.filter((doc) => doc.template_key === "titan.material_amendment.v1" && doc.status !== "voided").map((doc) => (
+                  <div key={doc.id} className="flex flex-wrap justify-between items-center gap-2 rounded-lg border bg-white p-3 text-sm">
+                    <div>
+                      <strong>{doc.document_reference || "Avenant"}</strong>
+                      <p className="text-xs text-slate-600">{doc.contract_revision?.state === "proposed" ? "En attente de signature" : doc.contract_revision?.state === "obsolete" ? "Proposition obsolète" : doc.contract_revision?.state === "superseded" ? "Appliqué — version précédente" : "Appliqué"}</p>
+                    </div>
+                    <button type="button" className="underline text-indigo-700" onClick={() => setPreviewModal({ title: doc.document_reference || "Avenant", documentInstanceId: doc.id, templateKey: doc.template_key, type: "avenant" })}>Voir le PDF</button>
+                  </div>
+                ))}
               </div>
             )}
           </div>

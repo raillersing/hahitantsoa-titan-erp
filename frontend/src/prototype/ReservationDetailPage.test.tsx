@@ -79,6 +79,8 @@ const mockCreateDamageLossSettlement = vi.fn();
 const mockValidateDamageLossSettlement = vi.fn();
 
 vi.mock('../api', () => ({
+  getContractWorkflow: vi.fn().mockResolvedValue({ amendment_mode: "legacy", initial_proposal_enabled: false, effective_revision: null }),
+  prepareContractAmendment: vi.fn(),
   getReservationDraft: (...args: any[]) => mockGetReservationDraft(...args),
   getCustomer: (...args: any[]) => mockGetCustomer(...args),
   getReservationDraftDocumentInstances: (...args: any[]) => mockGetReservationDraftDocumentInstances(...args),

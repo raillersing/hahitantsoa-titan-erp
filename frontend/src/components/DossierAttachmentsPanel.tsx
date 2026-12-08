@@ -5,13 +5,13 @@ import type { UploadedAttachment } from "../types";
 
 const categories = ["CIN", "Passeport", "Justificatif domicile", "NIF", "STAT", "RCS", "Logo", "Pièce jointe email", "Justificatif paiement", "Reçu", "Capture Mobile Money", "Copie chèque", "Bordereau virement", "Preuve carte bancaire", "Autre"];
 
-type Props = { domain: "titan" | "hahitantsoa"; dossierId: string; customerId?: string; canWrite: boolean };
+type Props = { domain: "titan" | "hahitantsoa"; dossierId: string; customerId?: string; canWrite: boolean; onApplied?: () => void | Promise<void> };
 
 export function DossierAttachmentsPanel(props: Props) {
   return <DossierAttachmentsContent key={`${props.domain}:${props.dossierId}:${props.customerId ?? ""}`} {...props} />;
 }
 
-function DossierAttachmentsContent({ domain, dossierId, customerId, canWrite }: Props) {
+function DossierAttachmentsContent({ domain, dossierId, customerId, canWrite, onApplied }: Props) {
   const [open, setOpen] = useState(false);
   const [scanTargets, setScanTargets] = useState<ContractScanTarget[]>([]);
   const [reviewAttachmentId, setReviewAttachmentId] = useState<string | null>(null);
@@ -136,7 +136,7 @@ function DossierAttachmentsContent({ domain, dossierId, customerId, canWrite }: 
             </li>)}
           </ul>
         </>}
-        {reviewAttachmentId && canWrite && <ContractScanReviewPanel domain={domain} dossierId={dossierId} attachmentId={reviewAttachmentId} targets={scanTargets} onClose={() => setReviewAttachmentId(null)} />}
+        {reviewAttachmentId && canWrite && <ContractScanReviewPanel domain={domain} dossierId={dossierId} attachmentId={reviewAttachmentId} targets={scanTargets} onApplied={onApplied} onClose={() => setReviewAttachmentId(null)} />}
         {preview && <div role="dialog" aria-label="Aperçu de la pièce jointe" className="rounded-xl border p-3">
           <div className="flex justify-between gap-2"><span className="text-sm font-bold">{preview.file.original_name}</span><button type="button" onClick={() => setPreview(null)} className="underline text-sm">Fermer</button></div>
           {preview.file.content_type === "application/pdf" ? <iframe title={preview.file.original_name} src={preview.url} sandbox="" className="mt-2 h-96 w-full" /> : <img src={preview.url} alt={preview.file.original_name} className="mt-2 max-h-96 object-contain" />}

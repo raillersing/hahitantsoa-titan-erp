@@ -22,6 +22,8 @@ import {
   createHahitantsoaEventDraftAmendmentRequest,
   createHahitantsoaEventDraftAmendmentRequestLine,
   applyHahitantsoaEventDraftAmendmentRequest,
+  getContractWorkflow,
+  prepareContractAmendment,
   getInventoryItems,
   getCustomer,
   markHahitantsoaEventDraftContractSigned,
@@ -399,6 +401,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
     }>
   >([]);
   const [autoApplyAmendment, setAutoApplyAmendment] = useState(true);
+  const versionedContract = documents.some((doc) => doc.contract_revision != null);
 
   // Operational states for logistics
   const [prepCheckedItems, setPrepCheckedItems] = useState<Record<string, boolean>>({});
@@ -1298,6 +1301,10 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
       let createdAmendmentId: string | null = null;
       const documentWarnings: string[] = [];
 
+      const workflow = await getContractWorkflow("hahitantsoa", param);
+      if (workflow.amendment_mode === "blocked" || (workflow.amendment_mode === "versioned" && draft.status !== "confirmed")) {
+        throw new Error("Le contrat versionné ne permet pas encore de préparer un avenant.");
+      }
       if (draft.status === "confirmed") {
         // Confirmed reservation: contract amendment lifecycle
         if (!contractDoc) {
@@ -1340,7 +1347,9 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
           }
         }
 
-        if (createdAmendmentId && autoApplyAmendment) {
+        if (createdAmendmentId && workflow.amendment_mode === "versioned") {
+          await prepareContractAmendment("hahitantsoa", param, { request_id: createdAmendmentId });
+        } else if (createdAmendmentId && autoApplyAmendment) {
           await applyHahitantsoaEventDraftAmendmentRequest(param, createdAmendmentId);
           amendmentApplied = true;
         }
@@ -1388,7 +1397,9 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
       setShowAmendmentModal(false);
       await load();
       if (!amendmentApplied) {
-        setActionNotice("Demande d'avenant enregistrée et en attente d'application.");
+        setActionNotice(workflow.amendment_mode === "versioned"
+          ? "Avenant proposé, en attente de signature. Le dossier reste inchangé."
+          : "Demande d'avenant enregistrée et en attente d'application.");
       } else if (documentWarnings.length > 0) {
         setError(
           `L'avenant a bien été appliqué, mais ${documentWarnings.join(" et ")} n'a pas pu être régénéré. Le dossier enregistré reste valide.`,
@@ -3047,7 +3058,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                 <span className="text-xs font-bold text-slate-600">{documents.length} document(s) enregistré(s)</span>
               </div>
 
-                <DossierAttachmentsPanel key={draft.id} domain="hahitantsoa" dossierId={draft.id} customerId={draft.customer_id} canWrite={canSensitiveWrite} />
+                <DossierAttachmentsPanel key={draft.id} domain="hahitantsoa" dossierId={draft.id} customerId={draft.customer_id} canWrite={canSensitiveWrite} onApplied={load} />
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 {/* Proforma */}
                 <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 flex flex-col justify-between">
@@ -4429,6 +4440,8 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                 <div className="space-y-4">
                   {amendments.map((am, index) => {
                     const seqNum = am.amendment_sequence || (amendments.length - index);
+                    const candidateDocs = documents.filter((doc) => doc.contract_revision?.request_id === am.id && doc.status !== "voided");
+                    const exactDocId = am.document_instance_id || candidateDocs.find((doc) => doc.contract_revision?.state === "proposed")?.id;
                     return (
                       <div
                         key={am.id}
@@ -4460,10 +4473,11 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                             </span>
                             <button
                               type="button"
+                              disabled={!exactDocId}
                               onClick={() =>
                                 setPreviewModal({
-                                  title: `Avenant N°${seqNum} — Document Officiel`,
-                                  documentInstanceId: am.document_instance_id || amendmentDoc?.id,
+                                  title: `Avenant N°${seqNum} — ${am.status === "applied" ? "Document officiel" : "Proposition"}`,
+                                  documentInstanceId: exactDocId,
                                   templateKey: "hahitantsoa.contract_amendment.v1",
                                   type: "avenant",
                                 })
@@ -5747,13 +5761,14 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                     <input
                       type="checkbox"
                       id="autoApply"
-                      checked={autoApplyAmendment}
+                      checked={!versionedContract && autoApplyAmendment}
+                      disabled={versionedContract}
                       onChange={(e) => setAutoApplyAmendment(e.target.checked)}
                       className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
                     />
                     <label htmlFor="autoApply" className="text-xs text-slate-700 cursor-pointer">
-                      <strong className="block text-slate-900">Appliquer directement l'avenant</strong>
-                      Mettre à jour immédiatement les lignes, tarifs et générer l'acte d'avenant contractuel.
+                      <strong className="block text-slate-900">{versionedContract ? "Signature obligatoire avant application" : "Appliquer directement l'avenant"}</strong>
+                      {versionedContract ? "Le dossier reste inchangé jusqu'à la validation de la signature." : "Mettre à jour immédiatement les lignes, tarifs et générer l'acte d'avenant contractuel."}
                     </label>
                   </div>
                 </div>

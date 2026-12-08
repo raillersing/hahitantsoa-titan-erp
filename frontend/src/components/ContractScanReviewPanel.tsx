@@ -16,6 +16,7 @@ type Props = {
   attachmentId: string;
   targets: ContractScanTarget[];
   onClose: () => void;
+  onApplied?: () => void | Promise<void>;
 };
 
 async function verifyAndDownload(blob: Blob, digest: string, filename: string, signal: AbortSignal) {
@@ -37,7 +38,7 @@ export function ContractScanReviewPanel(props: Props) {
   return <ReviewContent key={`${props.domain}:${props.dossierId}:${props.attachmentId}`} {...props} />;
 }
 
-function ReviewContent({ domain, dossierId, attachmentId, targets, onClose }: Props) {
+function ReviewContent({ domain, dossierId, attachmentId, targets, onClose, onApplied }: Props) {
   const [proposalId, setProposalId] = useState("");
   const [comparison, setComparison] = useState<ContractScanComparison | null>(null);
   const [busy, setBusy] = useState(false);
@@ -150,6 +151,9 @@ function ReviewContent({ domain, dossierId, attachmentId, targets, onClose }: Pr
           return;
         }
         setComparison({ ...current, can_apply_initial: false, can_apply_amendment: false, application_receipt_id: result.receipt_id });
+        void Promise.resolve().then(() => onApplied?.()).catch(() => {
+          if (!signal.aborted) setError("Contrat appliqué. Rechargez le dossier pour actualiser les données.");
+        });
       }
     } catch {
       if (!signal.aborted) setError("Contrat non appliqué. Vérifiez les conditions ou rechargez la revue avant de réessayer.");
