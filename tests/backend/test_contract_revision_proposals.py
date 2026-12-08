@@ -147,7 +147,9 @@ def test_concurrent_identical_proposals_create_one_row_and_audit(django_user_mod
     assert AuditEvent.objects.filter(action="contract_revision_proposal.created").count() == 1
 
 
-@pytest.mark.parametrize("case", ["foreign_titan", "foreign_scope", "skipped_revision", "self_reference"])
+@pytest.mark.parametrize(
+    "case", ["foreign_titan", "foreign_scope", "skipped_revision", "self_reference"]
+)
 def test_database_rejects_invalid_predecessor_even_without_service(actor, case):
     draft = make_dossier("titan")
     first = persist("titan", draft, actor)
