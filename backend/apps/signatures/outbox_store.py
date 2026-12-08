@@ -1,0 +1,181 @@
+"""Draft PostgreSQL TS-010 outbox persistence, not a business projection.
+
+The trusted finalizer must verify policy, authorization, durable PDF and evidence,
+and enqueue in the same transaction as the final state. No migration is applied.
+The consumer callback must perform only database work on the supplied alias;
+external effects require a separate protocol. No sensitive payload is accepted.
+"""
+
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from uuid import UUID
+
+from django.db import connections, transaction
+
+_SCHEMA = re.compile(r"[a-z_][a-z0-9_]{0,62}")
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+MAX_ATTEMPTS = 5
+
+
+class OutboxError(ValueError):
+    """Invalid scope, transaction or conflicting event."""
+
+
+class RetryableOutboxError(Exception):
+    """Explicit transient failure; exception details are never persisted."""
+
+
+@dataclass(frozen=True, slots=True)
+class OutboxCandidate:
+    event_id: UUID
+    tenant_id: UUID
+    request_id: UUID
+    revision_id: UUID
+    original_sha256: str
+    final_sha256: str
+    manifest_sha256: str
+
+
+def _table(schema: str) -> str:
+    if not isinstance(schema, str) or not _SCHEMA.fullmatch(schema):
+        raise OutboxError("outbox_invalid_schema")
+    return f'"{schema}"."titansign_finalization_outbox"'
+
+
+def outbox_schema_statement(schema: str) -> str:
+    """Candidate DDL for isolated tests or a future reviewed migration only."""
+    table = _table(schema)
+    return f"""
+        CREATE TABLE {table} (
+            event_id uuid PRIMARY KEY,
+            tenant_id uuid NOT NULL,
+            request_id uuid NOT NULL,
+            revision_id uuid NOT NULL,
+            original_sha256 varchar(64) NOT NULL CHECK (original_sha256 ~ '^[0-9a-f]{{64}}$'),
+            final_sha256 varchar(64) NOT NULL CHECK (final_sha256 ~ '^[0-9a-f]{{64}}$'),
+            manifest_sha256 varchar(64) NOT NULL CHECK (manifest_sha256 ~ '^[0-9a-f]{{64}}$'),
+            state varchar(16) NOT NULL DEFAULT 'pending',
+            attempts integer NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 5),
+            available_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+            delivered_at timestamptz,
+            UNIQUE (tenant_id, request_id),
+            CHECK (
+                (state = 'pending' AND attempts < 5 AND delivered_at IS NULL)
+                OR (state = 'delivered' AND attempts > 0 AND delivered_at IS NOT NULL)
+                OR (state = 'quarantined' AND attempts = 5 AND delivered_at IS NULL)
+            )
+        )
+    """
+
+
+def _validate(candidate: OutboxCandidate) -> None:
+    if not isinstance(candidate, OutboxCandidate):
+        raise OutboxError("outbox_invalid_candidate")
+    if any(
+        not isinstance(value, UUID) or not value.int
+        for value in (
+            candidate.event_id,
+            candidate.tenant_id,
+            candidate.request_id,
+            candidate.revision_id,
+        )
+    ):
+        raise OutboxError("outbox_invalid_candidate")
+    if any(
+        not isinstance(value, str) or not _DIGEST.fullmatch(value)
+        for value in (candidate.original_sha256, candidate.final_sha256, candidate.manifest_sha256)
+    ):
+        raise OutboxError("outbox_invalid_candidate")
+
+
+_COLUMNS = (
+    "event_id, tenant_id, request_id, revision_id, original_sha256, final_sha256, manifest_sha256"
+)
+
+
+def _values(candidate: OutboxCandidate) -> tuple:
+    return (
+        candidate.event_id,
+        candidate.tenant_id,
+        candidate.request_id,
+        candidate.revision_id,
+        candidate.original_sha256,
+        candidate.final_sha256,
+        candidate.manifest_sha256,
+    )
+
+
+def stage_outbox_candidate(candidate: OutboxCandidate, *, schema: str, using: str = "default"):
+    """Idempotently stage one candidate per tenant/request; caller owns commit."""
+    _validate(candidate)
+    table = _table(schema)
+    db = connections[using]
+    if db.vendor != "postgresql" or not db.in_atomic_block:
+        raise OutboxError("outbox_transaction_required")
+    with db.cursor() as cursor:
+        cursor.execute(
+            f"INSERT INTO {table} ({_COLUMNS}) VALUES (%s,%s,%s,%s,%s,%s,%s) "
+            "ON CONFLICT DO NOTHING",
+            _values(candidate),
+        )
+        cursor.execute(
+            f"SELECT {_COLUMNS} FROM {table} WHERE tenant_id = %s AND request_id = %s",
+            [candidate.tenant_id, candidate.request_id],
+        )
+        row = cursor.fetchone()
+    if row is None or tuple(row) != _values(candidate):
+        raise OutboxError("outbox_event_conflict")
+    return candidate.event_id
+
+
+def consume_next_candidate(
+    *,
+    schema: str,
+    apply_database_projection: Callable[[OutboxCandidate, str], None],
+    using: str = "default",
+) -> str | None:
+    """Consume a due candidate under a PostgreSQL row lock.
+
+    A successful callback and delivered marker commit together. An explicitly
+    retryable exception rolls back callback work before recording a bounded
+    retry. Unexpected failures roll back everything. This primitive does not
+    verify evidence or grant authority to project a contract/payment.
+    """
+    table = _table(schema)
+    db = connections[using]
+    if db.vendor != "postgresql" or not callable(apply_database_projection):
+        raise OutboxError("outbox_consumer_invalid")
+    with transaction.atomic(using=using):
+        with db.cursor() as cursor:
+            cursor.execute(
+                f"SELECT {_COLUMNS}, attempts FROM {table} "
+                "WHERE state = 'pending' AND available_at <= clock_timestamp() "
+                "ORDER BY available_at, event_id LIMIT 1 FOR UPDATE SKIP LOCKED"
+            )
+            row = cursor.fetchone()
+        if row is None:
+            return None
+        candidate = OutboxCandidate(*row[:7])
+        _validate(candidate)
+        attempts = row[7] + 1
+        try:
+            with transaction.atomic(using=using):
+                apply_database_projection(candidate, using)
+        except RetryableOutboxError:
+            state = "quarantined" if attempts >= MAX_ATTEMPTS else "pending"
+            with db.cursor() as cursor:
+                cursor.execute(
+                    f"UPDATE {table} SET state = %s, attempts = %s, "
+                    "available_at = clock_timestamp() + (%s * interval '1 second') "
+                    "WHERE event_id = %s",
+                    [state, attempts, 2**attempts, candidate.event_id],
+                )
+            return state
+        with db.cursor() as cursor:
+            cursor.execute(
+                f"UPDATE {table} SET state = 'delivered', attempts = %s, "
+                "delivered_at = clock_timestamp() WHERE event_id = %s",
+                [attempts, candidate.event_id],
+            )
+        return "delivered"
