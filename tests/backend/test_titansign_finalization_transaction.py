@@ -41,7 +41,7 @@ django.setup()
 from django.db import DatabaseError, connection, transaction
 from django.utils import timezone
 from apps.documents.revision_integrity import ArtifactFingerprint
-from apps.signatures.challenge import ChallengeScope, issue_challenge
+from apps.signatures.challenge import verify_challenge
 from apps.signatures.consent import ConsentAcceptance
 from apps.signatures.evidence_guards import (
     evidence_guard_statements, evidence_runtime_grant_statements,
@@ -70,6 +70,8 @@ from apps.signatures.outbox_store import (
     outbox_guard_statements, outbox_runtime_grant_statements, stage_outbox_candidate,
 )
 from apps.signatures.native_visual_record import stage_native_visual_record
+from apps.signatures.request_issuance import ParticipantIdentity, issue_signature_request
+from apps.signatures.session_issuance import issue_native_session
 from apps.signatures.native_visual_submission import VERSION, parse_visual_submission
 
 schema = 'ts_finalize_' + uuid4().hex
@@ -112,33 +114,61 @@ try:
         ),
     )
     policy_digest = frozen_policy_digest(policy, page_count=1)
-    request = SignatureRequest.objects.create(
-        tenant_id=uuid4(), revision_id=uuid4(),
-        document_sha256=hashlib.sha256(original_pdf).hexdigest(),
-        policy_sha256=policy_digest, created_at=now,
-        expires_at=now + timedelta(minutes=5), state='in_progress',
-    )
     roles = ('client', 'operator')
+    with transaction.atomic():
+        request = issue_signature_request(
+            tenant_id=uuid4(), revision_id=uuid4(),
+            document_sha256=hashlib.sha256(original_pdf).hexdigest(),
+            frozen_policy=policy, page_count=1,
+            identities=tuple(ParticipantIdentity(role, role) for role in roles),
+        )
+    assert request.policy_sha256 == policy_digest
+    assert request.state == 'ready'
     expected = []
     artifacts = {}
-    participants = [
-        SignatureParticipant.objects.create(
-            request=request, role=role, position=position, signer_ref=role,
-        )
-        for position, role in enumerate(roles, 1)
-    ]
+    participants = list(SignatureParticipant.objects.filter(request=request).order_by('position'))
+    session_args = dict(
+        tenant_id=request.tenant_id, request_id=request.pk, revision_id=request.revision_id,
+        participant_id=participants[0].pk, document_sha256=request.document_sha256,
+        capabilities_sha256='c' * 64, frozen_policy=policy, page_count=1,
+    )
+    with transaction.atomic():
+        for changes in (
+            {'tenant_id': uuid4()},
+            {'participant_id': participants[1].pk},
+            {'frozen_policy': replace(policy, version=2)},
+            {'document_sha256': '0' * 64},
+        ):
+            try:
+                issue_native_session(**(session_args | changes))
+            except SignatureLifecycleError:
+                pass
+            else:
+                raise AssertionError('Invalid session issued')
+            assert not SignatureSession.objects.exists()
+        issue_native_session(**session_args)
+        transaction.set_rollback(True)
+    request.refresh_from_db()
+    assert request.state == 'ready'
+    assert not SignatureSession.objects.exists()
     for participant in participants:
         role = participant.role
-        scope = ChallengeScope(
-            uuid4(), str(request.tenant_id), str(request.pk), str(request.revision_id),
-            str(participant.pk), 'native_web', 'c' * 64, request.document_sha256,
-        )
-        token, digest = issue_challenge(scope)
-        SignatureSession.objects.create(
-            id=scope.session_id, participant=participant, provider='native_web',
-            capabilities_sha256=scope.capabilities_sha256, challenge_digest=digest,
-            created_at=now, expires_at=request.expires_at, state='active',
-        )
+        with transaction.atomic():
+            issued = issue_native_session(**(session_args | {'participant_id': participant.pk}))
+            scope, token = issued.scope, issued.token
+            session = SignatureSession.objects.get(pk=scope.session_id)
+            assert token not in repr(issued)
+            assert verify_challenge(scope, token, session.challenge_digest)
+            assert session.challenge_digest != token
+            assert session.expires_at == request.expires_at
+            try:
+                issue_native_session(**(session_args | {'participant_id': participant.pk}))
+            except SignatureLifecycleError as exc:
+                assert exc.code == 'signature_session_already_active'
+            else:
+                raise AssertionError('Second live session issued')
+        request.refresh_from_db()
+        assert request.state == 'in_progress'
         body = json.dumps({
             'version': VERSION, 'session_id': str(scope.session_id),
             'document_sha256': scope.document_sha256,
@@ -150,7 +180,7 @@ try:
             token=token, idempotency_key=uuid4(),
             frozen_policy=policy, page_count=1, acceptance=ConsentAcceptance(
                 scope, request.policy_sha256, 'v1', 'e' * 64, 'fr',
-                'actor-1', role, now, True,
+                'actor-1', role, timezone.now(), True,
             ),
             consent_text_sha256='e' * 64, consent_locale='fr',
             key_provider=Keys(),
