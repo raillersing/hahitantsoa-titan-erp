@@ -117,9 +117,7 @@ def verify_initial_bound_proposal(*, scope, dossier_id, proposal_id, actor):
     require_reservation_sensitive_actor(actor=actor)
     model, owner_field = _scope_model(scope)
     draft = model.objects.select_for_update().get(pk=dossier_id)
-    proposal = ContractRevisionProposal.objects.get(
-        pk=proposal_id, **{owner_field: draft.pk}
-    )
+    proposal = ContractRevisionProposal.objects.get(pk=proposal_id, **{owner_field: draft.pk})
     chain = read_proposal_chain(scope=scope, dossier_id=draft.pk, proposal=proposal)
     if len(chain) != 1:
         raise ValueError("Expected a bound initial proposal.")
