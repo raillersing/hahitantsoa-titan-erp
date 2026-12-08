@@ -18,6 +18,9 @@ from django.db import connections, transaction
 from django.utils import timezone
 
 from apps.signatures.challenge import ChallengeScope
+from apps.signatures.evidence_guards import (
+    require_evidence_runtime_privileges,
+)
 from apps.signatures.evidence_keys import EvidenceKeyProvider
 from apps.signatures.evidence_storage import read_staged_evidence
 from apps.signatures.final_document_readback import (
@@ -27,8 +30,10 @@ from apps.signatures.final_document_readback import (
 )
 from apps.signatures.lifecycle import RequestState, SessionState, SignatureLifecycleError
 from apps.signatures.models import (
+    SignatureConsumptionReceipt,
     SignatureEvidenceEnvelope,
     SignatureParticipant,
+    SignatureRecord,
     SignatureRequest,
     SignatureSession,
 )
@@ -123,6 +128,48 @@ def finalization_manifest(binding: FinalizationBinding) -> str:
     return hashlib.sha256(
         json.dumps(payload, ensure_ascii=True, separators=(",", ":")).encode("ascii")
     ).hexdigest()
+
+
+def require_finalization_vault_ready(*, schema: str, using: str = "default") -> None:
+    """Read-only deployment preflight; never grant UPDATE on evidence tables.
+
+    Run as the actual non-owner service role in the same transaction and alias
+    as finalization/projection. Privileged DDL and maintenance must be excluded
+    by deployment governance. Catalog shape checks do not attest function code.
+    """
+    db = connections[using]
+    if db.vendor != "postgresql" or not db.in_atomic_block:
+        raise SignatureLifecycleError("signature_transaction_required")
+    with db.cursor() as cursor:
+        cursor.execute("SELECT current_user, current_setting('session_replication_role')")
+        runtime_role, replication_role = cursor.fetchone()
+        if replication_role != "origin":
+            raise SignatureLifecycleError("signature_vault_guard_unavailable")
+        try:
+            require_evidence_runtime_privileges(cursor, schema=schema, runtime_role=runtime_role)
+        except ValueError:
+            raise SignatureLifecycleError("signature_vault_guard_unavailable") from None
+        for model in (SignatureConsumptionReceipt, SignatureRecord, SignatureEvidenceEnvelope):
+            table = model._meta.db_table
+            cursor.execute(
+                """
+                SELECT c.oid = pg_catalog.to_regclass(%s)
+                FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                JOIN pg_catalog.pg_trigger t ON t.tgrelid = c.oid
+                JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
+                WHERE n.nspname = %s AND c.relname = %s
+                  AND t.tgname = 'ts_evidence_append_only'
+                  AND NOT t.tgisinternal AND t.tgenabled IN ('O', 'A')
+                  AND t.tgtype = 58
+                  AND t.tgqual IS NULL
+                  AND p.pronamespace = n.oid
+                  AND p.proname = 'ts_reject_evidence_mutation'
+                """,
+                [table, schema, table],
+            )
+            if cursor.fetchone() != (True,):
+                raise SignatureLifecycleError("signature_vault_guard_unavailable")
 
 
 def _verify_locked_request(

@@ -54,6 +54,7 @@ from apps.signatures.final_document_readback import (
 from apps.signatures.finalization_transaction import (
     ExpectedRoleEvidence, FinalizationBinding, finalize_candidate_in_transaction,
     finalization_manifest, consume_verified_finalization_candidate,
+    require_finalization_vault_ready,
 )
 from apps.signatures.lifecycle import SignatureLifecycleError
 from apps.signatures.models import (
@@ -254,7 +255,7 @@ try:
         for statement in evidence_guard_statements(schema):
             cursor.execute(statement)
 
-    # Both finalization and delivery must work under the actual restricted role.
+    # Finalization and delivery must work under the actual restricted role.
     # The test role is created and removed in the outer rolled-back transaction.
     role_name = 'ts_finalizer_' + uuid4().hex
     seen.clear()
@@ -273,7 +274,22 @@ try:
             cursor.execute(
                 f'GRANT SELECT, INSERT, UPDATE ON titansign_finalization_outbox TO "{role_name}"'
             )
+            cursor.execute(f'GRANT SELECT, INSERT ON projection TO "{role_name}"')
+            # Validate disabled-guard detection without changing normal privileges.
+            table = connection.ops.quote_name(SignatureRecord._meta.db_table)
+            cursor.execute(f'ALTER TABLE {table} DISABLE TRIGGER ts_evidence_append_only')
             cursor.execute(f'SET LOCAL ROLE "{role_name}"')
+        try:
+            require_finalization_vault_ready(schema=schema)
+        except SignatureLifecycleError as exc:
+            assert exc.code == 'signature_vault_guard_unavailable'
+        else:
+            raise AssertionError('Disabled vault guard accepted')
+        with connection.cursor() as cursor:
+            cursor.execute('RESET ROLE')
+            cursor.execute(f'ALTER TABLE {table} ENABLE TRIGGER ts_evidence_append_only')
+            cursor.execute(f'SET LOCAL ROLE "{role_name}"')
+        require_finalization_vault_ready(schema=schema)
         assert finalize_candidate_in_transaction(**args) == event_id
         for model in (SignatureConsumptionReceipt, SignatureRecord, SignatureEvidenceEnvelope):
             table = connection.ops.quote_name(model._meta.db_table)
@@ -287,12 +303,25 @@ try:
                 raise AssertionError('Restricted role can lock mutable evidence rows')
         request.refresh_from_db()
         assert request.state == 'completed' and count() == 1
+
+        def restricted_projection(event, alias):
+            assert alias == 'default'
+            with connection.cursor() as cursor:
+                cursor.execute('INSERT INTO projection VALUES (%s)', [event.event_id])
+
+        assert consume_verified_finalization_candidate(
+            schema=schema, resolve_inputs=lambda event, alias: (binding, source),
+            key_provider=Keys(), verify_role_artifact=verify_role,
+            verify_final_document=verify_pdf, apply_database_projection=restricted_projection,
+        ) == 'delivered'
         with connection.cursor() as cursor:
+            cursor.execute('SELECT count(*) FROM projection')
+            assert cursor.fetchone() == (1,)
             cursor.execute('RESET ROLE')
         transaction.set_rollback(True)
     request.refresh_from_db()
     assert request.state == 'finalizing' and count() == 0
-    assert seen == list(roles)
+    assert seen == list(roles) * 2
 
     seen.clear()
     with transaction.atomic():
