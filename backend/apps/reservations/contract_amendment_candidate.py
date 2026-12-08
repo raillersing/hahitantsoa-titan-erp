@@ -4,6 +4,7 @@ Call only while holding the dossier lock. The planner locks source lines and
 inventory, but never saves candidate changes or reserves stock.
 """
 
+import json
 from copy import copy
 from dataclasses import dataclass
 from decimal import Decimal
@@ -27,8 +28,6 @@ class TitanAmendmentCandidate:
 
 
 def _snapshot(draft, lines):
-    import json
-
     frozen, _ = freeze_new_dossier_revision(
         scope="titan",
         draft=draft,
@@ -104,7 +103,8 @@ def plan_titan_amendment(*, draft, request):
         raise ValueError("An amendment inventory item is missing.")
     for line in existing:
         line.inventory_item = items[line.inventory_item_id]
-    active = tuple(line for line in existing if not line.is_deleted)
+    active = [line for line in existing if not line.is_deleted]
+    active.sort(key=lambda line: str(line.inventory_item_id))
     base = _snapshot(draft, active)
     candidate = copy(draft)
     lines = []
@@ -133,8 +133,7 @@ def plan_titan_amendment(*, draft, request):
             {"inventory_item_id": str(item_id), "quantity": quantity, "notes": line_notes}
         )
 
-    # Keep ordering consistent with the persisted active snapshot (by row PK).
-    # New row IDs are immaterial to commercial content, which is sorted by item ID.
+    # New row IDs are immaterial to commercial content; order by inventory ID.
     candidate.subtotal_amount = sum(
         (line.unit_rental_price * line.quantity for line in lines), Decimal("0")
     )
