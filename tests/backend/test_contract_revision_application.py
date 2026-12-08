@@ -1,12 +1,17 @@
 """Database qualification only: synthetic receipts are not signature evidence."""
 
+from datetime import timedelta
 from uuid import uuid4
 
 import pytest
 from django.db import IntegrityError, transaction
+from django.utils import timezone
 
+from apps.customers.models import Customer
+from apps.documents.contract_revision_proposals import persist_contract_revision_proposal
 from apps.documents.models import ContractRevisionApplication
-from tests.backend.test_contract_revision_proposals import make_dossier, persist
+from apps.hahitantsoa.models import HahitantsoaEventDraft
+from apps.reservations.models import ReservationDraft
 
 pytestmark = pytest.mark.django_db
 
@@ -14,6 +19,25 @@ pytestmark = pytest.mark.django_db
 @pytest.fixture
 def actor(django_user_model):
     return django_user_model.objects.create_user(username="application-fixture", is_staff=True)
+
+
+def make_dossier(scope):
+    customer = Customer.objects.create(display_name="Application fixture")
+    start = timezone.now() + timedelta(days=10)
+    values = {"customer": customer, "start_at": start, "end_at": start + timedelta(hours=8)}
+    if scope == "titan":
+        return ReservationDraft.objects.create(**values)
+    return HahitantsoaEventDraft.objects.create(event_name="Application fixture", **values)
+
+
+def persist(scope, draft, actor, predecessor=None, amount="100.00"):
+    return persist_contract_revision_proposal(
+        scope=scope,
+        dossier_id=draft.pk,
+        predecessor_id=predecessor.pk if predecessor else None,
+        content={"total_amount": amount},
+        actor=actor,
+    )
 
 
 def receipt(scope, draft, proposal, actor, predecessor=None, **overrides):
