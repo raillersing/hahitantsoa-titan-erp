@@ -45,7 +45,7 @@ def test_explicit_selection_of_synthetic_qualified_provider(provider):
     assert result.tenant_id == args["tenant_id"]
     assert result.provider == provider
     assert result.method == PROVIDERS[provider].method
-    assert len(result.capabilities_sha256) == 64
+    assert len(result.selection_sha256) == 64
 
 
 @pytest.mark.parametrize(
@@ -108,11 +108,11 @@ def test_selection_binding_changes_with_configuration_version_and_tenant():
     first = require_provider_selection(**args)
     args["facts"] = replace(args["facts"], configuration_version=2)
     second = require_provider_selection(**args)
-    assert second.capabilities_sha256 != first.capabilities_sha256
+    assert second.selection_sha256 != first.selection_sha256
     other = uuid4()
     args["tenant_id"] = other
     args["facts"] = replace(args["facts"], tenant_id=other)
-    assert require_provider_selection(**args).capabilities_sha256 != second.capabilities_sha256
+    assert require_provider_selection(**args).selection_sha256 != second.selection_sha256
 
 
 def test_canonical_utc_binding_for_equivalent_times():
