@@ -353,7 +353,8 @@ try:
         with connection.cursor() as cursor:
             cursor.execute('RESET ROLE')
             cursor.execute(
-                f'REVOKE UPDATE (manifest_sha256) ON titansign_finalization_outbox FROM "{role_name}"'
+                'REVOKE UPDATE (manifest_sha256) ON titansign_finalization_outbox '
+                f'FROM "{role_name}"'
             )
             cursor.execute(f'SET LOCAL ROLE "{role_name}"')
         assert finalize_candidate_in_transaction(**args) == event_id
