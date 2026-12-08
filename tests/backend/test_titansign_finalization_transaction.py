@@ -169,6 +169,13 @@ try:
             retry.scope, abandoned.token,
             SignatureSession.objects.get(pk=retry.scope.session_id).challenge_digest,
         )
+        expired_at = timezone.now() - timedelta(seconds=1)
+        SignatureSession.objects.filter(pk=retry.scope.session_id).update(
+            created_at=expired_at - timedelta(seconds=1), expires_at=expired_at,
+        )
+        assert cancel_native_session(expected_scope=retry.scope).value == 'expired'
+        newest = issue_native_session(**session_args)
+        assert newest.scope.session_id not in (abandoned.scope.session_id, retry.scope.session_id)
         transaction.set_rollback(True)
     assert not SignatureSession.objects.exists()
     request.refresh_from_db()
@@ -243,6 +250,18 @@ try:
             participant.pk, role, reference.evidence_id, record.manifest_sha256, 'test-v1',
         ))
         artifacts[role] = (scope, artifact)
+        if role == 'client':
+            with transaction.atomic():
+                SignatureEvidenceEnvelope.objects.filter(pk=scope.session_id).delete()
+                try:
+                    issue_native_session(**(session_args | {'participant_id': participants[1].pk}))
+                except SignatureLifecycleError as exc:
+                    assert exc.code == 'signature_policy_not_satisfied'
+                else:
+                    raise AssertionError('Next session issued without complete prior envelope')
+                assert not SignatureSession.objects.filter(participant=participants[1]).exists()
+                transaction.set_rollback(True)
+            assert SignatureEvidenceEnvelope.objects.filter(pk=scope.session_id).exists()
 
     binding = FinalizationBinding(
         request.tenant_id, request.pk, request.revision_id, request.document_sha256,
