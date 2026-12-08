@@ -22,11 +22,17 @@ from apps.documents.contract_revision_binding import (
 from apps.documents.contract_revision_content import verify_contract_revision_chain
 from apps.documents.contract_revision_render import verify_contract_artifact_bytes
 from apps.documents.contract_revision_snapshot import freeze_new_dossier_revision
+from apps.documents.contract_scan_review import (
+    resolve_approved_paper_scan,
+    review_paper_contract_scan,
+)
 from apps.documents.legacy_contract_evidence import inspect_legacy_contract_documents
 from apps.documents.models import (
     ContractRevisionApplication,
     ContractRevisionProposal,
+    ContractScanReview,
     DocumentInstance,
+    UploadedAttachment,
 )
 from apps.documents.runtime import generate_document_instance_html
 from apps.documents.services import generate_document_instance_pdf
@@ -429,6 +435,80 @@ def test_initial_contract_binding_persists_immutable_evidence(
             signed_pdf_sha256=digest,
             applied_by=actor,
         )
+
+    reviewer = django_user_model.objects.create_user(username="paper-reviewer", is_staff=True)
+
+    def upload_scan(content):
+        attachment = UploadedAttachment(
+            **owner,
+            customer=customer,
+            category="other",
+            original_name="scan.pdf",
+            content_type="application/pdf",
+            size_bytes=len(content),
+            sha256=sha256(content).hexdigest(),
+            created_by=actor,
+            updated_by=actor,
+        )
+        attachment.file.save("scan.pdf", ContentFile(content), save=False)
+        attachment.save()
+        return attachment
+
+    scan = upload_scan(signed)
+    scan_args = {
+        "scope": scope,
+        "dossier_id": draft.pk,
+        "proposal_id": proposal.pk,
+        "attachment_id": scan.pk,
+        "approved": True,
+        "compared_all_pages": True,
+        "signer_identity_checked": True,
+        "review_note": "Synthetic test review, not a real signature.",
+        "actor": reviewer,
+    }
+    with pytest.raises(PermissionError, match="uploader"):
+        review_paper_contract_scan(**{**scan_args, "actor": actor})
+    with pytest.raises(ValueError, match="page comparison"):
+        review_paper_contract_scan(**{**scan_args, "compared_all_pages": False})
+    with storage.open(document.pdf_storage_path, "rb") as original:
+        unsigned = upload_scan(original.read())
+    with pytest.raises(ValueError, match="unsigned original"):
+        review_paper_contract_scan(**{**scan_args, "attachment_id": unsigned.pk})
+    rejected_scan = upload_scan(signed)
+    rejected = review_paper_contract_scan(
+        **{**scan_args, "attachment_id": rejected_scan.pk, "approved": False}
+    )
+    resolve_args = {
+        "scope": scope,
+        "dossier_id": draft.pk,
+        "proposal_id": proposal.pk,
+        "actor": reviewer,
+    }
+    with pytest.raises(ValueError, match="not approved"):
+        resolve_approved_paper_scan(**resolve_args, review_id=rejected.pk)
+    review = review_paper_contract_scan(**scan_args)
+    with pytest.raises(ValueError, match="already been reviewed"):
+        review_paper_contract_scan(**scan_args)
+    claims, scan_bytes = resolve_approved_paper_scan(**resolve_args, review_id=review.pk)
+    assert claims["provider"] == "manual_paper_scan"
+    assert claims["signed_pdf_sha256"] == digest
+    assert scan_bytes == signed
+    manual_args = {
+        **resolve_args,
+        "operation_id": uuid4(),
+        "verified_claims": claims,
+        "signed_pdf_bytes": scan_bytes,
+    }
+    assert (
+        inspect_application_candidate(**manual_args)["disposition"]
+        == "requires_transactional_application"
+    )
+    assert ContractRevisionApplication.objects.count() == 0
+    assert ContractScanReview.objects.count() == 2
+    scan.file.storage.delete(scan.file.name)
+    scan.file.storage.save(scan.file.name, ContentFile(signed + b"\nchanged"))
+    with pytest.raises(ValueError):
+        inspect_application_candidate(**manual_args)
 
     first_args = application_args(proposal)
     third_args = application_args(third)

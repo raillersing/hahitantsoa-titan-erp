@@ -12,6 +12,7 @@ from django.db import transaction
 from apps.documents.contract_revision_binding import get_bound_signature_target
 from apps.documents.contract_revision_proposals import _scope_model
 from apps.documents.contract_revision_transition import validate_revision_application_binding
+from apps.documents.contract_scan_review import PAPER_SCAN_PROVIDER, resolve_approved_paper_scan
 from apps.documents.models import ContractRevisionApplication
 from apps.identity.authorization import require_reservation_sensitive_actor
 
@@ -42,6 +43,16 @@ def inspect_application_candidate(
     model, owner_field = _scope_model(scope)
     draft = model.objects.select_for_update().get(pk=dossier_id)
     owner = {owner_field: draft.pk}
+    if provider == PAPER_SCAN_PROVIDER:
+        trusted_claims, trusted_bytes = resolve_approved_paper_scan(
+            scope=scope,
+            dossier_id=draft.pk,
+            proposal_id=proposal_id,
+            review_id=proof_id,
+            actor=actor,
+        )
+        if verified_claims != trusted_claims or signed_pdf_bytes != trusted_bytes:
+            raise ValueError("Paper scan claims must match the persisted human review.")
     expected = get_bound_signature_target(
         scope=scope, dossier_id=draft.pk, proposal_id=proposal_id, actor=actor
     )
