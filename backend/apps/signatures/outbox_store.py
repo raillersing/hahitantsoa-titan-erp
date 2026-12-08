@@ -79,7 +79,7 @@ def outbox_guard_statements(schema: str) -> tuple[str, ...]:
     function = f'"{schema}"."ts_outbox_protect_metadata"'
     return (
         f"""
-        CREATE FUNCTION {function}() RETURNS trigger LANGUAGE plpgsql AS $
+        CREATE FUNCTION {function}() RETURNS trigger LANGUAGE plpgsql AS $ts_outbox$
         BEGIN
             IF (NEW.event_id, NEW.tenant_id, NEW.request_id, NEW.revision_id,
                 NEW.original_sha256, NEW.final_sha256, NEW.manifest_sha256)
@@ -94,16 +94,16 @@ def outbox_guard_statements(schema: str) -> tuple[str, ...]:
                 RAISE EXCEPTION 'TitanSign outbox mutation forbidden' USING ERRCODE = '55000';
             END IF;
             RETURN NEW;
-        END; $
+        END; $ts_outbox$
         """,
         f"CREATE TRIGGER ts_outbox_metadata_guard BEFORE UPDATE ON {table} "
         f"FOR EACH ROW EXECUTE FUNCTION {function}()",
         f"""
         CREATE FUNCTION "{schema}"."ts_outbox_reject_removal"()
-        RETURNS trigger LANGUAGE plpgsql AS $
+        RETURNS trigger LANGUAGE plpgsql AS $ts_outbox$
         BEGIN
             RAISE EXCEPTION 'TitanSign outbox removal forbidden' USING ERRCODE = '55000';
-        END; $
+        END; $ts_outbox$
         """,
         f"CREATE TRIGGER ts_outbox_no_removal BEFORE DELETE OR TRUNCATE ON {table} "
         f'FOR EACH STATEMENT EXECUTE FUNCTION "{schema}"."ts_outbox_reject_removal"()',
