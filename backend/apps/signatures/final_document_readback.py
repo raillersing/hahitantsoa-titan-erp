@@ -16,7 +16,6 @@ from uuid import UUID
 
 from apps.documents.revision_integrity import (
     ArtifactFingerprint,
-    RevisionIntegrityError,
     verify_artifact,
 )
 from apps.signatures.lifecycle import SignatureLifecycleError
@@ -102,10 +101,8 @@ def _read(reference: PDFArtifactRef, source: PDFReadbackSource) -> bytes:
                 if len(data) > budget:
                     raise SignatureLifecycleError(_ERROR)
         content = bytes(data)
-        verify_artifact(
-            BytesIO(content), expected=reference.fingerprint, max_bytes=MAX_PDF_BYTES
-        )
-    except (OSError, RevisionIntegrityError, TypeError, ValueError, AttributeError):
+        verify_artifact(BytesIO(content), expected=reference.fingerprint, max_bytes=MAX_PDF_BYTES)
+    except Exception:
         raise SignatureLifecycleError(_ERROR) from None
     # These are format sanity checks only; a real PDF verifier is still required.
     if not _HEADER.match(content) or not content.rstrip(b"\x00\t\n\f\r ").endswith(b"%%EOF"):

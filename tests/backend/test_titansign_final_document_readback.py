@@ -114,6 +114,4 @@ def test_oversized_stream_chunk_rejected(pair):
             return b"x" * (size + 1)
 
     with pytest.raises(SignatureLifecycleError, match="signature_pdf_readback_invalid"):
-        read_verified_pdf_pair(
-            scope, replace(source, open_immutable=lambda key: BadStream())
-        )
+        read_verified_pdf_pair(scope, replace(source, open_immutable=lambda key: BadStream()))
