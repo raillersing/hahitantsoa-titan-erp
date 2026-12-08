@@ -3198,10 +3198,10 @@ export function applyPaperAmendment(
 }
 
 export function prepareInitialContractProposal(
-  scope: ContractScanScope, dossierId: string, documentId: string, signal?: AbortSignal,
+  scope: ContractScanScope, dossierId: string, source: string | { proforma_id?: string; document_id?: string } = {}, signal?: AbortSignal,
 ) {
   return postAuthenticatedJson<{ proposal_id: string; revision: number; proposal_sha256: string }>(
-    `${contractScanPath(scope, dossierId)}prepare-initial/`, { document_id: documentId }, signal,
+    `${contractScanPath(scope, dossierId)}prepare-initial/`, typeof source === "string" ? { document_id: source } : source, signal,
   );
 }
 
@@ -3220,6 +3220,7 @@ export function prepareContractAmendment(
 export type ContractWorkflow = {
   amendment_mode: "legacy" | "versioned" | "blocked";
   initial_proposal_enabled: boolean;
+  has_bound_contract: boolean;
   effective_revision: number | null;
 };
 

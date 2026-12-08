@@ -32,6 +32,8 @@ import {
   generateHahitantsoaEventDraftDocumentInstancePdf,
   getHahitantsoaEventDraftDocumentInstances,
   convertProformaToContract,
+  getContractWorkflow,
+  prepareInitialContractProposal,
   createCustomer,
   updateCustomer,
   uploadAttachment,
@@ -224,6 +226,8 @@ vi.mock('./api', async importOriginal => ({
   generateHahitantsoaEventDraftDocumentInstancePdf: vi.fn(),
   getHahitantsoaEventDraftDocumentInstances: vi.fn().mockResolvedValue([]),
   convertProformaToContract: vi.fn(),
+  getContractWorkflow: vi.fn(),
+  prepareInitialContractProposal: vi.fn(),
   createCustomer: vi.fn(),
   updateCustomer: vi.fn(),
   uploadAttachment: vi.fn(),
@@ -305,6 +309,8 @@ describe('ReservationNewPage', () => {
     vi.mocked(generateHahitantsoaEventDraftDocumentInstance).mockResolvedValue({ id: 'DOC-H-001' } as any);
     vi.mocked(generateHahitantsoaEventDraftDocumentInstancePdf).mockResolvedValue({ id: 'DOC-H-001' } as any);
     vi.mocked(getHahitantsoaEventDraftDocumentInstances).mockResolvedValue([]);
+    vi.mocked(getContractWorkflow).mockResolvedValue({ amendment_mode: "legacy", initial_proposal_enabled: false, has_bound_contract: false, effective_revision: null });
+    vi.mocked(prepareInitialContractProposal).mockResolvedValue({ proposal_id: "proposal", revision: 1, proposal_sha256: "a".repeat(64) });
     vi.mocked(convertProformaToContract).mockResolvedValue({ id: 'CONTRACT-001', reservation_public_reference: 'RES-001' } as any);
     vi.mocked(createCustomer).mockResolvedValue({ id: 'CUST-NEW', display_name: 'New Client' } as any);
     vi.mocked(uploadAttachment).mockResolvedValue({ id: 'ATT-001' } as any);
@@ -699,7 +705,8 @@ describe('ReservationNewPage', () => {
     expect(screen.getByText('Services Hahitantsoa')).toBeInTheDocument();
   });
 
-  it('5. La finalisation montre le proforma puis le paiement puis le contrat', async () => {
+  it.each(["legacy", "versioned"] as const)('5. La finalisation respecte le parcours %s', async (mode) => {
+    vi.mocked(getContractWorkflow).mockResolvedValue({ amendment_mode: "legacy", initial_proposal_enabled: mode === "versioned", has_bound_contract: false, effective_revision: null });
     render(<ReservationNewPage onNavigate={mockNavigate} />);
     // Fast path to Proforma
     await waitFor(() => {
@@ -752,6 +759,13 @@ describe('ReservationNewPage', () => {
     });
     fireEvent.click(screen.getByText('Passer au paiement'));
 
+    if (mode === "versioned") {
+      await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("reservation-detail", "titan:DRAFT-001"));
+      expect(prepareInitialContractProposal).toHaveBeenCalledWith("titan", "DRAFT-001", { proforma_id: "DOC-T-001" });
+      expect(recordConfirmedDeposit).not.toHaveBeenCalled();
+      expect(convertProformaToContract).not.toHaveBeenCalled();
+      return;
+    }
     // Payment step
     await waitFor(() => {
       expect(screen.getByText('Acompte / Paiement')).toBeInTheDocument();

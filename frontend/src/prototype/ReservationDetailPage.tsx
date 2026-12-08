@@ -35,6 +35,7 @@ import {
   recordConfirmedDeposit,
   createReservationDraftAmendment,
   getContractWorkflow,
+  prepareInitialContractProposal,
   prepareContractAmendment,
   closeReservationDraft,
   getReservationDraftCloseoutSummary,
@@ -600,6 +601,16 @@ export default function ReservationDetailPage({
     }
     setActionLoading("generate-contract");
     try {
+      const workflow = await getContractWorkflow("titan", draft.id);
+      if (workflow.has_bound_contract) {
+        throw new Error("Un contrat versionné existe déjà. Consultez sa proposition et sa signature.");
+      }
+      if (workflow.initial_proposal_enabled) {
+        await prepareInitialContractProposal("titan", draft.id);
+        await load();
+        showToast("Contrat préparé. Déposez le PDF signé dans les pièces jointes du dossier.", "success");
+        return;
+      }
       const inst = await createReservationDraftDocumentInstance(draft.id, {
         template_key: "titan.material_contract.v1",
       });
@@ -624,6 +635,11 @@ export default function ReservationDetailPage({
     }
     setActionLoading("contract");
     try {
+      if (documentInstances.some(doc => doc.contract_revision != null)) {
+        setActiveTab("contrat");
+        showToast("Déposez le contrat signé dans les pièces jointes, puis faites-le valider par un autre opérateur.", "warning");
+        return;
+      }
       const result = await markReservationDraftContractSigned(draft.id);
       setDraft(result.reservation_draft);
       await refreshLifecycle(draft.id);
@@ -1852,7 +1868,7 @@ export default function ReservationDetailPage({
                   onClick={handleContractSigned}
                   className="px-3 py-1.5 rounded-xl bg-teal-600 text-white font-bold hover:bg-teal-700 disabled:opacity-50 transition shadow-2xs cursor-pointer"
                 >
-                  <i className="fa-solid fa-signature mr-1.5" aria-hidden="true"></i> Marquer contrat signé
+                  <i className="fa-solid fa-signature mr-1.5" aria-hidden="true"></i> {documentInstances.some(doc => doc.contract_revision != null) ? "Valider le PDF signé" : "Marquer contrat signé"}
                 </button>
               )}
               {draft.contract_signed_at && draft.required_deposit_received_at && canSensitiveWrite && (
@@ -2487,7 +2503,7 @@ export default function ReservationDetailPage({
               ) : (
                 <i className="fa-solid fa-file-signature mr-2"></i>
               )}
-              Marquer contrat signé
+              {documentInstances.some(doc => doc.contract_revision != null) ? "Valider le PDF signé" : "Marquer contrat signé"}
             </button>
           )}
 

@@ -23,6 +23,7 @@ import {
   createHahitantsoaEventDraftAmendmentRequestLine,
   applyHahitantsoaEventDraftAmendmentRequest,
   getContractWorkflow,
+  prepareInitialContractProposal,
   prepareContractAmendment,
   getInventoryItems,
   getCustomer,
@@ -678,6 +679,11 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
     setError(null);
     setActionNotice(null);
     try {
+      if (versionedContract) {
+        setActiveTab("contrat");
+        setActionNotice("Déposez le contrat signé dans les pièces jointes, puis faites-le valider par un autre opérateur.");
+        return;
+      }
       await markHahitantsoaEventDraftContractSigned(param);
       setActionNotice("Le contrat a été marqué comme signé.");
       await load();
@@ -810,6 +816,18 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
     setError(null);
     setActionNotice(null);
     try {
+      if (templateKey === "hahitantsoa.contract.v1") {
+        const workflow = await getContractWorkflow("hahitantsoa", param);
+        if (workflow.has_bound_contract) {
+          throw new Error("Un contrat versionné existe déjà. Consultez sa proposition et sa signature.");
+        }
+        if (workflow.initial_proposal_enabled) {
+          await prepareInitialContractProposal("hahitantsoa", param);
+          await load();
+          setActionNotice("Contrat préparé. Déposez le PDF signé dans les pièces jointes du dossier.");
+          return;
+        }
+      }
       const doc = await createHahitantsoaEventDraftDocumentInstance(param, { template_key: templateKey });
       await generateHahitantsoaEventDraftDocumentInstance(param, doc.id);
       await generateHahitantsoaEventDraftDocumentInstancePdf(param, doc.id);
@@ -1917,7 +1935,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
               title={isContractExpired ? "Ce contrat a expiré. Une nouvelle révision doit être générée." : undefined}
               onClick={() => void markContractSigned()}
             >
-              <i className="fa-solid fa-signature"></i> Marquer le contrat signé
+              <i className="fa-solid fa-signature"></i> {versionedContract ? "Valider le PDF signé" : "Marquer le contrat signé"}
             </button>
           )}
 
@@ -2206,7 +2224,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                   onClick={() => void markContractSigned()}
                   className="px-3 py-1.5 rounded-xl bg-teal-600 text-white font-bold hover:bg-teal-700 disabled:opacity-50 transition shadow-2xs cursor-pointer"
                 >
-                  <i className="fa-solid fa-signature mr-1.5" aria-hidden="true"></i> Marquer contrat signé
+                  <i className="fa-solid fa-signature mr-1.5" aria-hidden="true"></i> {versionedContract ? "Valider le PDF signé" : "Marquer contrat signé"}
                 </button>
               )}
               {contractSigned && confirmedDepositAmount < requiredDepositAmount && !isContractExpired && canWriteFinancials && (

@@ -53,6 +53,7 @@ const mockGetDocumentPreview = vi.fn();
 vi.mock("../api", () => ({
   getContractWorkflow: (...args: unknown[]) => mockGetContractWorkflow(...args),
   prepareContractAmendment: (...args: unknown[]) => mockPrepareContractAmendment(...args),
+  prepareInitialContractProposal: vi.fn(),
   getHahitantsoaEventDraft: (...args: unknown[]) => mockGetDraft(...args),
   getHahitantsoaEventDrafts: (...args: unknown[]) => mockGetDrafts(...args) ?? Promise.resolve([]),
   updateHahitantsoaEventDraft: (...args: unknown[]) => mockUpdateDraft(...args) ?? Promise.resolve({}),
