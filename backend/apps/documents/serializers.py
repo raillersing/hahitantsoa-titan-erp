@@ -6,6 +6,7 @@ from django.utils.text import get_valid_filename
 from rest_framework import serializers
 
 from apps.customers.models import Customer
+from apps.documents.contract_workflow import contract_document_projection
 from apps.documents.models import (
     DocumentInstance,
     DocumentTemplate,
@@ -92,6 +93,12 @@ class TitanProformaDraftPreviewSerializer(serializers.Serializer):
 
 class DocumentInstanceSerializer(serializers.ModelSerializer):
     contract_warnings = serializers.SerializerMethodField()
+    contract_revision = serializers.SerializerMethodField()
+
+    def get_contract_revision(self, instance: DocumentInstance) -> dict | None:
+        if not hasattr(self, "_contract_projection_cache"):
+            self._contract_projection_cache = {}
+        return contract_document_projection(instance, self._contract_projection_cache)
 
     def get_contract_warnings(self, instance: DocumentInstance) -> list[dict[str, str]]:
         return get_document_instance_contract_warnings(document_instance=instance)
@@ -166,6 +173,7 @@ class DocumentInstanceSerializer(serializers.ModelSerializer):
             "amendment_sequence",
             "amendment_source_document_id",
             "contract_warnings",
+            "contract_revision",
             "created_at",
             "updated_at",
         )

@@ -24,6 +24,7 @@ from apps.documents.contract_titan_amendment import (
     apply_titan_approved_amendment,
     prepare_titan_signed_amendment,
 )
+from apps.documents.contract_workflow import get_contract_workflow
 from apps.identity.permissions import HasReservationSensitiveAccess
 
 
@@ -312,3 +313,26 @@ class AmendmentContractProposalAPIView(InitialContractProposalAPIView):
     )
     def post(self, request, scope, dossier_id):
         return super().post(request, scope, dossier_id)
+
+
+class ContractWorkflowSerializer(serializers.Serializer):
+    amendment_mode = serializers.ChoiceField(choices=["legacy", "versioned", "blocked"])
+    initial_proposal_enabled = serializers.BooleanField()
+    effective_revision = serializers.IntegerField(allow_null=True)
+
+
+class ContractWorkflowAPIView(APIView):
+    permission_classes = [HasReservationSensitiveAccess]
+    http_method_names = ["get", "head", "options"]
+
+    @extend_schema(responses=ContractWorkflowSerializer)
+    def get(self, request, scope, dossier_id):
+        if scope not in {"titan", "hahitantsoa"}:
+            raise Http404()
+        try:
+            workflow = get_contract_workflow(scope=scope, dossier_id=dossier_id)
+        except ObjectDoesNotExist as error:
+            raise Http404() from error
+        response = Response(workflow)
+        response["Cache-Control"] = "private, no-store"
+        return response

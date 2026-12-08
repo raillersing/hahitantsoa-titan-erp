@@ -5,6 +5,7 @@ from apps.documents.contract_scan_views import (
     AmendmentPaperApplicationAPIView,
     ContractScanReviewAPIView,
     ContractScanTargetsAPIView,
+    ContractWorkflowAPIView,
     InitialContractProposalAPIView,
     InitialPaperApplicationAPIView,
 )
@@ -36,6 +37,11 @@ from apps.documents.views import (
 )
 
 urlpatterns = [
+    path(
+        "contract-scans/<str:scope>/<uuid:dossier_id>/workflow/",
+        ContractWorkflowAPIView.as_view(),
+        name="contract-workflow",
+    ),
     path(
         "contract-scans/<str:scope>/<uuid:dossier_id>/prepare-initial/",
         InitialContractProposalAPIView.as_view(),
