@@ -76,7 +76,12 @@ def prepare_hahitantsoa_signed_amendment(*, dossier_id, request_id, actor):
 
 @transaction.atomic
 def apply_hahitantsoa_approved_amendment(
-    *, dossier_id, proposal_id, review_id, operation_id, actor
+    *,
+    dossier_id,
+    proposal_id,
+    review_id,
+    operation_id,
+    actor,
 ):
     require_reservation_sensitive_actor(actor=actor)
     draft = HahitantsoaEventDraft.objects.select_for_update().get(pk=dossier_id)

@@ -205,11 +205,11 @@ class AmendmentPaperApplicationAPIView(InitialPaperApplicationAPIView):
     activation_setting = "CONTRACT_AMENDMENT_API_ENABLED"
 
     def apply_contract(self, *, scope, **kwargs):
-        service = (
-            apply_titan_approved_amendment
-            if scope == "titan"
-            else apply_hahitantsoa_approved_amendment
-        )
+        services = {
+            "titan": apply_titan_approved_amendment,
+            "hahitantsoa": apply_hahitantsoa_approved_amendment,
+        }
+        service = services[scope]
         return service(**kwargs)
 
 

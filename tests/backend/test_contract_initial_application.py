@@ -13,10 +13,7 @@ from rest_framework.test import APIClient
 
 from apps.audit.models import AuditEvent
 from apps.customers.models import Customer
-from apps.documents.contract_hahitantsoa_amendment import (
-    apply_hahitantsoa_approved_amendment,
-    prepare_hahitantsoa_signed_amendment,
-)
+from apps.documents.contract_hahitantsoa_amendment import apply_hahitantsoa_approved_amendment
 from apps.documents.contract_initial_application import apply_initial_approved_paper_contract
 from apps.documents.contract_scan_review import review_paper_contract_scan
 from apps.documents.contract_titan_amendment import (
@@ -261,9 +258,15 @@ def test_initial_paper_application_atomic_and_idempotent(
             apply_hahitantsoa_event_draft_amendment_request(
                 event_draft=draft, amendment_request=request, actor=actor
             )
-        amendment = prepare_hahitantsoa_signed_amendment(
-            dossier_id=draft.pk, request_id=request.pk, actor=actor
+        prepare_amend_url = (
+            f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/prepare-amendment/"
         )
+        request_body = {"request_id": str(request.pk)}
+        assert api.post(prepare_amend_url, request_body, format="json").status_code == 404
+        settings.CONTRACT_AMENDMENT_API_ENABLED = True
+        prepared = api.post(prepare_amend_url, request_body, format="json")
+        assert prepared.status_code == 201
+        amendment = ContractRevisionProposal.objects.get(pk=prepared.data["proposal_id"])
         draft.refresh_from_db()
         request.refresh_from_db()
         assert draft.total_amount == Decimal("100.00")
@@ -304,7 +307,16 @@ def test_initial_paper_application_atomic_and_idempotent(
         request.refresh_from_db()
         assert draft.total_amount == Decimal("100.00")
         assert request.status == "draft"
-        amended = apply_hahitantsoa_approved_amendment(**amend_args)
+        apply_url = (
+            f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/{amendment.pk}/apply-amendment/"
+        )
+        applied = api.post(
+            apply_url,
+            {"review_id": str(reviewed.pk), "operation_id": str(amend_args["operation_id"])},
+            format="json",
+        )
+        assert applied.status_code == 200
+        amended = ContractRevisionApplication.objects.get(pk=applied.data["receipt_id"])
         draft.refresh_from_db()
         request.refresh_from_db()
         assert amended.predecessor_application_id == receipt.pk
@@ -326,7 +338,12 @@ def test_initial_paper_application_atomic_and_idempotent(
     }
     with pytest.raises(ValueError, match="versionné"):
         create_reservation_draft_amendment(reservation_draft=draft, actor=actor, reason="Bypass")
-    amendment = prepare_titan_signed_amendment(dossier_id=draft.pk, request=request, actor=actor)
+    prepare_amend_url = f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/prepare-amendment/"
+    assert api.post(prepare_amend_url, request, format="json").status_code == 404
+    settings.CONTRACT_AMENDMENT_API_ENABLED = True
+    prepared = api.post(prepare_amend_url, request, format="json")
+    assert prepared.status_code == 201
+    amendment = ContractRevisionProposal.objects.get(pk=prepared.data["proposal_id"])
     alternative = prepare_titan_signed_amendment(
         dossier_id=draft.pk,
         request={**request, "reason": "Alternative"},
@@ -367,7 +384,16 @@ def test_initial_paper_application_atomic_and_idempotent(
     assert draft.total_amount == Decimal("100.00")
     assert draft.amendments.count() == 0
 
-    amended_receipt = apply_titan_approved_amendment(**amend_args)
+    apply_url = (
+        f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/{amendment.pk}/apply-amendment/"
+    )
+    applied = api.post(
+        apply_url,
+        {"review_id": str(reviewed.pk), "operation_id": str(amend_args["operation_id"])},
+        format="json",
+    )
+    assert applied.status_code == 200
+    amended_receipt = ContractRevisionApplication.objects.get(pk=applied.data["receipt_id"])
     draft.refresh_from_db()
     assert amended_receipt.predecessor_application_id == receipt.pk
     assert draft.total_amount == Decimal("200.00")
