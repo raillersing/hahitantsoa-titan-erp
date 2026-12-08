@@ -86,6 +86,11 @@ def create_reservation_draft_amendment(
 ) -> ReservationAmendmentResult:
     require_reservation_sensitive_actor(actor=actor)
     locked_draft = ReservationDraft.objects.select_for_update().get(pk=reservation_draft.pk)
+    if locked_draft.contract_revision_proposals.exists():
+        raise ReservationAmendmentError(
+            "Un avenant versionné doit être proposé et signé avant application.",
+            code="signed_amendment_required",
+        )
     if locked_draft.status == "cancelled":
         raise ReservationAmendmentError(
             "A cancelled reservation cannot be amended.", code="reservation_cancelled"

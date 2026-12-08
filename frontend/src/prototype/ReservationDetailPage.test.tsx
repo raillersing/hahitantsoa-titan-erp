@@ -57,6 +57,8 @@ const MOCK_CUSTOMER: Customer = {
 /* ── mock api module ────────────────────────────────────────────── */
 
 const mockGetReservationDraft = vi.fn();
+const mockGetContractWorkflow = vi.fn();
+const mockPrepareContractAmendment = vi.fn();
 const mockGetCustomer = vi.fn();
 const mockGetReservationDraftDocumentInstances = vi.fn();
 const mockMarkReservationDraftContractSigned = vi.fn();
@@ -79,6 +81,9 @@ const mockCreateDamageLossSettlement = vi.fn();
 const mockValidateDamageLossSettlement = vi.fn();
 
 vi.mock('../api', () => ({
+  getContractWorkflow: (...args: unknown[]) => mockGetContractWorkflow(...args),
+  prepareContractAmendment: (...args: unknown[]) => mockPrepareContractAmendment(...args),
+  prepareInitialContractProposal: vi.fn(),
   getReservationDraft: (...args: any[]) => mockGetReservationDraft(...args),
   getCustomer: (...args: any[]) => mockGetCustomer(...args),
   getReservationDraftDocumentInstances: (...args: any[]) => mockGetReservationDraftDocumentInstances(...args),
@@ -129,6 +134,8 @@ async function waitForDraftLoad() {
 describe('ReservationDetailPage', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    mockGetContractWorkflow.mockReset().mockResolvedValue({ amendment_mode: "legacy", initial_proposal_enabled: false, effective_revision: null });
+    mockPrepareContractAmendment.mockReset().mockResolvedValue({ proposal_id: "proposal-v2", revision: 2, proposal_sha256: "a".repeat(64) });
     mockGetReservationDraft
       .mockResolvedValueOnce(MOCK_DRAFT)
       .mockResolvedValue({
@@ -417,7 +424,8 @@ describe('ReservationDetailPage', () => {
     expect(await screen.findByText(/Arbitrage & Relocalisation/i)).toBeInTheDocument();
   });
 
-  it('ouvre le formulaire d avenant Titan, ajuste les articles et recharge le dossier', async () => {
+  it.each(["legacy", "versioned"] as const)('ouvre le formulaire d avenant Titan (%s), ajuste les articles et recharge le dossier', async (mode) => {
+    mockGetContractWorkflow.mockResolvedValue({ amendment_mode: mode, initial_proposal_enabled: false, effective_revision: mode === "versioned" ? 1 : null });
     mockCreateReservationDraftAmendment.mockResolvedValue({ id: 'amend-1' });
     mockGetInventoryItems.mockResolvedValue([
       { id: 'ITEM-03', name: 'Tente Blanche 3x3m', kind: 'material', rental_price: '75000.00' },
@@ -464,6 +472,18 @@ describe('ReservationDetailPage', () => {
     const submitBtn = screen.getByRole('button', { name: /Générer l’avenant/i });
     fireEvent.click(submitBtn);
 
+    if (mode === "versioned") {
+      await waitFor(() => expect(mockPrepareContractAmendment).toHaveBeenCalledWith(
+        "titan", "draft-loc-089", expect.objectContaining({
+          reason: "Ajout chaises et tente",
+          lines: expect.arrayContaining([expect.objectContaining({ inventory_item_id: "ITEM-03", quantity: 1 })]),
+        }),
+      ));
+      expect(mockCreateReservationDraftAmendment).not.toHaveBeenCalled();
+      expect(mockCreateReservationDraftDocumentInstance).not.toHaveBeenCalled();
+      expect(await screen.findByText(/en attente de signature/i)).toBeInTheDocument();
+      return;
+    }
     await waitFor(() => {
       expect(mockCreateReservationDraftAmendment).toHaveBeenCalledWith(
         'draft-loc-089',
@@ -784,6 +804,11 @@ describe('ReservationDetailPage', () => {
     const emitInvoiceBtn = screen.getByRole("button", { name: /Émettre la facture/i });
     expect(emitInvoiceBtn).toBeInTheDocument();
     expect(emitInvoiceBtn).not.toBeDisabled();
+    expect(screen.queryByRole("button", { name: /Générer le bon/i })).not.toBeInTheDocument();
+    mockGetReservationDraftDocumentInstances.mockResolvedValue([{
+      id: "new-doc-1", template_key: "titan.invoice.v1", document_type: "invoice", status: "issued",
+      document_reference: "FA-2026-1",
+    }]);
     fireEvent.click(emitInvoiceBtn);
 
     await waitFor(() => {
@@ -795,7 +820,7 @@ describe('ReservationDetailPage', () => {
       expect(mockGenerateReservationDraftDocumentInstancePdf).toHaveBeenCalledWith("draft-loc-089", "new-doc-1");
     });
 
-    const emitBlBtn = screen.getByRole("button", { name: /Générer le bon/i });
+    const emitBlBtn = await screen.findByRole("button", { name: /Générer le bon/i });
     expect(emitBlBtn).toBeInTheDocument();
     fireEvent.click(emitBlBtn);
 

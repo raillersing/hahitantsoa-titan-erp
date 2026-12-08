@@ -33,6 +33,8 @@ import {
   generateHahitantsoaEventDraftDocumentInstance,
   generateHahitantsoaEventDraftDocumentInstancePdf,
   convertProformaToContract,
+  getContractWorkflow,
+  prepareInitialContractProposal,
   createCustomer,
   updateCustomer,
   convertProspectToClient,
@@ -4602,8 +4604,20 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
                   setSubmitting(true);
                   setSubmitError(null);
                   try {
-                    await issueProspectProforma();
+                    const issued = await issueProspectProforma();
                     setProformaGenerated(true);
+                    if (!domain) throw new Error("Volet de réservation manquant.");
+                    const workflow = await getContractWorkflow(domain, issued.draftId);
+                    if (workflow.initial_proposal_enabled || workflow.has_bound_contract) {
+                      if (workflow.initial_proposal_enabled) {
+                        await prepareInitialContractProposal(domain, issued.draftId, { proforma_id: issued.documentId });
+                      }
+                      showToastMsg("Contrat préparé. Validez sa signature dans le dossier avant tout paiement.", "success");
+                      await persistRecovery({ status: "completed" });
+                      clearDraft(false);
+                      onNavigate("reservation-detail", `${domain}:${issued.draftId}`);
+                      return;
+                    }
                     goNext();
                   } catch (err: unknown) {
                     const message = err instanceof Error ? err.message : "Erreur lors de la préparation du proforma";

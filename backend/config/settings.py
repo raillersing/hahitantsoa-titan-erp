@@ -113,6 +113,13 @@ REDIS_PASSWORD = get_env("REDIS_PASSWORD")
 # leave this unset and continue using the deterministic mock generator.
 DOCUMENT_PDF_GENERATOR_CLASS = get_env("DOCUMENT_PDF_GENERATOR_CLASS", "") or None
 
+# Opt-in only; do not activate without the complete signature and browser qualification.
+CONTRACT_SCAN_REVIEW_API_ENABLED = get_bool_env("CONTRACT_SCAN_REVIEW_API_ENABLED", default=False)
+CONTRACT_INITIAL_APPLICATION_API_ENABLED = get_bool_env(
+    "CONTRACT_INITIAL_APPLICATION_API_ENABLED", default=False
+)
+CONTRACT_AMENDMENT_API_ENABLED = get_bool_env("CONTRACT_AMENDMENT_API_ENABLED", default=False)
+
 AUTH_PASSWORD_VALIDATORS = [
     {
         "NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator",

@@ -1,3 +1,5 @@
+import ProformaRequestButton from "../components/ProformaRequestButton";
+import { DossierAttachmentsPanel } from "../components/DossierAttachmentsPanel";
 import { useLiveRefresh, optionalLiveRead } from "../useLiveRefresh";
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { AppScope } from "../App";
@@ -32,6 +34,9 @@ import {
   getPayments,
   recordConfirmedDeposit,
   createReservationDraftAmendment,
+  getContractWorkflow,
+  prepareInitialContractProposal,
+  prepareContractAmendment,
   closeReservationDraft,
   getReservationDraftCloseoutSummary,
   getReservationDraftLifecycle,
@@ -321,13 +326,13 @@ export default function ReservationDetailPage({
   }, []);
 
   /* ── fetch on mount ───────────────────────────────────────────── */
-  const load = useCallback(async () => {
+  const load = useCallback(async (keepView = false) => {
     if (!draftId) {
       setError("Aucun identifiant de réservation fourni.");
       setLoading(false);
       return;
     }
-    setLoading(true);
+    if (!keepView) setLoading(true);
     setError(null);
     try {
       const d = await getReservationDraft(draftId);
@@ -397,11 +402,12 @@ export default function ReservationDetailPage({
         // Non-fatal: logistics records may be empty
       }
     } catch (err: any) {
+      if (keepView) throw err;
       setError(
         err?.message || "Erreur lors du chargement de la réservation.",
       );
     } finally {
-      setLoading(false);
+      if (!keepView) setLoading(false);
     }
   }, [draftId]);
 
@@ -534,6 +540,21 @@ export default function ReservationDetailPage({
         return;
       }
 
+      const workflow = await getContractWorkflow("titan", draft.id);
+      if (workflow.amendment_mode === "blocked") {
+        throw new Error("Le contrat versionné ne permet pas encore de préparer un avenant.");
+      }
+      if (workflow.amendment_mode === "versioned") {
+        await prepareContractAmendment("titan", draft.id, {
+          reason: amendmentReason.trim(),
+          notes: amendmentNotes.trim(),
+          lines: allLines,
+        });
+        setShowAmendmentForm(false);
+        showToast("Avenant proposé, en attente de signature. Le dossier reste inchangé.", "success");
+        await load();
+        return;
+      }
       await createReservationDraftAmendment(draft.id, {
         reason: amendmentReason.trim(),
         notes: amendmentNotes.trim(),
@@ -581,6 +602,16 @@ export default function ReservationDetailPage({
     }
     setActionLoading("generate-contract");
     try {
+      const workflow = await getContractWorkflow("titan", draft.id);
+      if (workflow.has_bound_contract) {
+        throw new Error("Un contrat versionné existe déjà. Consultez sa proposition et sa signature.");
+      }
+      if (workflow.initial_proposal_enabled) {
+        await prepareInitialContractProposal("titan", draft.id);
+        await load();
+        showToast("Contrat préparé. Déposez le PDF signé dans les pièces jointes du dossier.", "success");
+        return;
+      }
       const inst = await createReservationDraftDocumentInstance(draft.id, {
         template_key: "titan.material_contract.v1",
       });
@@ -605,6 +636,11 @@ export default function ReservationDetailPage({
     }
     setActionLoading("contract");
     try {
+      if (documentInstances.some(doc => doc.contract_revision != null)) {
+        setActiveTab("contrat");
+        showToast("Déposez le contrat signé dans les pièces jointes, puis faites-le valider par un autre opérateur.", "warning");
+        return;
+      }
       const result = await markReservationDraftContractSigned(draft.id);
       setDraft(result.reservation_draft);
       await refreshLifecycle(draft.id);
@@ -789,7 +825,8 @@ export default function ReservationDetailPage({
     .filter(
       (documentInstance) =>
         (documentInstance.template_key === "titan.material_contract.v1" ||
-          documentInstance.template_key === "titan.material_amendment.v1") &&
+          (documentInstance.template_key === "titan.material_amendment.v1" &&
+            (!documentInstance.contract_revision || documentInstance.contract_revision.state === "effective"))) &&
         (documentInstance.status === "generated" || documentInstance.status === "issued"),
     )
     .sort((a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime());
@@ -840,10 +877,11 @@ export default function ReservationDetailPage({
 
   const titanAmendments = useMemo(() => {
     return documentInstances
-      .filter((d) => d.template_key === "titan.material_amendment.v1")
+      .filter((d) => d.template_key === "titan.material_amendment.v1" &&
+        (!d.contract_revision || ["effective", "superseded"].includes(d.contract_revision.state)))
       .map((d, i) => ({
         amendment_sequence: d.amendment_sequence ?? i + 1,
-        applied_at: d.created_at,
+        applied_at: d.contract_revision?.applied_at || d.created_at,
         status: "applied",
       }));
   }, [documentInstances]);
@@ -861,12 +899,12 @@ export default function ReservationDetailPage({
 
   const proformaInstance =
     proformaHistory.currentOfficialVersion?.instance ||
-    proformaHistory.latestVersion?.instance ||
+    proformaHistory.latestUsableVersion?.instance ||
     documentInstances.find(
       (di) =>
         (di.document_type?.toLowerCase() === "proforma" ||
           di.template_key?.toLowerCase().includes("proforma")) &&
-        di.status !== "voided",
+        (di.status === "generated" || di.status === "issued"),
     );
 
   const handleCreateProformaRevision = async () => {
@@ -910,9 +948,9 @@ export default function ReservationDetailPage({
     (draft?.status === "confirmed" || Boolean(draft?.contract_signed_at) || Boolean(titanContractInstance)) &&
     !titanInvoiceInstance;
 
+  const hasIssuedTitanInvoice = Boolean(titanInvoiceInstance && (titanInvoiceInstance.status === "issued" || (titanInvoiceInstance.status === "generated" && titanInvoiceInstance.pdf_generated_at && titanInvoiceInstance.pdf_storage_path)));
   const canGenerateDeliveryNote =
-    (draft?.status === "confirmed" || Boolean(draft?.contract_signed_at) || Boolean(titanContractInstance)) &&
-    !titanDeliveryNoteInstance;
+    (draft?.commercial_status ?? draft?.status) === "confirmed" && hasIssuedTitanInvoice && !titanDeliveryNoteInstance;
 
   const handleGenerateInvoice = async () => {
     if (!draft) return;
@@ -951,6 +989,10 @@ export default function ReservationDetailPage({
 
   const handleGenerateDeliveryNote = async () => {
     if (!draft) return;
+    if (!hasIssuedTitanInvoice || remainingAmount > 0 || (draft.commercial_status ?? draft.status) !== "confirmed") {
+      showToast("Le bon de livraison nécessite une réservation confirmée, intégralement soldée et une facture émise.", "warning");
+      return;
+    }
     setActionLoading("generate-delivery-note");
     try {
       let instance = titanDeliveryNoteInstance;
@@ -1416,7 +1458,7 @@ export default function ReservationDetailPage({
 
   // Total paid for rent only (excluding caution!)
   const paidAmount = payments
-    .filter((p) => p.payment_kind !== "caution")
+    .filter((p) => ["deposit", "date_reservation", "balance", "night_security"].includes(p.payment_kind ?? ""))
     .reduce((total, payment) => total + payment.amount, 0);
 
   const confirmedDepositAmount =
@@ -1652,6 +1694,8 @@ export default function ReservationDetailPage({
         </div>
       </div>
 
+      {draft && <ProformaRequestButton key={draft.id} domain="titan" draftId={draft.id} requestedAt={draft.proforma_requested_at} eligible={(draft.commercial_status ?? draft.status) === "draft"} onRegistered={(updated) => setDraft((current) => current?.id === updated.id ? { ...current, proforma_requested_at: updated.proforma_requested_at, commercial_status: updated.commercial_status } : current)} />}
+
       {/* ── status badge & author metadata ────────────────────────── */}
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <div className="flex items-center gap-3">
@@ -1825,7 +1869,7 @@ export default function ReservationDetailPage({
                   onClick={handleContractSigned}
                   className="px-3 py-1.5 rounded-xl bg-teal-600 text-white font-bold hover:bg-teal-700 disabled:opacity-50 transition shadow-2xs cursor-pointer"
                 >
-                  <i className="fa-solid fa-signature mr-1.5" aria-hidden="true"></i> Marquer contrat signé
+                  <i className="fa-solid fa-signature mr-1.5" aria-hidden="true"></i> {documentInstances.some(doc => doc.contract_revision != null) ? "Valider le PDF signé" : "Marquer contrat signé"}
                 </button>
               )}
               {draft.contract_signed_at && draft.required_deposit_received_at && canSensitiveWrite && (
@@ -2460,7 +2504,7 @@ export default function ReservationDetailPage({
               ) : (
                 <i className="fa-solid fa-file-signature mr-2"></i>
               )}
-              Marquer contrat signé
+              {documentInstances.some(doc => doc.contract_revision != null) ? "Valider le PDF signé" : "Marquer contrat signé"}
             </button>
           )}
 
@@ -2620,6 +2664,7 @@ export default function ReservationDetailPage({
                   <span>Documents & Pièces contractuelles</span>
                   <span className="text-xs text-slate-500 font-normal">Aperçus et documents générés</span>
                 </h4>
+                <DossierAttachmentsPanel key={draft.id} domain="titan" dossierId={draft.id} customerId={draft.customer_id} canWrite={canSensitiveWrite} onApplied={() => load(true)} />
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                   {/* 1. Proforma */}
                   <div className="border border-slate-200 rounded-xl p-4 bg-slate-50/60 flex flex-col justify-between">
@@ -2888,7 +2933,8 @@ export default function ReservationDetailPage({
                             })
                           }
                           className="p-2 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors cursor-pointer"
-                          title="Aperçu de la facture"
+                          disabled={remainingAmount > 0 && !hasIssuedTitanInvoice}
+                          title={remainingAmount > 0 && !hasIssuedTitanInvoice ? "Paiement intégral requis" : "Aperçu de la facture"}
                         >
                           <i className="fa-solid fa-eye text-base"></i>
                         </button>
@@ -3023,7 +3069,8 @@ export default function ReservationDetailPage({
                             })
                           }
                           className="p-2 text-slate-400 hover:text-cyan-600 hover:bg-cyan-50 rounded-lg transition-colors cursor-pointer"
-                          title="Aperçu du bon de livraison"
+                          disabled={!hasIssuedTitanInvoice && !titanDeliveryNoteInstance}
+                          title={!hasIssuedTitanInvoice && !titanDeliveryNoteInstance ? "Facture émise requise" : "Aperçu du bon de livraison"}
                         >
                           <i className="fa-solid fa-eye text-base"></i>
                         </button>
@@ -3064,7 +3111,7 @@ export default function ReservationDetailPage({
                             <button
                               type="button"
                               onClick={() => void handleGenerateDeliveryNote()}
-                              disabled={actionLoading === "generate-delivery-note"}
+                              disabled={actionLoading === "generate-delivery-note" || remainingAmount > 0}
                               className="px-3 py-1.5 bg-cyan-600 hover:bg-cyan-700 text-white rounded-lg text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer"
                             >
                               <i className={`fa-solid ${actionLoading === "generate-delivery-note" ? "fa-spinner fa-spin" : "fa-file-lines"}`}></i>
@@ -3383,7 +3430,7 @@ export default function ReservationDetailPage({
                           <button
                             type="button"
                             onClick={() => void handleGenerateDeliveryNote()}
-                            disabled={actionLoading === "generate-delivery-note"}
+                            disabled={actionLoading === "generate-delivery-note" || remainingAmount > 0}
                             className="px-3 py-1.5 bg-cyan-600 hover:bg-cyan-700 text-white rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs"
                           >
                             <i className={`fa-solid ${actionLoading === "generate-delivery-note" ? "fa-spinner fa-spin" : "fa-file-lines"}`}></i>
@@ -3967,7 +4014,7 @@ export default function ReservationDetailPage({
                   <div>
                     <h4 className="font-bold text-indigo-950 text-base">Avenants au contrat de location</h4>
                     <p className="mt-1 text-xs text-indigo-800">
-                      Modifications contractuelles des articles, des dates ou des conditions de location.
+                      Modifications contractuelles des articles et conditions de location, sans changement de période.
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -3995,6 +4042,15 @@ export default function ReservationDetailPage({
                     </button>
                   </div>
                 </div>
+                {documentInstances.filter((doc) => doc.template_key === "titan.material_amendment.v1" && doc.status !== "voided").map((doc) => (
+                  <div key={doc.id} className="flex flex-wrap justify-between items-center gap-2 rounded-lg border bg-white p-3 text-sm">
+                    <div>
+                      <strong>{doc.document_reference || "Avenant"}</strong>
+                      <p className="text-xs text-slate-600">{doc.contract_revision?.state === "proposed" ? "En attente de signature" : doc.contract_revision?.state === "obsolete" ? "Proposition obsolète" : doc.contract_revision?.state === "superseded" ? "Appliqué — version précédente" : "Appliqué"}</p>
+                    </div>
+                    <button type="button" className="underline text-indigo-700" onClick={() => setPreviewModal({ title: doc.document_reference || "Avenant", documentInstanceId: doc.id, templateKey: doc.template_key, type: "avenant" })}>Voir le PDF</button>
+                  </div>
+                ))}
               </div>
             )}
           </div>

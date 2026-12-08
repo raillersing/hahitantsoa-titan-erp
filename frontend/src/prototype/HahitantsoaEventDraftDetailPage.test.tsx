@@ -11,6 +11,8 @@ import type {
 } from "../types";
 
 const mockGetDraft = vi.fn();
+const mockGetContractWorkflow = vi.fn();
+const mockPrepareContractAmendment = vi.fn();
 const mockGetDrafts = vi.fn();
 const mockUpdateDraft = vi.fn();
 const mockGetCustomer = vi.fn();
@@ -49,6 +51,9 @@ const mockResumeDraft = vi.fn();
 const mockGetDocumentPreview = vi.fn();
 
 vi.mock("../api", () => ({
+  getContractWorkflow: (...args: unknown[]) => mockGetContractWorkflow(...args),
+  prepareContractAmendment: (...args: unknown[]) => mockPrepareContractAmendment(...args),
+  prepareInitialContractProposal: vi.fn(),
   getHahitantsoaEventDraft: (...args: unknown[]) => mockGetDraft(...args),
   getHahitantsoaEventDrafts: (...args: unknown[]) => mockGetDrafts(...args) ?? Promise.resolve([]),
   updateHahitantsoaEventDraft: (...args: unknown[]) => mockUpdateDraft(...args) ?? Promise.resolve({}),
@@ -224,6 +229,8 @@ describe("HahitantsoaEventDraftDetailPage", () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
+    mockGetContractWorkflow.mockReset().mockResolvedValue({ amendment_mode: "legacy", initial_proposal_enabled: false, effective_revision: null });
+    mockPrepareContractAmendment.mockReset().mockResolvedValue({ proposal_id: "proposal-v2", revision: 2, proposal_sha256: "a".repeat(64) });
     currentDraft = { ...DRAFT };
     currentPreflight = preflight();
     currentPayments = [];
@@ -573,7 +580,8 @@ describe("HahitantsoaEventDraftDetailPage", () => {
     expect(mockCloseDraft).not.toHaveBeenCalled();
   });
 
-  it("opens the 5-step studio d'avenant, navigates wizard, selects night option 1, and submits", async () => {
+  it.each(["legacy", "versioned"] as const)("opens the 5-step studio d'avenant (%s), selects night option 1, and submits", async (mode) => {
+    mockGetContractWorkflow.mockResolvedValue({ amendment_mode: mode, initial_proposal_enabled: false, effective_revision: mode === "versioned" ? 1 : null });
     currentDraft = { ...DRAFT, status: "confirmed" };
     mockCreateAmendment.mockResolvedValue({
       amendment_request: { id: "amend-1", status: "draft" },
@@ -629,6 +637,17 @@ describe("HahitantsoaEventDraftDetailPage", () => {
     const submitBtn = screen.getByRole("button", { name: /valider et créer l'avenant/i });
     fireEvent.click(submitBtn);
 
+    if (mode === "versioned") {
+      await waitFor(() => expect(mockPrepareContractAmendment).toHaveBeenCalledWith(
+        "hahitantsoa", DRAFT.id,
+        expect.objectContaining({ request: expect.objectContaining({ reason: "Avenant soirée nocturne et sono", changed_duration_option: "night_1" }), lines: expect.any(Array) }),
+      ));
+      expect(mockCreateAmendment).not.toHaveBeenCalled();
+      expect(mockApplyAmendment).not.toHaveBeenCalled();
+      expect(mockCreateDocumentInstance).not.toHaveBeenCalled();
+      expect(mockUpdateDraft).not.toHaveBeenCalled();
+      return;
+    }
     await waitFor(() => {
       expect(mockCreateAmendment).toHaveBeenCalledWith(
         DRAFT.id,
@@ -744,7 +763,7 @@ describe("HahitantsoaEventDraftDetailPage", () => {
     expect(result.remainingNotes).toContain("Notes particulières: disposition spéciale");
   });
 
-  it("preserves the guest count while supporting custom services and item quantities in amendment studio", async () => {
+  it("changes the guest count while supporting custom services and item quantities in amendment studio", async () => {
     currentDraft = { ...DRAFT, status: "confirmed" };
     mockCreateAmendment.mockResolvedValue({
       amendment_request: { id: "amend-308", status: "applied", amendment_sequence: 2 },
@@ -767,9 +786,11 @@ describe("HahitantsoaEventDraftDetailPage", () => {
     fireEvent.change(reasonInput, { target: { value: "Avenant N°2: 308 convives et gazon synthétique" } });
     fireEvent.click(screen.getByRole("button", { name: /suivant →/i }));
 
-    // Step 2: guest count is preserved and the rental type remains modifiable.
+    // Step 2: guest count and rental type are both modifiable.
     expect(screen.getByText("2. Formule & Local")).toBeInTheDocument();
-    expect(screen.getByDisplayValue("250")).toHaveAttribute("readonly");
+    const guestInput = screen.getByDisplayValue("250");
+    expect(guestInput).not.toHaveAttribute("readonly");
+    fireEvent.change(guestInput, { target: { value: "308" } });
 
     const logisticsRadio = screen.getByLabelText("Location + logistique");
     fireEvent.click(logisticsRadio);
@@ -822,7 +843,7 @@ describe("HahitantsoaEventDraftDetailPage", () => {
           changed_service_notes: expect.stringContaining("Sol en gazon synthétique"),
         }),
       );
-      expect(mockCreateAmendment.mock.calls[0][1]).not.toHaveProperty("changed_guest_count");
+      expect(mockCreateAmendment.mock.calls[0][1]).toHaveProperty("changed_guest_count", 308);
       expect(mockCreateAmendmentLine).toHaveBeenCalledWith(
         DRAFT.id,
         "amend-308",
@@ -1574,11 +1595,9 @@ describe("HahitantsoaEventDraftDetailPage", () => {
 
       const invoiceCard = screen.getByText("Facture Officielle").closest("div.rounded-xl")!;
       const previewBtn = invoiceCard.querySelector("button")!;
+      expect(previewBtn).toBeDisabled();
       fireEvent.click(previewBtn);
-
-      expect(await screen.findByText(/Aperçu verrouillé : ce dossier présente un solde restant/i)).toBeInTheDocument();
-      const printBtn = screen.getByTestId("preview-modal-print-button");
-      expect(printBtn).toBeDisabled();
+      expect(screen.queryByTestId("preview-modal-print-button")).not.toBeInTheDocument();
     });
 
     it("Lot 5: synchronise automatiquement les anomalies du retour dans Casse & Pertes avec les prix catalogue breakage_price", async () => {

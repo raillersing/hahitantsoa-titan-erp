@@ -29,7 +29,7 @@ resolve_python_runner() {
 PYTHON_RUNNER="$(resolve_python_runner)"
 echo "Using Python runner: $PYTHON_RUNNER"
 
-$PYTHON_RUNNER -m ruff format --check backend tests
+$PYTHON_RUNNER -m ruff format --check --diff backend tests
 $PYTHON_RUNNER -m ruff check backend tests
 $PYTHON_RUNNER backend/manage.py makemigrations --check --dry-run
 $PYTHON_RUNNER -m pytest "$@"

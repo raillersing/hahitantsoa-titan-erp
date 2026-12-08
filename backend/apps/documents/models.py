@@ -128,6 +128,9 @@ class UploadedAttachment(UUIDModel, TimestampedModel, AuditableModel, SoftDelete
 class DocumentInstance(UUIDModel, TimestampedModel):
     bare_rental_composition_snapshot = models.JSONField(null=True, default=None, editable=False)
     event_period_snapshot = models.JSONField(null=True, default=None, editable=False)
+    invoice_amount_snapshot = models.DecimalField(
+        max_digits=14, decimal_places=2, null=True, editable=False
+    )
     reservation_draft = models.ForeignKey(
         ReservationDraft,
         null=True,
@@ -394,3 +397,162 @@ class NumberingSequence(UUIDModel, TimestampedModel, AuditableModel):
             else self.suffix_template
         )
         return f"{self.prefix}{formatted_num}{suffix}"
+
+
+class ContractRevisionProposal(UUIDModel):
+    """Frozen new-revision content; never a signed or effective revision."""
+
+    reservation_draft = models.ForeignKey(
+        ReservationDraft,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="contract_revision_proposals",
+    )
+    hahitantsoa_event_draft = models.ForeignKey(
+        HahitantsoaEventDraft,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="contract_revision_proposals",
+    )
+    revision_number = models.PositiveIntegerField()
+    predecessor = models.ForeignKey(
+        "self", null=True, blank=True, on_delete=models.PROTECT, related_name="successors"
+    )
+    canonical_content = models.BinaryField(editable=False)
+    content_sha256 = models.CharField(max_length=64, unique=True, editable=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+
+    class Meta:
+        ordering = ["revision_number", "created_at", "id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(reservation_draft__isnull=False, hahitantsoa_event_draft__isnull=True)
+                    | models.Q(
+                        reservation_draft__isnull=True, hahitantsoa_event_draft__isnull=False
+                    )
+                ),
+                name="contract_revision_proposal_single_owner",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(revision_number=1, predecessor__isnull=True)
+                    | models.Q(revision_number__gt=1, predecessor__isnull=False)
+                ),
+                name="contract_revision_proposal_predecessor",
+            ),
+        ]
+
+
+class ContractRevisionApplication(UUIDModel):
+    """Append-only receipt of a completed, independently verified application.
+
+    Only a future trusted transactional application service may create receipts.
+    The model and its constraints do not establish signature validity by themselves.
+    """
+
+    reservation_draft = models.ForeignKey(
+        ReservationDraft, null=True, blank=True, on_delete=models.PROTECT
+    )
+    hahitantsoa_event_draft = models.ForeignKey(
+        HahitantsoaEventDraft, null=True, blank=True, on_delete=models.PROTECT
+    )
+    proposal = models.OneToOneField(
+        ContractRevisionProposal, on_delete=models.PROTECT, related_name="application"
+    )
+    predecessor_application = models.OneToOneField(
+        "self", null=True, blank=True, on_delete=models.PROTECT, related_name="successor"
+    )
+    revision_number = models.PositiveIntegerField()
+    operation_id = models.UUIDField(unique=True, editable=False)
+    provider = models.CharField(max_length=64)
+    proof_id = models.CharField(max_length=255)
+    signed_pdf_sha256 = models.CharField(max_length=64)
+    applied_at = models.DateTimeField(auto_now_add=True)
+    applied_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+
+    class Meta:
+        ordering = ["revision_number", "id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(reservation_draft__isnull=False, hahitantsoa_event_draft__isnull=True)
+                    | models.Q(
+                        reservation_draft__isnull=True, hahitantsoa_event_draft__isnull=False
+                    )
+                ),
+                name="contract_application_single_owner",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(revision_number=1, predecessor_application__isnull=True)
+                    | models.Q(revision_number__gt=1, predecessor_application__isnull=False)
+                ),
+                name="contract_application_predecessor",
+            ),
+            models.UniqueConstraint(
+                fields=["reservation_draft", "revision_number"],
+                name="contract_application_titan_revision",
+            ),
+            models.UniqueConstraint(
+                fields=["hahitantsoa_event_draft", "revision_number"],
+                name="contract_application_event_revision",
+            ),
+            models.UniqueConstraint(
+                fields=["provider", "proof_id"], name="contract_application_provider_proof"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(signed_pdf_sha256__regex=r"^[0-9a-f]{64}$"),
+                name="contract_application_signed_digest",
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(provider="") & ~models.Q(proof_id=""),
+                name="contract_application_proof_present",
+            ),
+        ]
+
+
+class ContractScanReview(UUIDModel):
+    """Immutable human review of a paper-signed scan; not a digital signature."""
+
+    proposal = models.ForeignKey(
+        ContractRevisionProposal, on_delete=models.PROTECT, related_name="scan_reviews"
+    )
+    attachment = models.OneToOneField(UploadedAttachment, on_delete=models.PROTECT)
+    scan_sha256 = models.CharField(max_length=64)
+    approved = models.BooleanField()
+    review_note = models.TextField()
+    reviewed_at = models.DateTimeField(auto_now_add=True)
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=~models.Q(reviewed_by=models.F("uploaded_by")),
+                name="contract_scan_distinct_reviewer",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(scan_sha256__regex=r"^[0-9a-f]{64}$"),
+                name="contract_scan_digest",
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(review_note=""), name="contract_scan_note_present"
+            ),
+            models.UniqueConstraint(
+                fields=["scan_sha256"],
+                condition=models.Q(approved=True),
+                name="contract_scan_unique_approved_digest",
+            ),
+        ]

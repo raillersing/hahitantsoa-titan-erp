@@ -9,6 +9,7 @@ from django.db.models import Sum
 from django.utils import timezone
 
 from apps.audit.services import record_audit_event_on_commit
+from apps.documents.authorization import DOCUMENT_BLOCKER_MESSAGES, document_action_blocker
 from apps.documents.excess_receivable import build_excess_receivable_invoice_context
 from apps.documents.models import DocumentInstance, DocumentInstanceStatus
 from apps.identity.authorization import require_logistics_operator_actor
@@ -79,6 +80,41 @@ def issue_delivery_note_stock(
             "Stock can only be issued from a delivery note.",
             code="stock_issue_requires_delivery_note",
         )
+
+    if document.reservation_draft_id is not None and document.hahitantsoa_event_draft_id is None:
+        draft = document.reservation_draft
+        required_template = "titan.delivery_note.v1"
+    elif document.hahitantsoa_event_draft_id is not None and document.reservation_draft_id is None:
+        draft = document.hahitantsoa_event_draft
+        required_template = "hahitantsoa.delivery_note.v1"
+    else:
+        raise InventoryStockMovementError(
+            "A delivery note must be linked to one reservation or event.",
+            code="stock_issue_source_missing",
+        )
+    if document.template_key != required_template:
+        raise InventoryStockMovementError(
+            "Le bon de livraison ne correspond pas au périmètre du dossier.",
+            code="stock_issue_document_scope_mismatch",
+        )
+    if (
+        document.status not in (DocumentInstanceStatus.GENERATED, DocumentInstanceStatus.ISSUED)
+        or document.pdf_generated_at is None
+        or not document.pdf_storage_path
+        or not document.pdf_content_checksum
+    ):
+        raise InventoryStockMovementError(
+            "Le bon de livraison doit être émis en PDF avant la sortie de stock.",
+            code="stock_issue_requires_issued_delivery_note",
+        )
+    if draft.is_deleted:
+        raise InventoryStockMovementError(
+            "Le dossier est supprimé.",
+            code="document_requires_confirmed_reservation",
+        )
+    blocker = document_action_blocker(draft, document.template_key)
+    if blocker:
+        raise InventoryStockMovementError(DOCUMENT_BLOCKER_MESSAGES[blocker], code=blocker)
 
     if logistics_event is not None:
         expected_template = (

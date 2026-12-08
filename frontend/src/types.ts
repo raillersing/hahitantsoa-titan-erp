@@ -322,7 +322,11 @@ export type ReservationDraftLine = {
   notes: string;
 };
 
+export type DossierCommercialStatus = "draft" | "proforma_requested" | "proforma_issued" | "proforma_expired" | "contract_issued" | "contract_expired" | "contract_signed" | "confirmation_pending" | "confirmation_incomplete" | "confirmed" | "cancelled" | "archived";
+
 export type ReservationDraft = {
+  commercial_status?: DossierCommercialStatus;
+  proforma_requested_at?: string | null;
   id: string;
   public_reference: string;
   status: "draft" | "confirmed" | "cancelled";
@@ -476,6 +480,11 @@ export type HahitantsoaEventDraftLine = {
 };
 
 export type HahitantsoaEventDraft = {
+  prerequisite_status?: HahitantsoaEventDraftPrerequisiteStatus;
+  commercial_status?: DossierCommercialStatus;
+  proforma_requested_at?: string | null;
+  contract_signed_at?: string | null;
+  confirmed_at?: string | null;
   bare_rental_composition?: BareRentalCompositionItem[];
   id: string;
   public_reference: string;
@@ -804,6 +813,7 @@ export type DocumentInstance = {
   customer_representative_role?: string;
   customer_contact_points_snapshot?: DocumentInstanceCustomerContactPointSnapshot[];
   contract_warnings?: DocumentInstanceContractWarning[];
+  contract_revision?: { proposal_id: string; revision: number; state: "proposed" | "effective" | "superseded" | "obsolete"; request_id: string | null; applied_at: string | null } | null;
   amendment_sequence?: number | null;
   proforma_validity_days?: number | null;
   document_date?: string | null;
@@ -846,6 +856,9 @@ export type DocumentInstanceListItem = {
   customer_email: string;
   customer_phone: string;
   status: "prepared" | "generated" | "issued" | "voided";
+  issued_at?: string | null;
+  valid_until?: string | null;
+  pdf_generated_at?: string | null;
   created_at: string;
   updated_at: string;
   reservation_draft_id: string | null;

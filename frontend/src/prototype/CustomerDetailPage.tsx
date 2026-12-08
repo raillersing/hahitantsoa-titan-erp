@@ -759,6 +759,7 @@ export default function CustomerDetailPage({
                         {attachment.original_name}
                       </button>
                       <p className="text-xs text-slate-500"><span className="font-medium text-slate-700">{attachment.category}</span> · {Math.ceil(attachment.size_bytes / 1024)} Ko</p>
+                      <p className="text-xs text-slate-500">{attachment.hahitantsoa_event_draft_id ? "Dossier Hahitantsoa" : attachment.reservation_draft_id ? "Dossier Titan" : "Fiche client"}</p>
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
                       <button type="button" className="min-h-11 rounded-lg px-2 text-xs font-semibold text-indigo-600 hover:bg-indigo-50 hover:underline" onClick={() => void handleAttachmentDownload(attachment)}>Télécharger le fichier</button>

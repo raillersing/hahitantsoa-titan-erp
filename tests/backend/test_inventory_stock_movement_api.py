@@ -4,6 +4,7 @@ import pytest
 from django.utils import timezone
 
 from apps.customers.models import Customer
+from apps.hahitantsoa.models import HahitantsoaEventDraft
 from apps.inventory.models import InventoryItem, InventoryStockMovement
 from apps.reservations.models import ReservationDraft
 
@@ -83,16 +84,16 @@ def test_sensitive_user_can_create_and_authenticated_user_can_read_stock_movemen
         data={
             "inventory_item": str(inventory_item.id),
             "reservation_draft": str(reservation_draft.id),
-            "movement_type": "outbound_delivery",
+            "movement_type": "adjustment_out",
             "quantity": 2,
-            "notes": "Delivered to client",
+            "notes": "Manual stock correction",
         },
         content_type="application/json",
     )
 
     assert create_response.status_code == 201
     payload = create_response.json()
-    assert payload["movement_type"] == "outbound_delivery"
+    assert payload["movement_type"] == "adjustment_out"
     assert payload["direction"] == "outbound"
     assert payload["quantity"] == 2
 
@@ -103,6 +104,37 @@ def test_sensitive_user_can_create_and_authenticated_user_can_read_stock_movemen
     detail_response = authenticated_client.get(f"{STOCK_MOVEMENT_LIST_URL}{payload['id']}/")
     assert detail_response.status_code == 200
     assert detail_response.json()["id"] == payload["id"]
+
+
+@pytest.mark.parametrize("domain", ["titan", "hahitantsoa", "standalone"])
+def test_manual_delivery_outbound_requires_delivery_workflow(sensitive_client, domain):
+    item = _inventory_item()
+    data = {
+        "inventory_item": str(item.id),
+        "movement_type": "outbound_delivery",
+        "quantity": 2,
+        "source_label": "Manual delivery",
+        "notes": "Attempt to bypass the delivery workflow",
+    }
+    if domain == "titan":
+        data["reservation_draft"] = str(_reservation_draft().pk)
+    elif domain == "hahitantsoa":
+        start = timezone.now() + timedelta(days=2)
+        event = HahitantsoaEventDraft.objects.create(
+            customer=Customer.objects.create(display_name="API event customer"),
+            event_name="API event",
+            start_at=start,
+            end_at=start + timedelta(hours=4),
+        )
+        data["hahitantsoa_event_draft"] = str(event.pk)
+
+    response = sensitive_client.post(
+        STOCK_MOVEMENT_LIST_URL, data=data, content_type="application/json"
+    )
+
+    assert response.status_code == 400
+    assert response.json()["code"] == "stock_issue_requires_delivery_workflow"
+    assert not InventoryStockMovement.objects.filter(inventory_item=item).exists()
 
 
 def test_stock_movement_create_requires_authentication(client) -> None:
