@@ -20,6 +20,11 @@ from django.utils import timezone
 from apps.signatures.challenge import ChallengeScope
 from apps.signatures.evidence_keys import EvidenceKeyProvider
 from apps.signatures.evidence_storage import read_staged_evidence
+from apps.signatures.final_document_readback import (
+    PDFReadbackScope,
+    PDFReadbackSource,
+    read_verified_pdf_pair,
+)
 from apps.signatures.lifecycle import RequestState, SessionState, SignatureLifecycleError
 from apps.signatures.models import (
     SignatureEvidenceEnvelope,
@@ -123,7 +128,8 @@ def finalize_candidate_in_transaction(
     schema: str,
     key_provider: EvidenceKeyProvider,
     verify_role_artifact: Callable[[ExpectedRoleEvidence, ChallengeScope, bytes], None],
-    verify_final_document: Callable[[FinalizationBinding], None],
+    document_source: PDFReadbackSource,
+    verify_final_document: Callable[[FinalizationBinding, bytes, bytes], None],
     using: str = "default",
 ) -> UUID:
     """Verify the exact complete evidence set, then atomically stage completion.
@@ -230,7 +236,20 @@ def finalize_candidate_in_transaction(
                 raise SignatureLifecycleError(_ERROR)
             del artifact
 
-        if verify_final_document(binding) is not None or transaction.get_rollback(using=using):
+        original_pdf, final_pdf = read_verified_pdf_pair(
+            PDFReadbackScope(
+                binding.tenant_id,
+                binding.request_id,
+                binding.revision_id,
+                binding.original_sha256,
+                binding.final_sha256,
+            ),
+            document_source,
+        )
+        if (
+            verify_final_document(binding, original_pdf, final_pdf) is not None
+            or transaction.get_rollback(using=using)
+        ):
             raise SignatureLifecycleError(_ERROR)
         if timezone.now() >= request.expires_at:
             raise SignatureLifecycleError("signature_request_expired")

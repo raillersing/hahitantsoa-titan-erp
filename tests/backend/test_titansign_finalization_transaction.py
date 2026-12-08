@@ -20,6 +20,7 @@ import hashlib
 import sys
 from dataclasses import replace
 from datetime import timedelta
+from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
 
@@ -38,10 +39,14 @@ import django
 django.setup()
 from django.db import connection, transaction
 from django.utils import timezone
+from apps.documents.revision_integrity import ArtifactFingerprint
 from apps.signatures.challenge import ChallengeScope, issue_challenge
 from apps.signatures.consent import ConsentAcceptance
 from apps.signatures.evidence import EvidenceReference
 from apps.signatures.evidence_keys import KeyState, ScopedWrappingKey
+from apps.signatures.final_document_readback import (
+    PDFArtifactRef, PDFReadbackSource, pdf_artifact_key,
+)
 from apps.signatures.finalization_transaction import (
     ExpectedRoleEvidence, FinalizationBinding, finalize_candidate_in_transaction,
     finalization_manifest,
@@ -81,9 +86,12 @@ try:
             assert key_ref == 'test-v1'
             return self.active_key(tenant_id)
 
+    original_pdf = b'%PDF-1.7\noriginal synthetic fixture\n%%EOF\n'
+    final_pdf = b'%PDF-1.7\nfinal synthetic fixture\n%%EOF\n'
     now = timezone.now()
     request = SignatureRequest.objects.create(
-        tenant_id=uuid4(), revision_id=uuid4(), document_sha256='a' * 64,
+        tenant_id=uuid4(), revision_id=uuid4(),
+        document_sha256=hashlib.sha256(original_pdf).hexdigest(),
         policy_sha256='b' * 64, created_at=now,
         expires_at=now + timedelta(minutes=5), state='in_progress',
     )
@@ -131,7 +139,7 @@ try:
     request.save(update_fields=['state'])
     binding = FinalizationBinding(
         request.tenant_id, request.pk, request.revision_id, request.document_sha256,
-        request.policy_sha256, 'f' * 64, tuple(expected),
+        request.policy_sha256, hashlib.sha256(final_pdf).hexdigest(), tuple(expected),
     )
     event_id = uuid4()
     seen = []
@@ -140,12 +148,22 @@ try:
         assert (scope, artifact) == artifacts[role.role]
         seen.append(role.role)
 
-    def verify_pdf(value):
+    def verify_pdf(value, original, final):
         assert value == binding
+        assert (original, final) == (original_pdf, final_pdf)
+
+    def reference(kind, data):
+        return PDFArtifactRef(
+            binding.tenant_id, binding.request_id, binding.revision_id, kind,
+            ArtifactFingerprint(hashlib.sha256(data).hexdigest(), len(data)),
+        )
+    original_ref, final_ref = reference('original', original_pdf), reference('final', final_pdf)
+    objects = {pdf_artifact_key(original_ref): original_pdf, pdf_artifact_key(final_ref): final_pdf}
+    source = PDFReadbackSource(original_ref, final_ref, lambda key: BytesIO(objects[key]))
 
     args = dict(
         binding=binding, event_id=event_id, schema=schema, key_provider=Keys(),
-        verify_role_artifact=verify_role, verify_final_document=verify_pdf,
+        verify_role_artifact=verify_role, document_source=source, verify_final_document=verify_pdf,
     )
 
     def count():
@@ -179,9 +197,9 @@ try:
         rejected(binding=altered)
 
     rejected(verify_role_artifact=lambda *args: False)
-    rejected(verify_final_document=lambda value: False)
+    rejected(verify_final_document=lambda *args: False)
 
-    def fail_pdf(value):
+    def fail_pdf(*args):
         raise RuntimeError('synthetic durable PDF failure')
     rejected(verify_final_document=fail_pdf)
 
@@ -200,6 +218,12 @@ try:
         SignatureRequest.objects.filter(pk=request.pk).update(expires_at=timezone.now())
         rejected()
         transaction.set_rollback(True)
+
+    # Exact byte substitution must fail even with a verifier that would accept the PDF.
+    objects[pdf_artifact_key(final_ref)] = final_pdf + b'changed'
+    rejected(verify_final_document=lambda *args: None)
+    objects[pdf_artifact_key(final_ref)] = final_pdf
+    rejected(document_source=replace(source, final=replace(final_ref, tenant_id=uuid4())))
 
     # An outbox conflict must not change request state.
     with transaction.atomic():
