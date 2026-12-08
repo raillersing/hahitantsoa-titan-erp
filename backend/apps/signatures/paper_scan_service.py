@@ -19,6 +19,7 @@ from apps.documents.models import (
     DocumentInstance,
     DocumentInstanceStatus,
     UploadedAttachment,
+    UploadedAttachmentCategory,
     uploaded_attachment_path,
 )
 from apps.documents.pdf import build_pdf_artifact_storage_path
@@ -26,6 +27,7 @@ from apps.hahitantsoa.models import HahitantsoaEventDraft
 from apps.identity.authorization import capabilities_for_persisted_actor
 from apps.reservations.models import ReservationDraft
 from apps.signatures.paper_scan import (
+    MAX_SCAN_BYTES,
     PaperScanReviewCandidate,
     PaperScanReviewError,
     prepare_paper_scan_review,
@@ -108,6 +110,12 @@ def inspect_current_paper_scan(
             or document.customer_id != dossier.customer_id
             or document.business_scope != business_scope
             or document.pdf_content_checksum != expected_pdf_sha256
+            or document.pdf_generated_at is None
+            or timezone.is_naive(document.pdf_generated_at)
+            or document.pdf_generated_at > timezone.now()
+            or document.valid_until is None
+            or timezone.is_naive(document.valid_until)
+            or timezone.now() >= document.valid_until
             or document.pdf_storage_path
             != build_pdf_artifact_storage_path(document, expected_pdf_sha256)
         ):
@@ -120,6 +128,14 @@ def inspect_current_paper_scan(
         if (
             not name
             or attachment.sha256 != expected_scan_sha256
+            or attachment.deleted_at is not None
+            or attachment.category != UploadedAttachmentCategory.OTHER
+            or attachment.content_type != "application/pdf"
+            or not 0 < attachment.size_bytes <= MAX_SCAN_BYTES
+            or (
+                attachment.customer_id is not None
+                and attachment.customer_id != dossier.customer_id
+            )
             or "\\" in name
             or PurePosixPath(name).is_absolute()
             or ".." in PurePosixPath(name).parts
