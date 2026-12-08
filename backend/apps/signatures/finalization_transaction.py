@@ -39,7 +39,9 @@ from apps.signatures.models import (
 )
 from apps.signatures.outbox_store import (
     OutboxCandidate,
+    OutboxError,
     consume_next_candidate,
+    require_outbox_runtime_ready,
     stage_outbox_candidate,
 )
 
@@ -170,6 +172,10 @@ def require_finalization_vault_ready(*, schema: str, using: str = "default") -> 
             )
             if cursor.fetchone() != (True,):
                 raise SignatureLifecycleError("signature_vault_guard_unavailable")
+        try:
+            require_outbox_runtime_ready(cursor, schema=schema)
+        except OutboxError:
+            raise SignatureLifecycleError("signature_vault_guard_unavailable") from None
 
 
 def _verify_locked_request(

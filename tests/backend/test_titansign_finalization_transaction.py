@@ -64,7 +64,7 @@ from apps.signatures.models import (
 )
 from apps.signatures.outbox_store import (
     OutboxCandidate, OutboxError, outbox_schema_statement,
-    outbox_guard_statements, stage_outbox_candidate,
+    outbox_guard_statements, outbox_runtime_grant_statements, stage_outbox_candidate,
 )
 from apps.signatures.native_visual_record import stage_native_visual_record
 from apps.signatures.native_visual_submission import VERSION, parse_visual_submission
@@ -303,9 +303,8 @@ try:
             for model in (SignatureRequest, SignatureParticipant, SignatureSession):
                 table = connection.ops.quote_name(model._meta.db_table)
                 cursor.execute(f'GRANT SELECT, UPDATE ON {table} TO "{role_name}"')
-            cursor.execute(
-                f'GRANT SELECT, INSERT, UPDATE ON titansign_finalization_outbox TO "{role_name}"'
-            )
+            for statement in outbox_runtime_grant_statements(schema, role_name):
+                cursor.execute(statement)
             cursor.execute(f'GRANT SELECT, INSERT ON projection TO "{role_name}"')
             # Validate disabled-guard detection without changing normal privileges.
             table = connection.ops.quote_name(SignatureRecord._meta.db_table)
@@ -322,7 +321,55 @@ try:
             cursor.execute(f'ALTER TABLE {table} ENABLE TRIGGER ts_evidence_append_only')
             cursor.execute(f'SET LOCAL ROLE "{role_name}"')
         require_finalization_vault_ready(schema=schema)
+        with connection.cursor() as cursor:
+            cursor.execute('RESET ROLE')
+            cursor.execute(
+                'ALTER TABLE titansign_finalization_outbox '
+                'DISABLE TRIGGER ts_outbox_metadata_guard'
+            )
+            cursor.execute(f'SET LOCAL ROLE "{role_name}"')
+        try:
+            finalize_candidate_in_transaction(**args)
+        except SignatureLifecycleError as exc:
+            assert exc.code == 'signature_vault_guard_unavailable'
+        else:
+            raise AssertionError('Disabled outbox guard accepted')
+        with connection.cursor() as cursor:
+            cursor.execute('RESET ROLE')
+            cursor.execute(
+                'ALTER TABLE titansign_finalization_outbox '
+                'ENABLE TRIGGER ts_outbox_metadata_guard'
+            )
+            cursor.execute(
+                f'GRANT UPDATE (manifest_sha256) ON titansign_finalization_outbox TO "{role_name}"'
+            )
+            cursor.execute(f'SET LOCAL ROLE "{role_name}"')
+        try:
+            finalize_candidate_in_transaction(**args)
+        except SignatureLifecycleError as exc:
+            assert exc.code == 'signature_vault_guard_unavailable'
+        else:
+            raise AssertionError('Excessive outbox privileges accepted')
+        with connection.cursor() as cursor:
+            cursor.execute('RESET ROLE')
+            cursor.execute(
+                f'REVOKE UPDATE (manifest_sha256) ON titansign_finalization_outbox FROM "{role_name}"'
+            )
+            cursor.execute(f'SET LOCAL ROLE "{role_name}"')
         assert finalize_candidate_in_transaction(**args) == event_id
+        for statement in (
+            'UPDATE titansign_finalization_outbox SET manifest_sha256 = manifest_sha256',
+            'DELETE FROM titansign_finalization_outbox',
+            'TRUNCATE titansign_finalization_outbox',
+        ):
+            try:
+                with transaction.atomic():
+                    with connection.cursor() as cursor:
+                        cursor.execute(statement)
+            except DatabaseError as exc:
+                assert getattr(exc.__cause__, 'sqlstate', None) == '42501'
+            else:
+                raise AssertionError('Outbox role exceeded column privileges')
         for model in (SignatureConsumptionReceipt, SignatureRecord, SignatureEvidenceEnvelope):
             table = connection.ops.quote_name(model._meta.db_table)
             try:

@@ -110,6 +110,102 @@ def outbox_guard_statements(schema: str) -> tuple[str, ...]:
     )
 
 
+_IDENTITY_COLUMNS = (
+    "event_id",
+    "tenant_id",
+    "request_id",
+    "revision_id",
+    "original_sha256",
+    "final_sha256",
+    "manifest_sha256",
+)
+_DELIVERY_COLUMNS = ("state", "attempts", "available_at", "delivered_at")
+
+
+def outbox_runtime_grant_statements(schema: str, runtime_role: str) -> tuple[str, ...]:
+    """Candidate column grants, in addition to the qualified vault role profile."""
+    table = _table(schema)
+    if (
+        not isinstance(runtime_role, str)
+        or not _SCHEMA.fullmatch(runtime_role)
+        or runtime_role == "public"
+        or runtime_role.startswith("pg_")
+    ):
+        raise OutboxError("outbox_invalid_role")
+    role = f'"{runtime_role}"'
+    columns = ", ".join(_IDENTITY_COLUMNS + _DELIVERY_COLUMNS)
+    return (
+        f"REVOKE ALL PRIVILEGES ON TABLE {table} FROM PUBLIC, {role}",
+        f"REVOKE ALL PRIVILEGES ({columns}) ON TABLE {table} FROM PUBLIC, {role}",
+        f"GRANT SELECT ON TABLE {table} TO {role}",
+        f"GRANT INSERT ({', '.join(_IDENTITY_COLUMNS)}) ON TABLE {table} TO {role}",
+        f"GRANT UPDATE ({', '.join(_DELIVERY_COLUMNS)}) ON TABLE {table} TO {role}",
+    )
+
+
+def require_outbox_runtime_ready(cursor, *, schema: str) -> None:
+    """Check actual role's table/column privileges and guard shape, read-only.
+
+    Requires the independent role/schema checks of the vault preflight first.
+    Does not attest trigger implementation or authorize actor/business access.
+    """
+    table = _table(schema)
+    cursor.execute(
+        """
+        SELECT c.oid, c.relowner = r.oid,
+               pg_catalog.has_table_privilege(c.oid, 'SELECT'),
+               pg_catalog.has_table_privilege(
+                   c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN'
+               ),
+               pg_catalog.has_any_column_privilege(
+                   c.oid, 'REFERENCES, SELECT WITH GRANT OPTION, INSERT WITH GRANT OPTION,
+                           UPDATE WITH GRANT OPTION'
+               )
+        FROM pg_catalog.pg_class c
+        JOIN pg_catalog.pg_roles r ON r.rolname = current_user
+        WHERE c.oid = pg_catalog.to_regclass(%s) AND c.relkind = 'r'
+        """,
+        [table],
+    )
+    row = cursor.fetchone()
+    if row is None or row[1:] != (False, True, False, False):
+        raise OutboxError("outbox_runtime_unsafe")
+    oid = row[0]
+    cursor.execute(
+        """
+        SELECT a.attname,
+               pg_catalog.has_column_privilege(a.attrelid, a.attnum, 'INSERT'),
+               pg_catalog.has_column_privilege(a.attrelid, a.attnum, 'UPDATE')
+        FROM pg_catalog.pg_attribute a
+        WHERE a.attrelid = %s AND a.attnum > 0 AND NOT a.attisdropped
+        """,
+        [oid],
+    )
+    expected = {
+        **{name: (True, False) for name in _IDENTITY_COLUMNS},
+        **{name: (False, True) for name in _DELIVERY_COLUMNS},
+    }
+    if {name: (insert, update) for name, insert, update in cursor.fetchall()} != expected:
+        raise OutboxError("outbox_runtime_unsafe")
+    cursor.execute(
+        """
+        SELECT t.tgname, t.tgtype, p.proname
+        FROM pg_catalog.pg_trigger t
+        JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
+        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+        WHERE t.tgrelid = %s AND NOT t.tgisinternal
+          AND t.tgenabled IN ('O', 'A') AND t.tgqual IS NULL AND n.nspname = %s
+        """,
+        [oid, schema],
+    )
+    guards = set(cursor.fetchall())
+    if not {
+        ("ts_outbox_metadata_guard", 19, "ts_outbox_protect_metadata"),
+        ("ts_outbox_no_removal", 42, "ts_outbox_reject_removal"),
+    }.issubset(guards):
+        raise OutboxError("outbox_runtime_unsafe")
+
+
 def _validate(candidate: OutboxCandidate) -> None:
     if not isinstance(candidate, OutboxCandidate):
         raise OutboxError("outbox_invalid_candidate")
