@@ -162,8 +162,6 @@ try:
         ))
         artifacts[role] = (scope, artifact)
 
-    request.state = 'finalizing'
-    request.save(update_fields=['state'])
     binding = FinalizationBinding(
         request.tenant_id, request.pk, request.revision_id, request.document_sha256,
         request.policy_sha256, hashlib.sha256(final_pdf).hexdigest(), tuple(expected),
@@ -208,7 +206,7 @@ try:
             else:
                 raise AssertionError('Invalid finalization accepted')
             request.refresh_from_db()
-            assert request.state == 'finalizing'
+            assert request.state == 'in_progress'
         assert count() == 0
 
     for altered in (
@@ -268,9 +266,33 @@ try:
         else:
             raise AssertionError('Conflicting outbox event accepted')
         request.refresh_from_db()
-        assert request.state == 'finalizing'
+        assert request.state == 'in_progress'
         assert count() == 1
         transaction.set_rollback(True)
+
+    # Completion must follow valid lifecycle edges, never an administrative status bypass.
+    for prior in ('draft', 'ready', 'cancelled', 'declined', 'expired', 'failed'):
+        with transaction.atomic():
+            SignatureRequest.objects.filter(pk=request.pk).update(state=prior)
+            try:
+                _finalize_candidate_in_transaction(**args)
+            except SignatureLifecycleError:
+                pass
+            else:
+                raise AssertionError('Inadmissible lifecycle state completed')
+            request.refresh_from_db()
+            assert request.state == prior and count() == 0
+            transaction.set_rollback(True)
+
+    for prior in ('partially_signed', 'finalizing'):
+        with transaction.atomic():
+            SignatureRequest.objects.filter(pk=request.pk).update(state=prior)
+            assert _finalize_candidate_in_transaction(**args) == event_id
+            request.refresh_from_db()
+            assert request.state == 'completed' and count() == 1
+            transaction.set_rollback(True)
+        request.refresh_from_db()
+        assert request.state == 'in_progress' and count() == 0
 
     # The public boundary must refuse the database owner, even with valid inputs.
     with transaction.atomic():
@@ -400,7 +422,7 @@ try:
             cursor.execute('RESET ROLE')
         transaction.set_rollback(True)
     request.refresh_from_db()
-    assert request.state == 'finalizing' and count() == 0
+    assert request.state == 'in_progress' and count() == 0
     assert seen == list(roles) * 2
 
     seen.clear()

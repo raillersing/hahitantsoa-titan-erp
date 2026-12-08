@@ -28,7 +28,12 @@ from apps.signatures.final_document_readback import (
     PDFReadbackSource,
     read_verified_pdf_pair,
 )
-from apps.signatures.lifecycle import RequestState, SessionState, SignatureLifecycleError
+from apps.signatures.lifecycle import (
+    RequestState,
+    SessionState,
+    SignatureLifecycleError,
+    require_request_transition,
+)
 from apps.signatures.models import (
     SignatureConsumptionReceipt,
     SignatureEvidenceEnvelope,
@@ -318,7 +323,11 @@ def _finalize_candidate_in_transaction(
                 revision_id=binding.revision_id,
                 document_sha256=binding.original_sha256,
                 policy_sha256=binding.policy_sha256,
-                state=RequestState.FINALIZING.value,
+                state__in=(
+                    RequestState.IN_PROGRESS.value,
+                    RequestState.PARTIALLY_SIGNED.value,
+                    RequestState.FINALIZING.value,
+                ),
             )
         except SignatureRequest.DoesNotExist:
             raise SignatureLifecycleError(_ERROR) from None
@@ -335,6 +344,13 @@ def _finalize_candidate_in_transaction(
         )
         if timezone.now() >= request.expires_at:
             raise SignatureLifecycleError("signature_request_expired")
+        # The verified evidence set, not receipt count, permits finalization.
+        current = RequestState(request.state)
+        if current != RequestState.FINALIZING:
+            target = require_request_transition(current, RequestState.FINALIZING)
+            if requests.filter(pk=request.pk, state=current.value).update(state=target.value) != 1:
+                raise SignatureLifecycleError(_ERROR)
+        require_request_transition(RequestState.FINALIZING, RequestState.COMPLETED)
         event = OutboxCandidate(
             event_id,
             binding.tenant_id,
