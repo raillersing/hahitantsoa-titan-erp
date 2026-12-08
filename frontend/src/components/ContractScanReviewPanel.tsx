@@ -84,10 +84,13 @@ function ReviewContent({ domain, dossierId, attachmentId, targets, onClose }: Pr
   async function download(original: boolean) {
     const current = comparison;
     const signal = operation.current?.signal;
-    if (!current || !signal || signal.aborted || inFlight.current) return;
+    if (!current || current.proposal_id !== proposalId || !signal || signal.aborted || inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
     setError("");
+    setPages(false);
+    if (original) setOriginalChecked(false);
+    else setScanChecked(false);
     try {
       const blob = original
         ? await getDocumentInstancePdfBlob(current.unsigned_document_id, signal)
@@ -112,7 +115,7 @@ function ReviewContent({ domain, dossierId, attachmentId, targets, onClose }: Pr
   async function decide(approved: boolean) {
     const current = comparison;
     const signal = operation.current?.signal;
-    if (!current?.can_review || current.review_status !== "pending" || !signal || signal.aborted || inFlight.current || !note.trim()) return;
+    if (!current?.can_review || current.proposal_id !== proposalId || current.review_status !== "pending" || !signal || signal.aborted || inFlight.current || !note.trim()) return;
     if (approved && !(originalChecked && scanChecked && pages && identity)) return;
     inFlight.current = true;
     setBusy(true);

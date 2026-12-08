@@ -13,6 +13,7 @@ const attachment: UploadedAttachment = {
 
 describe("DossierAttachmentsPanel", () => {
   it("does not display attachments from a previous dossier when the new request fails", async () => {
+    const targets = vi.spyOn(api, "getContractScanTargets").mockResolvedValue([]);
     const list = vi.spyOn(api, "getDossierAttachments")
       .mockResolvedValueOnce([attachment]).mockRejectedValueOnce(new Error("Unavailable"));
     try {
@@ -27,6 +28,7 @@ describe("DossierAttachmentsPanel", () => {
       expect(list).toHaveBeenLastCalledWith("hahitantsoa", "h1", expect.any(AbortSignal));
     } finally {
       list.mockRestore();
+      targets.mockRestore();
     }
   });
 

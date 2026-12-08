@@ -11,7 +11,7 @@ const comparison: api.ContractScanComparison = {
   can_review: true, review_id: null, review_status: "pending",
 };
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("ContractScanReviewPanel", () => {
   it("requires exact files and explicit checks for approval; allows motivated rejection", async () => {
@@ -32,6 +32,23 @@ describe("ContractScanReviewPanel", () => {
     expect(submit).toHaveBeenCalledWith("titan", "t1", comparison, {
       approved: false, compared_all_pages: false, signer_identity_checked: false, review_note: "Page manquante",
     }, expect.any(AbortSignal));
+  });
+
+  it("rejects a downloaded PDF with different bytes and keeps approval disabled", async () => {
+    vi.spyOn(api, "getContractScanComparison").mockResolvedValue(comparison);
+    const blob = new Blob(["wrong PDF"], { type: "application/pdf" });
+    Object.defineProperty(blob, "arrayBuffer", {
+      value: async () => new Uint8Array([1, 2, 3]).buffer,
+    });
+    vi.spyOn(api, "getDocumentInstancePdfBlob").mockResolvedValue(blob);
+    vi.stubGlobal("crypto", { subtle: { digest: vi.fn().mockResolvedValue(new Uint8Array(32).buffer) } });
+    render(<ContractScanReviewPanel domain="titan" dossierId="t1" attachmentId="a1" targets={[target]} onClose={() => {}} />);
+    fireEvent.change(screen.getByLabelText("Version contractuelle"), { target: { value: "p1" } });
+    await screen.findByText("État : En attente de revue");
+    fireEvent.click(screen.getByRole("button", { name: /Télécharger le contrat original/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("ne correspond pas");
+    expect(screen.getByRole("button", { name: "Approuver le scan" })).toBeDisabled();
+    expect(screen.getByLabelText("J'ai comparé toutes les pages.")).toBeDisabled();
   });
 
   it("hides decisions from the uploader and clears previous dossier state", async () => {
