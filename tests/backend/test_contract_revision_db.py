@@ -447,9 +447,7 @@ def test_initial_contract_binding_persists_immutable_evidence(
         inspect_application_candidate(**{**first_args, "operation_id": uuid4()})
     second_args = application_args(second)
     with pytest.raises(ValueError, match="already recorded"):
-        inspect_application_candidate(
-            **{**second_args, "operation_id": first_args["operation_id"]}
-        )
+        inspect_application_candidate(**{**second_args, "operation_id": first_args["operation_id"]})
     second_receipt = record_fixture(second, second_args, first_receipt)
     assert (
         inspect_application_candidate(**third_args)["disposition"]
