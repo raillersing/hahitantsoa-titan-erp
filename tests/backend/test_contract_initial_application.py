@@ -1,0 +1,148 @@
+"""Isolated database qualification of the paper-review to initial marker transition."""
+
+from datetime import timedelta
+from decimal import Decimal
+from hashlib import sha256
+from uuid import uuid4
+
+import pytest
+from django.core.files.base import ContentFile
+from django.core.files.storage import FileSystemStorage
+from django.utils import timezone
+
+from apps.audit.models import AuditEvent
+from apps.customers.models import Customer
+from apps.documents.contract_initial_application import apply_initial_approved_paper_contract
+from apps.documents.contract_revision_binding import generate_initial_render_bound_proposal
+from apps.documents.contract_scan_review import review_paper_contract_scan
+from apps.documents.models import ContractRevisionApplication, DocumentInstance, UploadedAttachment
+from apps.hahitantsoa.models import HahitantsoaEventDraft
+from apps.inventory.models import InventoryAvailability, InventoryItem
+from apps.payments.models import Payment
+from apps.reservations.models import ReservationDraft, ReservationDraftLine
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("scope", ["titan", "hahitantsoa"])
+def test_initial_paper_application_atomic_and_idempotent(
+    scope, tmp_path, monkeypatch, settings, django_user_model
+):
+    storage = FileSystemStorage(location=str(tmp_path))
+    monkeypatch.setattr("apps.documents.runtime.default_storage", storage)
+    monkeypatch.setattr("django.core.files.storage.default_storage", storage)
+    settings.DOCUMENT_PDF_GENERATOR_CLASS = "apps.documents.pdf.WeasyPrintPDFGenerator"
+    actor = django_user_model.objects.create_user(username="apply-staff", is_staff=True)
+    reviewer = django_user_model.objects.create_user(username="apply-reviewer", is_staff=True)
+    customer = Customer.objects.create(display_name="Application fixture")
+    start = timezone.now() + timedelta(days=10)
+    fields = {
+        "customer": customer,
+        "start_at": start,
+        "end_at": start + timedelta(hours=8),
+        "total_amount": Decimal("100.00"),
+        "required_deposit_amount": Decimal("25.00"),
+    }
+    if scope == "titan":
+        draft = ReservationDraft.objects.create(subtotal_amount=Decimal("100.00"), **fields)
+        item = InventoryItem.objects.create(name="Fixture item", kind="material")
+        ReservationDraftLine.objects.create(
+            reservation_draft=draft,
+            inventory_item=item,
+            quantity=1,
+            unit_rental_price=Decimal("100.00"),
+        )
+        owner = {"reservation_draft": draft}
+        key, kind = "titan.material_contract.v1", "material_contract"
+    else:
+        draft = HahitantsoaEventDraft.objects.create(
+            event_name="Fixture", space_rental_amount=Decimal("100.00"), **fields
+        )
+        owner = {"hahitantsoa_event_draft": draft}
+        key, kind = "hahitantsoa.contract.v1", "contract"
+    document = DocumentInstance.objects.create(
+        **owner,
+        customer=customer,
+        template_key=key,
+        template_version="v1",
+        template_label="Fixture",
+        business_scope=scope,
+        document_type=kind,
+        document_reference="TEST-INITIAL-APPLY",
+        valid_until=timezone.now() + timedelta(days=15),
+        reservation_public_reference=draft.public_reference,
+        reservation_status=draft.status,
+        customer_display_name=customer.display_name,
+    )
+    proposal = generate_initial_render_bound_proposal(
+        scope=scope, dossier_id=draft.pk, document_id=document.pk, actor=actor
+    )
+    # Deliberately synthetic attachment: only the ERP flow is under test.
+    signed = b"%PDF-1.7\nmanual review test fixture only\n%%EOF"
+    attachment = UploadedAttachment(
+        **owner,
+        customer=customer,
+        category="other",
+        original_name="scan.pdf",
+        content_type="application/pdf",
+        size_bytes=len(signed),
+        sha256=sha256(signed).hexdigest(),
+        created_by=actor,
+        updated_by=actor,
+    )
+    attachment.file.save("scan.pdf", ContentFile(signed), save=False)
+    attachment.save()
+    review = review_paper_contract_scan(
+        scope=scope,
+        dossier_id=draft.pk,
+        proposal_id=proposal.pk,
+        attachment_id=attachment.pk,
+        expected_scan_sha256=attachment.sha256,
+        expected_proposal_sha256=proposal.content_sha256,
+        approved=True,
+        compared_all_pages=True,
+        signer_identity_checked=True,
+        review_note="Synthetic human review fixture.",
+        actor=reviewer,
+    )
+    args = {
+        "scope": scope,
+        "dossier_id": draft.pk,
+        "proposal_id": proposal.pk,
+        "review_id": review.pk,
+        "operation_id": uuid4(),
+        "actor": actor,
+    }
+    draft.notes = "Changed after signing"
+    draft.save(update_fields=["notes"])
+    with pytest.raises(ValueError, match="Business data"):
+        apply_initial_approved_paper_contract(**args)
+    draft.notes = ""
+    draft.save(update_fields=["notes"])
+    original_create = AuditEvent.objects.create
+
+    def fail_application_audit(**kwargs):
+        if kwargs.get("action") == "contract_revision_application.created":
+            raise RuntimeError("fixture rollback")
+        return original_create(**kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AuditEvent.objects, "create", fail_application_audit)
+        with pytest.raises(RuntimeError, match="fixture rollback"):
+            apply_initial_approved_paper_contract(**args)
+    draft.refresh_from_db()
+    assert draft.contract_signed_at is None
+    assert ContractRevisionApplication.objects.count() == 0
+
+    receipt = apply_initial_approved_paper_contract(**args)
+    draft.refresh_from_db()
+    assert receipt.proposal_id == proposal.pk
+    assert draft.contract_signed_at is not None
+    assert draft.contract_signed_by_id == actor.pk
+    assert draft.status == "draft"
+    assert draft.required_deposit_received_at is None
+    assert Payment.objects.count() == 0
+    assert InventoryAvailability.objects.count() == 0
+    assert apply_initial_approved_paper_contract(**args).pk == receipt.pk
+    assert ContractRevisionApplication.objects.count() == 1
+    with pytest.raises(ValueError, match="Replay"):
+        apply_initial_approved_paper_contract(**{**args, "operation_id": uuid4()})
