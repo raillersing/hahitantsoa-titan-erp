@@ -209,7 +209,8 @@ try:
     source = PDFReadbackSource(original_ref, final_ref, lambda key: BytesIO(objects[key]))
 
     args = dict(
-        binding=binding, event_id=event_id, schema=schema, key_provider=Keys(),
+        binding=binding, frozen_policy=policy, page_count=1,
+        event_id=event_id, schema=schema, key_provider=Keys(),
         verify_role_artifact=verify_role, document_source=source, verify_final_document=verify_pdf,
     )
 
@@ -243,6 +244,8 @@ try:
     ):
         rejected(binding=altered)
 
+    rejected(frozen_policy=replace(policy, version=2))
+    rejected(page_count=2)
     rejected(verify_role_artifact=lambda *args: False)
     rejected(verify_final_document=lambda *args: False)
 
@@ -451,7 +454,7 @@ try:
                 cursor.execute('INSERT INTO projection VALUES (%s)', [event.event_id])
 
         assert consume_verified_finalization_candidate(
-            schema=schema, resolve_inputs=lambda event, alias: (binding, source),
+            schema=schema, resolve_inputs=lambda event, alias: (binding, source, policy, 1),
             key_provider=Keys(), verify_role_artifact=verify_role,
             verify_final_document=verify_pdf, apply_database_projection=restricted_projection,
         ) == 'delivered'
@@ -492,7 +495,7 @@ try:
             cursor.execute('INSERT INTO projection VALUES (%s)', [event.event_id])
 
     consumer = dict(
-        schema=schema, resolve_inputs=lambda event, alias: (binding, source),
+        schema=schema, resolve_inputs=lambda event, alias: (binding, source, policy, 1),
         key_provider=Keys(), verify_role_artifact=verify_role,
         verify_final_document=verify_pdf, apply_database_projection=apply_projection,
     )
@@ -514,7 +517,7 @@ try:
         assert projection_state() == (0, 'pending')
 
     refused_projection(resolve_inputs=lambda event, alias: (
-        replace(binding, policy_sha256='0' * 64), source,
+        replace(binding, policy_sha256='0' * 64), source, policy, 1,
     ))
     with transaction.atomic():
         SignatureRequest.objects.filter(pk=request.pk).update(state='finalizing')
@@ -523,6 +526,9 @@ try:
     objects[pdf_artifact_key(final_ref)] = final_pdf + b'changed'
     refused_projection(verify_final_document=lambda *args: None)
     objects[pdf_artifact_key(final_ref)] = final_pdf
+    refused_projection(resolve_inputs=lambda event, alias: (
+        binding, source, replace(policy, version=2), 1,
+    ))
     refused_projection(verify_role_artifact=lambda *args: False)
     with transaction.atomic():
         assert _consume_verified_finalization_candidate(**consumer) == 'delivered'

@@ -28,6 +28,7 @@ from apps.signatures.final_document_readback import (
     PDFReadbackSource,
     read_verified_pdf_pair,
 )
+from apps.signatures.frozen_policy_binding import require_frozen_policy, require_native_role
 from apps.signatures.lifecycle import (
     RequestState,
     SessionState,
@@ -49,6 +50,7 @@ from apps.signatures.outbox_store import (
     require_outbox_runtime_ready,
     stage_outbox_candidate,
 )
+from apps.signatures.policies import SignaturePolicySnapshot
 
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _ERROR = "signature_finalization_invalid"
@@ -202,6 +204,8 @@ def _verify_locked_request(
     *,
     request: SignatureRequest,
     binding: FinalizationBinding,
+    frozen_policy: SignaturePolicySnapshot,
+    page_count: int,
     key_provider: EvidenceKeyProvider,
     verify_role_artifact: Callable[[ExpectedRoleEvidence, ChallengeScope, bytes], None],
     document_source: PDFReadbackSource,
@@ -210,6 +214,11 @@ def _verify_locked_request(
     using: str,
 ) -> None:
     """Common verification for finalization and subsequent projection."""
+    roles = require_frozen_policy(
+        frozen_policy, page_count=page_count, expected_sha256=binding.policy_sha256
+    )
+    if tuple(role.role for role in binding.roles) != roles:
+        raise SignatureLifecycleError("signature_policy_not_satisfied")
     now = timezone.now()
     if now < request.created_at or (require_unexpired and now >= request.expires_at):
         raise SignatureLifecycleError("signature_request_expired")
@@ -260,6 +269,8 @@ def _verify_locked_request(
         ):
             raise SignatureLifecycleError(_ERROR)
         previous_consumed = session.consumed_at
+        if session.provider == "native_web":
+            require_native_role(frozen_policy, role=participant.role)
         scope = ChallengeScope(
             session.pk,
             str(request.tenant_id),
@@ -300,6 +311,8 @@ def _verify_locked_request(
 def _finalize_candidate_in_transaction(
     *,
     binding: FinalizationBinding,
+    frozen_policy: SignaturePolicySnapshot,
+    page_count: int,
     event_id: UUID,
     schema: str,
     key_provider: EvidenceKeyProvider,
@@ -350,6 +363,8 @@ def _finalize_candidate_in_transaction(
         _verify_locked_request(
             request=request,
             binding=binding,
+            frozen_policy=frozen_policy,
+            page_count=page_count,
             key_provider=key_provider,
             verify_role_artifact=verify_role_artifact,
             document_source=document_source,
@@ -387,7 +402,10 @@ def _finalize_candidate_in_transaction(
 def _consume_verified_finalization_candidate(
     *,
     schema: str,
-    resolve_inputs: Callable[[OutboxCandidate, str], tuple[FinalizationBinding, PDFReadbackSource]],
+    resolve_inputs: Callable[
+        [OutboxCandidate, str],
+        tuple[FinalizationBinding, PDFReadbackSource, SignaturePolicySnapshot, int],
+    ],
     key_provider: EvidenceKeyProvider,
     verify_role_artifact: Callable[[ExpectedRoleEvidence, ChallengeScope, bytes], None],
     verify_final_document: Callable[[FinalizationBinding, bytes, bytes], None],
@@ -415,7 +433,7 @@ def _consume_verified_finalization_candidate(
         raise SignatureLifecycleError(_ERROR)
 
     def apply(event: OutboxCandidate, alias: str) -> None:
-        binding, document_source = resolve_inputs(event, alias)
+        binding, document_source, frozen_policy, page_count = resolve_inputs(event, alias)
         _validate(binding)
         expected = OutboxCandidate(
             event.event_id,
@@ -446,6 +464,8 @@ def _consume_verified_finalization_candidate(
         _verify_locked_request(
             request=request,
             binding=binding,
+            frozen_policy=frozen_policy,
+            page_count=page_count,
             key_provider=key_provider,
             verify_role_artifact=verify_role_artifact,
             document_source=document_source,
@@ -462,6 +482,8 @@ def _consume_verified_finalization_candidate(
 def finalize_candidate_in_transaction(
     *,
     binding: FinalizationBinding,
+    frozen_policy: SignaturePolicySnapshot,
+    page_count: int,
     event_id: UUID,
     schema: str,
     key_provider: EvidenceKeyProvider,
@@ -474,6 +496,8 @@ def finalize_candidate_in_transaction(
     require_finalization_vault_ready(schema=schema, using=using)
     return _finalize_candidate_in_transaction(
         binding=binding,
+        frozen_policy=frozen_policy,
+        page_count=page_count,
         event_id=event_id,
         schema=schema,
         key_provider=key_provider,
@@ -487,7 +511,10 @@ def finalize_candidate_in_transaction(
 def consume_verified_finalization_candidate(
     *,
     schema: str,
-    resolve_inputs: Callable[[OutboxCandidate, str], tuple[FinalizationBinding, PDFReadbackSource]],
+    resolve_inputs: Callable[
+        [OutboxCandidate, str],
+        tuple[FinalizationBinding, PDFReadbackSource, SignaturePolicySnapshot, int],
+    ],
     key_provider: EvidenceKeyProvider,
     verify_role_artifact: Callable[[ExpectedRoleEvidence, ChallengeScope, bytes], None],
     verify_final_document: Callable[[FinalizationBinding, bytes, bytes], None],
