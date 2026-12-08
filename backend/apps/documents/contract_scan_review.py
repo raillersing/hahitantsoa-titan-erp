@@ -271,6 +271,10 @@ def list_paper_scan_targets(*, scope, dossier_id, actor):
             reference = identity["document_reference"]
             if not isinstance(reference, str):
                 continue
+            if not draft.document_instances.filter(
+                pk=identity["document_id"], status__in=("generated", "issued")
+            ).exists():
+                continue
         except KeyError, TypeError, ValueError:
             continue
         items.append(

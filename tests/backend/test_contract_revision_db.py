@@ -18,6 +18,7 @@ from apps.documents.contract_revision_binding import (
     generate_amendment_render_bound_proposal,
     generate_initial_render_bound_proposal,
     get_bound_signature_target,
+    prepare_initial_contract_proposal,
     verify_bound_proposal_chain,
     verify_initial_bound_proposal,
 )
@@ -630,3 +631,117 @@ def test_initial_contract_binding_persists_immutable_evidence(
         verify_bound_proposal_chain(**chain_kwargs)
     with pytest.raises(ValueError, match="PDF integrity mismatch"):
         get_bound_signature_target(**chain_kwargs)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("scope", ["titan", "hahitantsoa"])
+def test_replace_expired_initial_proposal(scope, tmp_path, monkeypatch, settings, django_user_model):
+    storage = FileSystemStorage(location=str(tmp_path))
+    monkeypatch.setattr("apps.documents.runtime.default_storage", storage)
+    monkeypatch.setattr("django.core.files.storage.default_storage", storage)
+    settings.DOCUMENT_PDF_GENERATOR_CLASS = "apps.documents.pdf.WeasyPrintPDFGenerator"
+    settings.CONTRACT_SCAN_REVIEW_API_ENABLED = True
+    settings.CONTRACT_INITIAL_APPLICATION_API_ENABLED = True
+    actor = django_user_model.objects.create_user(username="replacement-staff", is_staff=True)
+    customer = Customer.objects.create(display_name="Replacement fixture")
+    start = timezone.now() + timedelta(days=20)
+    fields = {"customer": customer, "start_at": start, "end_at": start + timedelta(hours=8)}
+    if scope == "titan":
+        draft = ReservationDraft.objects.create(**fields)
+        owner = {"reservation_draft": draft}
+        key, kind = "titan.material_contract.v1", "material_contract"
+    else:
+        draft = HahitantsoaEventDraft.objects.create(event_name="Fixture", **fields)
+        owner = {"hahitantsoa_event_draft": draft}
+        key, kind = "hahitantsoa.contract.v1", "contract"
+
+    def prepared(reference, validity):
+        return DocumentInstance.objects.create(
+            **owner,
+            customer=customer,
+            template_key=key,
+            template_version="v1",
+            template_label="Fixture",
+            business_scope=scope,
+            document_type=kind,
+            document_reference=reference,
+            valid_until=validity,
+            reservation_public_reference=draft.public_reference,
+            reservation_status=draft.status,
+            customer_display_name=customer.display_name,
+        )
+
+    document = prepared("TEST-OLD", timezone.now() + timedelta(days=1))
+    args = {"scope": scope, "dossier_id": draft.pk, "actor": actor}
+    original = prepare_initial_contract_proposal(**args, document_id=document.pk)
+    document.refresh_from_db()
+    old_digest = document.pdf_content_checksum
+    old_content = bytes(original.canonical_content)
+    with storage.open(document.pdf_storage_path, "rb") as source:
+        old_pdf = source.read()
+    replacement = prepared("TEST-NEW", timezone.now() + timedelta(days=15))
+    body = {
+        "replace_proposal_id": str(original.pk),
+        "replacement_reason": "Expired unsigned proposal",
+        "document_id": str(replacement.pk),
+    }
+    api = APIClient()
+    api.force_authenticate(user=actor)
+    url = f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/prepare-initial/"
+    assert api.post(url, body, format="json").status_code == 409
+    frozen_now = document.valid_until + timedelta(seconds=1)
+    monkeypatch.setattr("django.utils.timezone.now", lambda: frozen_now)
+    assert api.post(url, {}, format="json").status_code == 409
+    with monkeypatch.context() as patch:
+        original_audit = AuditEvent.objects.create
+
+        def fail_replacement_audit(**kwargs):
+            if kwargs.get("action") == "contract_revision_proposal.replaced":
+                raise RuntimeError("fixture replacement rollback")
+            return original_audit(**kwargs)
+
+        patch.setattr(AuditEvent.objects, "create", fail_replacement_audit)
+        with pytest.raises(RuntimeError, match="fixture replacement rollback"):
+            prepare_initial_contract_proposal(
+                **args,
+                replace_proposal_id=original.pk,
+                replacement_reason=body["replacement_reason"],
+                document_id=replacement.pk,
+            )
+    document.refresh_from_db()
+    replacement.refresh_from_db()
+    assert document.status in ("generated", "issued")
+    assert replacement.status == "prepared"
+    assert ContractRevisionProposal.objects.count() == 1
+    response = api.post(url, body, format="json")
+    assert response.status_code == 201, response.data
+    new = ContractRevisionProposal.objects.get(pk=response.data["proposal_id"])
+    assert new.revision_number == 1
+    assert new.predecessor_id is None
+    assert new.pk != original.pk
+    assert api.post(url, body, format="json").data == response.data
+    assert api.post(url, {}, format="json").data == response.data
+    changed_retry = api.post(url, {**body, "replacement_reason": "Different"}, format="json")
+    assert changed_retry.status_code == 409
+    document.refresh_from_db()
+    replacement.refresh_from_db()
+    original.refresh_from_db()
+    assert document.status == "voided"
+    assert document.pdf_content_checksum == old_digest
+    assert bytes(original.canonical_content) == old_content
+    with storage.open(document.pdf_storage_path, "rb") as source:
+        assert source.read() == old_pdf
+    assert replacement.document_reference != document.document_reference
+    assert replacement.pdf_content_checksum != old_digest
+    with pytest.raises(ValueError):
+        get_bound_signature_target(**args, proposal_id=original.pk)
+    target = get_bound_signature_target(**args, proposal_id=new.pk)
+    assert target["document_id"] == str(replacement.pk)
+    projection = project_contract_documents(scope=scope, dossier_id=draft.pk)
+    assert projection[str(document.pk)]["state"] == "obsolete"
+    assert projection[str(replacement.pk)]["state"] == "proposed"
+    targets = api.get(f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/targets/")
+    assert [row["proposal_id"] for row in targets.data] == [str(new.pk)]
+    assert ContractRevisionProposal.objects.count() == 2
+    assert ContractRevisionApplication.objects.count() == 0
+    assert not draft.payments.exists()

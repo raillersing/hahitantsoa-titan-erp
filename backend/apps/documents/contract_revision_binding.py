@@ -10,6 +10,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
+from apps.audit.models import AuditEvent
 from apps.documents.contract_revision_proposals import (
     _scope_model,
     persist_contract_revision_proposal,
@@ -24,7 +25,11 @@ from apps.documents.contract_revision_snapshot import (
     lock_contract_business_lines,
 )
 from apps.documents.contract_revision_transition import build_expected_signature_binding
-from apps.documents.models import ContractRevisionProposal, DocumentInstance
+from apps.documents.models import (
+    ContractRevisionApplication,
+    ContractRevisionProposal,
+    DocumentInstance,
+)
 from apps.documents.runtime import generate_document_instance_html
 from apps.documents.services import (
     create_document_instance_from_hahitantsoa_event_draft,
@@ -76,14 +81,74 @@ def has_legacy_contract_history(draft):
     )
 
 
+def _current_initial_proposal(*, scope, draft, owner):
+    """Resolve one current root and verify the explicit replacement lineage."""
+    roots = list(draft.contract_revision_proposals.filter(revision_number=1))
+    if not roots:
+        return None, None, None
+    entries = {}
+    for root in roots:
+        content = read_proposal_chain(scope=scope, dossier_id=draft.pk, proposal=root)[0]["content"]
+        identity = content.get("artifacts", {}).get("identity", {})
+        document = DocumentInstance.objects.select_for_update().get(
+            pk=identity.get("document_id"), template_key=INITIAL_KEYS[scope], **owner
+        )
+        entries[str(root.pk)] = (root, document, content)
+    active = [entry for entry in entries.values() if entry[1].status in ("generated", "issued")]
+    if len(active) != 1:
+        raise ValueError("Conflicting initial proposals require review.")
+    current = active[0]
+    cursor = current
+    seen = {str(cursor[0].pk)}
+    while cursor[2].get("replaces_initial") is not None:
+        link = cursor[2]["replaces_initial"]
+        if not isinstance(link, dict) or set(link) != {"proposal_id", "content_sha256", "reason"}:
+            raise ValueError("Invalid initial proposal replacement link.")
+        previous = entries.get(link["proposal_id"])
+        if (
+            previous is None
+            or link["proposal_id"] in seen
+            or previous[0].content_sha256 != link["content_sha256"]
+            or previous[1].status != "voided"
+            or previous[1].voided_at is None
+            or previous[1].voided_by_id is None
+            or previous[1].valid_until is None
+            or previous[1].valid_until > previous[1].voided_at
+        ):
+            raise ValueError("Invalid initial proposal replacement lineage.")
+        seen.add(link["proposal_id"])
+        cursor = previous
+    if seen != set(entries):
+        raise ValueError("Conflicting initial proposals require review.")
+    return current
+
+
 @transaction.atomic
 def prepare_initial_contract_proposal(
-    *, scope, dossier_id, actor, document_id=None, proforma_id=None
+    *,
+    scope,
+    dossier_id,
+    actor,
+    document_id=None,
+    proforma_id=None,
+    replace_proposal_id=None,
+    replacement_reason=None,
 ):
-    """Prepare and bind V1 atomically; recover the exact same proposal on retry."""
+    """Prepare V1 or explicitly replace an expired unsigned V1 under the dossier lock."""
     require_reservation_sensitive_actor(actor=actor)
     if document_id is not None and proforma_id is not None:
         raise ValueError("Choose a prepared contract or a source proforma.")
+    if replace_proposal_id is not None:
+        if (
+            proforma_id is not None
+            or not isinstance(replacement_reason, str)
+            or not replacement_reason.strip()
+            or len(replacement_reason) > 2000
+        ):
+            raise ValueError("Explicit replacement reason and fresh contract required.")
+        replacement_reason = replacement_reason.strip()
+    elif replacement_reason is not None:
+        raise ValueError("Replacement requires an exact prior proposal.")
     model, owner_field = _scope_model(scope)
     draft = model.objects.select_for_update().get(pk=dossier_id)
     if (
@@ -114,15 +179,33 @@ def prepare_initial_contract_proposal(
         )
         if latest_proforma is None or latest_proforma.pk != source.pk:
             raise ValueError("Select the latest issued proforma.")
-    prior = list(draft.contract_revision_proposals.filter(revision_number=1)[:2])
-    if prior:
-        if len(prior) != 1:
-            raise ValueError("Conflicting initial proposals require review.")
-        proposal = prior[0]
+    proposal, doc, content = _current_initial_proposal(scope=scope, draft=draft, owner=owner)
+    if proposal is not None:
         target = get_bound_signature_target(
             scope=scope, dossier_id=draft.pk, proposal_id=proposal.pk, actor=actor
         )
-        doc = DocumentInstance.objects.select_for_update().get(pk=target["document_id"], **owner)
+        if str(doc.pk) != target["document_id"]:
+            raise ValueError("Current proposal document identity differs.")
+        if replace_proposal_id is not None:
+            link = content.get("replaces_initial")
+            if link and link["proposal_id"] == str(replace_proposal_id):
+                if link["reason"] != replacement_reason or (
+                    document_id is not None and doc.pk != document_id
+                ):
+                    raise ValueError("Replacement retry differs from the recorded operation.")
+                return proposal
+            if proposal.pk != replace_proposal_id:
+                raise ValueError("Only the current initial proposal can be replaced.")
+            return _replace_expired_initial(
+                scope=scope,
+                draft=draft,
+                owner=owner,
+                proposal=proposal,
+                document=doc,
+                replacement_id=document_id,
+                reason=replacement_reason,
+                actor=actor,
+            )
         if document_id is not None and doc.pk != document_id:
             raise ValueError("A different initial proposal already exists.")
         if source is not None and doc.notes != f"Converted from proforma {source.pk}":
@@ -130,6 +213,8 @@ def prepare_initial_contract_proposal(
         if doc.valid_until is not None and doc.valid_until <= timezone.now():
             raise ValueError("The initial proposal has expired.")
         return proposal
+    if replace_proposal_id is not None:
+        raise ValueError("No initial proposal exists to replace.")
     if has_legacy_contract_history(draft):
         raise ValueError("Historical contract artifacts cannot be retroactively bound.")
     if source is not None:
@@ -158,6 +243,74 @@ def prepare_initial_contract_proposal(
     return generate_initial_render_bound_proposal(
         scope=scope, dossier_id=draft.pk, document_id=document_id, actor=actor
     )
+
+
+def _replace_expired_initial(
+    *, scope, draft, owner, proposal, document, replacement_id, reason, actor
+):
+    now = timezone.now()
+    if document.valid_until is None or document.valid_until > now:
+        raise ValueError("Only an explicitly expired proposal can be replaced.")
+    if (
+        draft.contract_revision_proposals.exclude(revision_number=1).exists()
+        or ContractRevisionApplication.objects.filter(**owner).exists()
+        or proposal.scan_reviews.filter(approved=True).exists()
+    ):
+        raise ValueError("Existing signature evidence or amendments require separate review.")
+    current_documents = list(
+        draft.document_instances.select_for_update()
+        .filter(template_key__in=CONTRACT_KEYS, status__in=("generated", "issued"))
+        .order_by("pk")
+    )
+    if [row.pk for row in current_documents] != [document.pk]:
+        raise ValueError("Conflicting contract documents require review.")
+    if replacement_id is None:
+        if scope == "titan":
+            raise ValueError("Titan replacement needs a prepared contract with explicit validity.")
+        replacement = create_document_instance_from_hahitantsoa_event_draft(
+            event_draft=draft, template_key=INITIAL_KEYS[scope], actor=actor
+        )
+    else:
+        replacement = DocumentInstance.objects.select_for_update().get(pk=replacement_id, **owner)
+    other_field = "hahitantsoa_event_draft_id" if scope == "titan" else "reservation_draft_id"
+    if (
+        replacement.business_scope != scope
+        or replacement.template_key != INITIAL_KEYS[scope]
+        or getattr(replacement, other_field) is not None
+        or replacement.customer_id != draft.customer_id
+        or replacement.reservation_public_reference != draft.public_reference
+        or replacement.status != "prepared"
+        or replacement.amendment_sequence is not None
+        or replacement.amendment_source_document_id is not None
+        or replacement.valid_until is None
+        or replacement.valid_until <= now
+    ):
+        raise ValueError("Expected a fresh prepared contract with explicit future validity.")
+    replacement.document_reference = (
+        f"{replacement.document_reference[:55]}-{replacement.pk.hex[:8]}"
+    )
+    replacement.save(update_fields=["document_reference", "updated_at"])
+    link = {
+        "proposal_id": str(proposal.pk),
+        "content_sha256": proposal.content_sha256,
+        "reason": reason,
+    }
+    new = _generate_bound_proposal(
+        scope=scope, draft=draft, document=replacement, actor=actor, replaces_initial=link
+    )
+    document.status = "voided"
+    document.voided_at = now
+    document.voided_by = actor
+    document.void_reason = reason
+    document.save(update_fields=["status", "voided_at", "voided_by", "void_reason", "updated_at"])
+    AuditEvent.objects.create(
+        actor=actor,
+        action="contract_revision_proposal.replaced",
+        target_type="contract_revision_proposal",
+        target_id=str(new.pk),
+        metadata={"scope": scope, "dossier_id": str(draft.pk), "previous_id": str(proposal.pk)},
+    )
+    return new
 
 
 @transaction.atomic
@@ -213,7 +366,9 @@ def generate_initial_render_bound_proposal(*, scope, dossier_id, document_id, ac
     return _generate_bound_proposal(scope=scope, draft=draft, document=document, actor=actor)
 
 
-def _generate_bound_proposal(*, scope, draft, document, actor, predecessor=None, candidate=None):
+def _generate_bound_proposal(
+    *, scope, draft, document, actor, predecessor=None, candidate=None, replaces_initial=None
+):
     lines = lock_contract_business_lines(draft=draft) if candidate is None else candidate.lines
     selected_draft = draft if candidate is None else candidate.draft
     result = generate_document_instance_html(
@@ -240,6 +395,8 @@ def _generate_bound_proposal(*, scope, draft, document, actor, predecessor=None,
         predecessor_sha256=predecessor.content_sha256 if predecessor else None,
     )
     content = {"render_capture": capture, "artifacts": evidence, "business_snapshot": snapshot}
+    if replaces_initial is not None:
+        content["replaces_initial"] = replaces_initial
     if candidate is not None:
         content["amendment_request"] = candidate.request
         content["amendment_base_snapshot"] = candidate.base_snapshot

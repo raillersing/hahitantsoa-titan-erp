@@ -222,10 +222,16 @@ class AmendmentPaperApplicationAPIView(InitialPaperApplicationAPIView):
 class InitialProposalInputSerializer(serializers.Serializer):
     document_id = serializers.UUIDField(required=False)
     proforma_id = serializers.UUIDField(required=False)
+    replace_proposal_id = serializers.UUIDField(required=False)
+    replacement_reason = serializers.CharField(required=False, max_length=2000)
 
     def validate(self, attrs):
         if "document_id" in attrs and "proforma_id" in attrs:
             raise serializers.ValidationError("Choose a contract or a proforma.")
+        if ("replace_proposal_id" in attrs) != ("replacement_reason" in attrs):
+            raise serializers.ValidationError("Replacement requires a proposal and reason.")
+        if "replace_proposal_id" in attrs and "proforma_id" in attrs:
+            raise serializers.ValidationError("Replacement requires a fresh contract.")
         return attrs
 
 
