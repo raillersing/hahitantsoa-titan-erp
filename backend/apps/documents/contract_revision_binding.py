@@ -100,8 +100,22 @@ def prepare_initial_contract_proposal(
     source = None
     if proforma_id is not None:
         source = DocumentInstance.objects.select_for_update().get(pk=proforma_id, **owner)
-        if source.template_key != f"{scope}.proforma.v1":
+        if (
+            source.template_key != f"{scope}.proforma.v1"
+            or source.business_scope != scope
+            or source.customer_id != draft.customer_id
+            or source.reservation_public_reference != draft.public_reference
+        ):
             raise ValueError("Invalid source proforma.")
+        latest_proforma = (
+            draft.document_instances.filter(
+                template_key=source.template_key, status="issued"
+            )
+            .order_by("-created_at", "-id")
+            .first()
+        )
+        if latest_proforma is None or latest_proforma.pk != source.pk:
+            raise ValueError("Select the latest issued proforma.")
     prior = list(draft.contract_revision_proposals.filter(revision_number=1)[:2])
     if prior:
         if len(prior) != 1:

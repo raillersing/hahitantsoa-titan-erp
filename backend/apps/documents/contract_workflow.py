@@ -8,7 +8,11 @@ from apps.documents.contract_revision_binding import (
     has_legacy_contract_history,
 )
 from apps.documents.contract_revision_proposals import _scope_model, read_proposal_chain
-from apps.documents.models import ContractRevisionApplication, ContractRevisionProposal, DocumentInstance
+from apps.documents.models import (
+    ContractRevisionApplication,
+    ContractRevisionProposal,
+    DocumentInstance,
+)
 
 
 def get_contract_workflow(*, scope, dossier_id):

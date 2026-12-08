@@ -49,8 +49,9 @@ from apps.reservations.models import ReservationDraft, ReservationDraftLine
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("scope", ["titan", "hahitantsoa"])
+@pytest.mark.parametrize("origin", ["prepared", "proforma", "new"])
 def test_initial_paper_application_atomic_and_idempotent(
-    scope, tmp_path, monkeypatch, settings, django_user_model
+    scope, origin, tmp_path, monkeypatch, settings, django_user_model
 ):
     storage = FileSystemStorage(location=str(tmp_path))
     monkeypatch.setattr("apps.documents.runtime.default_storage", storage)
@@ -98,43 +99,51 @@ def test_initial_paper_application_atomic_and_idempotent(
     )
     original_proforma_digest = proforma.pdf_content_checksum
 
-    document = DocumentInstance.objects.create(
-        **owner,
-        customer=customer,
-        template_key=key,
-        template_version="v1",
-        template_label="Fixture",
-        business_scope=scope,
-        document_type=kind,
-        document_reference="TEST-INITIAL-APPLY",
-        valid_until=timezone.now() + timedelta(days=15),
-        reservation_public_reference=draft.public_reference,
-        reservation_status=draft.status,
-        customer_display_name=customer.display_name,
-    )
+    document = None
+    payload = {}
+    if origin == "prepared":
+        document = DocumentInstance.objects.create(
+            **owner,
+            customer=customer,
+            template_key=key,
+            template_version="v1",
+            template_label="Fixture",
+            business_scope=scope,
+            document_type=kind,
+            document_reference="TEST-INITIAL-APPLY",
+            valid_until=timezone.now() + timedelta(days=15),
+            reservation_public_reference=draft.public_reference,
+            reservation_status=draft.status,
+            customer_display_name=customer.display_name,
+        )
+        payload = {"document_id": str(document.pk)}
+    elif origin == "proforma":
+        payload = {"proforma_id": str(proforma.pk)}
     api = APIClient()
     api.force_authenticate(user=actor)
     prepare_url = f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/prepare-initial/"
-    disabled = api.post(prepare_url, {"document_id": str(document.pk)}, format="json")
+    disabled = api.post(prepare_url, payload, format="json")
     assert disabled.status_code == 404
     with monkeypatch.context() as patch:
         patch.setattr(settings, "CONTRACT_SCAN_REVIEW_API_ENABLED", True, raising=False)
         patch.setattr(settings, "CONTRACT_INITIAL_APPLICATION_API_ENABLED", True, raising=False)
         workflow_url = f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/workflow/"
         assert api.get(workflow_url).data["initial_proposal_enabled"] is True
-        with pytest.raises(DocumentRuntimeGenerationError, match="parcours versionné"):
-            generate_document_instance_html(document_instance=document, actor=actor)
-        prepared = api.post(prepare_url, {"document_id": str(document.pk)}, format="json")
+        if document is not None:
+            with pytest.raises(DocumentRuntimeGenerationError, match="parcours versionné"):
+                generate_document_instance_html(document_instance=document, actor=actor)
+        prepared = api.post(prepare_url, payload, format="json")
         assert prepared.status_code == 201
         replay = api.post(prepare_url, {}, format="json")
         assert replay.status_code == 201
         assert replay.data == prepared.data
-        replay = api.post(prepare_url, {"document_id": str(document.pk)}, format="json")
+        replay = api.post(prepare_url, payload, format="json")
         assert replay.data == prepared.data
         assert ContractRevisionProposal.objects.count() == 1
         assert api.get(workflow_url).data["has_bound_contract"] is True
         assert api.get(workflow_url).data["initial_proposal_enabled"] is False
     proposal = ContractRevisionProposal.objects.get(pk=prepared.data["proposal_id"])
+    document = draft.document_instances.get(template_key=key)
     workflow_url = f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/workflow/"
     assert api.get(workflow_url).data["amendment_mode"] == "blocked"
     projection = project_contract_documents(scope=scope, dossier_id=draft.pk)
