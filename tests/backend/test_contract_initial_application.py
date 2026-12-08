@@ -622,11 +622,14 @@ def test_initial_paper_application_atomic_and_idempotent(
     assert draft.total_amount == old_total
     assert api.get(workflow_url).data["effective_revision"] == 2
     assert draft.document_instances.filter(template_key=f"{scope}.proforma.v1").count() == 2
-    assert list(
-        InventoryAvailability.objects.filter(**owner, is_deleted=False)
-        .order_by("pk")
-        .values_list("pk", flat=True)
-    ) == active_blocks_before
+    assert (
+        list(
+            InventoryAvailability.objects.filter(**owner, is_deleted=False)
+            .order_by("pk")
+            .values_list("pk", flat=True)
+        )
+        == active_blocks_before
+    )
 
     v3_review = approve_amendment(v3, "amendment-v3.pdf")
     v3_args = {
@@ -691,7 +694,10 @@ def test_initial_paper_application_atomic_and_idempotent(
             assert draft.inventory_availability_blocks.get(is_deleted=False).inventory_item_id == (
                 item.pk
             )
-            assert draft.inventory_availability_blocks.filter(
-                pk__in=active_blocks_before, is_deleted=True
-            ).count() == 2
+            assert (
+                draft.inventory_availability_blocks.filter(
+                    pk__in=active_blocks_before, is_deleted=True
+                ).count()
+                == 2
+            )
     assert InventoryStockMovement.objects.count() == 0
