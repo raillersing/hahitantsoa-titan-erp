@@ -517,3 +517,37 @@ class ContractRevisionApplication(UUIDModel):
                 name="contract_application_proof_present",
             ),
         ]
+
+
+class ContractScanReview(UUIDModel):
+    """Immutable human review of a paper-signed scan; not a digital signature."""
+
+    proposal = models.ForeignKey(
+        ContractRevisionProposal, on_delete=models.PROTECT, related_name="scan_reviews"
+    )
+    attachment = models.OneToOneField(UploadedAttachment, on_delete=models.PROTECT)
+    scan_sha256 = models.CharField(max_length=64)
+    approved = models.BooleanField()
+    review_note = models.TextField()
+    reviewed_at = models.DateTimeField(auto_now_add=True)
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=~models.Q(reviewed_by=models.F("uploaded_by")),
+                name="contract_scan_distinct_reviewer",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(scan_sha256__regex=r"^[0-9a-f]{64}$"),
+                name="contract_scan_digest",
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(review_note=""), name="contract_scan_note_present"
+            ),
+        ]

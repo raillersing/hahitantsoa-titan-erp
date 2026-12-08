@@ -1,0 +1,139 @@
+"""Paper signature review over existing private uploads.
+
+Human review attests comparison and acceptance, not cryptographic signature validity.
+No endpoint, signature marker or operational state is changed by these primitives.
+"""
+
+from django.contrib.auth import get_user_model
+from django.db import transaction
+
+from apps.audit.models import AuditEvent
+from apps.documents.contract_revision_binding import get_bound_signature_target
+from apps.documents.contract_revision_proposals import _scope_model
+from apps.documents.contract_revision_render import (
+    read_contract_artifact,
+    verify_contract_pdf_bytes,
+)
+from apps.documents.models import ContractRevisionProposal, ContractScanReview, UploadedAttachment
+from apps.identity.authorization import require_reservation_sensitive_actor
+
+PAPER_SCAN_PROVIDER = "manual_paper_scan"
+
+
+def _current_actor(actor):
+    if actor is None or getattr(actor, "pk", None) is None:
+        raise PermissionError("An active reviewer is required.")
+    current = get_user_model().objects.get(pk=actor.pk)
+    require_reservation_sensitive_actor(actor=current)
+    return current
+
+
+def _attachment_bytes(attachment, draft, owner_field, target):
+    other_field = (
+        "hahitantsoa_event_draft_id"
+        if owner_field == "reservation_draft_id"
+        else "reservation_draft_id"
+    )
+    if (
+        attachment.is_deleted
+        or getattr(attachment, owner_field) != draft.pk
+        or getattr(attachment, other_field) is not None
+        or attachment.customer_id not in (None, draft.customer_id)
+        or attachment.created_by_id is None
+        or attachment.content_type != "application/pdf"
+        or not attachment.file.name.startswith("private_attachments/")
+    ):
+        raise ValueError("Expected a private PDF upload belonging to this dossier.")
+    content = read_contract_artifact(storage=attachment.file.storage, path=attachment.file.name)
+    fingerprint = verify_contract_pdf_bytes(content)
+    if (
+        fingerprint["sha256"] != attachment.sha256
+        or fingerprint["size_bytes"] != attachment.size_bytes
+    ):
+        raise ValueError("Uploaded scan no longer matches its recorded bytes.")
+    if fingerprint["sha256"] == target["unsigned_pdf_sha256"]:
+        raise ValueError("The unsigned original is not a signed scan.")
+    return content
+
+
+@transaction.atomic
+def review_paper_contract_scan(
+    *,
+    scope,
+    dossier_id,
+    proposal_id,
+    attachment_id,
+    approved,
+    compared_all_pages,
+    signer_identity_checked,
+    review_note,
+    actor,
+):
+    """Record a separate authorized human's decision on the exact uploaded PDF."""
+    actor = _current_actor(actor)
+    if type(approved) is not bool or not isinstance(review_note, str):
+        raise ValueError("Explicit review decision and note are required.")
+    note = review_note.strip()
+    if not note or len(note) > 2000:
+        raise ValueError("A bounded review note is required.")
+    if approved and (compared_all_pages is not True or signer_identity_checked is not True):
+        raise ValueError("Approval requires page comparison and signer identity review.")
+    model, owner_field = _scope_model(scope)
+    draft = model.objects.select_for_update().get(pk=dossier_id)
+    proposal = ContractRevisionProposal.objects.get(pk=proposal_id, **{owner_field: draft.pk})
+    target = get_bound_signature_target(
+        scope=scope, dossier_id=draft.pk, proposal_id=proposal.pk, actor=actor
+    )
+    attachment = UploadedAttachment.objects.select_for_update().get(pk=attachment_id)
+    _attachment_bytes(attachment, draft, owner_field, target)
+    if attachment.created_by_id == actor.pk:
+        raise PermissionError("The uploader cannot review their own scan.")
+    if ContractScanReview.objects.filter(attachment=attachment).exists():
+        raise ValueError("This upload has already been reviewed; submit a new upload.")
+    review = ContractScanReview.objects.create(
+        proposal=proposal,
+        attachment=attachment,
+        scan_sha256=attachment.sha256,
+        approved=approved,
+        review_note=note,
+        reviewed_by=actor,
+        uploaded_by_id=attachment.created_by_id,
+    )
+    AuditEvent.objects.create(
+        actor=actor,
+        action="contract_scan.reviewed",
+        target_type="contract_scan_review",
+        target_id=str(review.pk),
+        metadata={
+            "scope": scope,
+            "dossier_id": str(draft.pk),
+            "proposal_id": str(proposal.pk),
+            "approved": approved,
+            "scan_sha256": review.scan_sha256,
+        },
+    )
+    return review
+
+
+@transaction.atomic
+def resolve_approved_paper_scan(*, scope, dossier_id, proposal_id, review_id, actor):
+    """Read persisted review and recheck bytes; do not accept client-supplied claims."""
+    actor = _current_actor(actor)
+    model, owner_field = _scope_model(scope)
+    draft = model.objects.select_for_update().get(pk=dossier_id)
+    target = get_bound_signature_target(
+        scope=scope, dossier_id=draft.pk, proposal_id=proposal_id, actor=actor
+    )
+    review = ContractScanReview.objects.get(pk=review_id, proposal_id=proposal_id)
+    if not review.approved:
+        raise ValueError("The paper signature scan was not approved.")
+    attachment = UploadedAttachment.objects.select_for_update().get(pk=review.attachment_id)
+    content = _attachment_bytes(attachment, draft, owner_field, target)
+    if attachment.sha256 != review.scan_sha256 or attachment.created_by_id != review.uploaded_by_id:
+        raise ValueError("The approved scan has changed.")
+    return {
+        **target,
+        "provider": PAPER_SCAN_PROVIDER,
+        "proof_id": str(review.pk),
+        "signed_pdf_sha256": review.scan_sha256,
+    }, content
