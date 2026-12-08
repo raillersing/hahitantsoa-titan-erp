@@ -115,6 +115,7 @@ class DocumentGenerationResult:
     document_instance: DocumentInstance
     html_content: str
     content_checksum: str
+    contract_render_capture: dict | None = None
 
 
 def _reservation_document_context(*, document_instance: DocumentInstance):
@@ -750,6 +751,7 @@ def generate_document_instance_html(
     document_instance: DocumentInstance,
     actor: object | None = None,
     force: bool = False,
+    capture_contract_revision: bool = False,
 ) -> DocumentGenerationResult:
     if document_instance.template_key == "hahitantsoa.house_rules.v1":
         raise DocumentRuntimeGenerationError(
@@ -1034,8 +1036,26 @@ def generate_document_instance_html(
             "invoice_reference": _resolve_invoice_reference(document_instance),
         },
     }
+    render_capture = None
+    if capture_contract_revision:
+        from apps.documents.contract_revision_render import (
+            capture_render_input,
+            capture_render_output,
+        )
+
+        if force:
+            raise ValueError("Cannot capture a forced contract regeneration.")
+        render_capture = capture_render_input(
+            document=document_instance,
+            template_path=template_path,
+            render_context=render_context,
+        )
     # ponytail: the registry owns the single approved renderer for each workflow document.
     html_content = render_to_string(template_path, render_context)
+    if capture_contract_revision:
+        render_capture = capture_render_output(
+            render_input=render_capture, html_content=html_content
+        )
 
     if not html_content or not html_content.strip():
         raise DocumentRuntimeGenerationError(
@@ -1088,4 +1108,5 @@ def generate_document_instance_html(
         document_instance=document_instance,
         html_content=html_content,
         content_checksum=checksum,
+        contract_render_capture=render_capture,
     )
