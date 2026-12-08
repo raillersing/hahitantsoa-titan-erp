@@ -71,9 +71,8 @@ class ContractScanReviewAPIView(APIView):
         except PermissionError:
             return self._response({"detail": "Accès refusé."}, status.HTTP_403_FORBIDDEN)
         except (ValueError, OSError):
-            return self._response(
-                {"detail": "Document ou version non vérifiable."}, status.HTTP_409_CONFLICT
-            )
+            message = {"detail": "Document ou version non vérifiable."}
+            return self._response(message, status.HTTP_409_CONFLICT)
         return self._response(result)
 
     @extend_schema(
@@ -93,8 +92,6 @@ class ContractScanReviewAPIView(APIView):
         except PermissionError:
             return self._response({"detail": "Accès refusé."}, status.HTTP_403_FORBIDDEN)
         except (ValueError, OSError, IntegrityError):
-            return self._response(
-                {"detail": "Revue refusée : document ou décision incompatible."},
-                status.HTTP_409_CONFLICT,
-            )
+            message = {"detail": "Revue refusée : document ou décision incompatible."}
+            return self._response(message, status.HTTP_409_CONFLICT)
         return self._response(result, status.HTTP_201_CREATED)
