@@ -7,6 +7,7 @@ No endpoint, signature marker or operational state is changed by these primitive
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import transaction
+from django.utils import timezone
 
 from apps.audit.models import AuditEvent
 from apps.documents.contract_revision_binding import get_bound_signature_target
@@ -19,6 +20,7 @@ from apps.documents.models import (
     ContractRevisionApplication,
     ContractRevisionProposal,
     ContractScanReview,
+    DocumentInstance,
     UploadedAttachment,
 )
 from apps.identity.authorization import require_reservation_sensitive_actor
@@ -62,6 +64,41 @@ def _attachment_bytes(attachment, draft, owner_field, target):
     return content
 
 
+def _candidate_is_current(*, draft, owner_field, target, effective):
+    """Check action eligibility, not proof validity; historical reads remain available."""
+    document = DocumentInstance.objects.select_for_update().get(
+        pk=target["document_id"], **{owner_field: draft.pk}
+    )
+    if document.valid_until is not None and document.valid_until <= timezone.now():
+        return False
+    if target["revision"] == 1:
+        return (
+            effective is None
+            and draft.status == "draft"
+            and draft.contract_signed_at is None
+            and draft.contract_signed_by_id is None
+            and draft.required_deposit_received_at is None
+            and draft.required_deposit_received_by_id is None
+            and not draft.payments.exists()
+        )
+    return (
+        effective is not None
+        and effective.proposal.content_sha256 == target["predecessor_sha256"]
+        and draft.contract_signed_at is not None
+        and draft.contract_signed_by_id is not None
+        and (draft.status == "confirmed" or owner_field == "reservation_draft_id")
+    )
+
+
+def _effective_receipt(draft, owner_field):
+    return (
+        ContractRevisionApplication.objects.filter(**{owner_field: draft.pk})
+        .select_related("proposal")
+        .order_by("-revision_number")
+        .first()
+    )
+
+
 @transaction.atomic
 def review_paper_contract_scan(
     *,
@@ -103,6 +140,13 @@ def review_paper_contract_scan(
         raise PermissionError("The uploader cannot review their own scan.")
     if ContractScanReview.objects.filter(attachment=attachment).exists():
         raise ValueError("This upload has already been reviewed; submit a new upload.")
+    if not _candidate_is_current(
+        draft=draft,
+        owner_field=owner_field,
+        target=target,
+        effective=_effective_receipt(draft, owner_field),
+    ):
+        raise ValueError("The contract proposal is expired or no longer current.")
     if approved:
         duplicate = ContractScanReview.objects.filter(
             scan_sha256=attachment.sha256, approved=True
@@ -173,32 +217,22 @@ def inspect_paper_scan_for_review(*, scope, dossier_id, proposal_id, attachment_
     if review is not None and str(review.proposal_id) != str(proposal_id):
         raise ValueError("Scan already reviewed for a different proposal.")
     receipt = ContractRevisionApplication.objects.filter(proposal_id=proposal_id).first()
+    current = _candidate_is_current(
+        draft=draft,
+        owner_field=owner_field,
+        target=target,
+        effective=_effective_receipt(draft, owner_field),
+    )
+    approved_pending = current and review is not None and review.approved and receipt is None
     can_apply_initial = (
         getattr(settings, "CONTRACT_INITIAL_APPLICATION_API_ENABLED", False) is True
         and target["revision"] == 1
-        and review is not None
-        and review.approved
-        and receipt is None
-        and draft.status == "draft"
-        and draft.contract_signed_at is None
-        and draft.contract_signed_by_id is None
-    )
-    effective = (
-        ContractRevisionApplication.objects.filter(**{owner_field: draft.pk})
-        .select_related("proposal")
-        .order_by("-revision_number")
-        .first()
+        and approved_pending
     )
     can_apply_amendment = (
         getattr(settings, "CONTRACT_AMENDMENT_API_ENABLED", False) is True
         and target["revision"] > 1
-        and review is not None
-        and review.approved
-        and receipt is None
-        and effective is not None
-        and effective.proposal.content_sha256 == target["predecessor_sha256"]
-        and draft.contract_signed_at is not None
-        and (draft.status == "confirmed" or scope == "titan")
+        and approved_pending
     )
     return {
         "proposal_id": str(proposal_id),
@@ -209,7 +243,7 @@ def inspect_paper_scan_for_review(*, scope, dossier_id, proposal_id, attachment_
         "attachment_id": str(attachment.pk),
         "scan_sha256": attachment.sha256,
         "scan_size_bytes": attachment.size_bytes,
-        "can_review": review is None and attachment.created_by_id != actor.pk,
+        "can_review": current and review is None and attachment.created_by_id != actor.pk,
         "review_id": str(review.pk) if review else None,
         "review_status": ("approved" if review.approved else "rejected") if review else "pending",
         "can_apply_initial": can_apply_initial,

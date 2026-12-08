@@ -530,6 +530,18 @@ def test_initial_contract_binding_persists_immutable_evidence(
     }
     stale = api.post(url, {**body, "expected_scan_sha256": "a" * 64}, format="json")
     assert stale.status_code == 409
+    # Advancing the clock must not mutate the immutable document validity.
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "apps.documents.contract_scan_review.timezone.now",
+            lambda: document.valid_until + timedelta(seconds=1),
+        )
+        expired = api.get(url)
+        assert expired.status_code == 200
+        assert expired.data["can_review"] is False
+        assert expired.data["can_apply_initial"] is False
+        assert api.post(url, body, format="json").status_code == 409
+        assert not ContractScanReview.objects.filter(attachment=scan).exists()
     response = api.post(url, body, format="json")
     assert response.status_code == 201
     assert response.data["review_status"] == "approved"

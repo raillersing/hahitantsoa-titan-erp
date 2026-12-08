@@ -608,6 +608,8 @@ def test_initial_paper_application_atomic_and_idempotent(
     assert states[str(proposal.pk)] == "superseded"
     assert states[str(amendment.pk)] == "superseded"
     assert states[str(v3.pk)] == "effective"
+    with pytest.raises(ValueError, match="expired or no longer current"):
+        approve_amendment(amendment, "obsolete-v2-scan.pdf")
     assert api.get(workflow_url).data["effective_revision"] == 3
     v3_document_id = next(
         document_id for document_id, row in projection.items() if row["proposal_id"] == str(v3.pk)
