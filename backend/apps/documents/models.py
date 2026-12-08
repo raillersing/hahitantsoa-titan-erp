@@ -550,4 +550,9 @@ class ContractScanReview(UUIDModel):
             models.CheckConstraint(
                 condition=~models.Q(review_note=""), name="contract_scan_note_present"
             ),
+            models.UniqueConstraint(
+                fields=["scan_sha256"],
+                condition=models.Q(approved=True),
+                name="contract_scan_unique_approved_digest",
+            ),
         ]

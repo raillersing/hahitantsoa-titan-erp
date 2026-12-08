@@ -63,6 +63,8 @@ def review_paper_contract_scan(
     dossier_id,
     proposal_id,
     attachment_id,
+    expected_scan_sha256,
+    expected_proposal_sha256,
     approved,
     compared_all_pages,
     signer_identity_checked,
@@ -86,10 +88,19 @@ def review_paper_contract_scan(
     )
     attachment = UploadedAttachment.objects.select_for_update().get(pk=attachment_id)
     _attachment_bytes(attachment, draft, owner_field, target)
+    if (
+        expected_scan_sha256 != attachment.sha256
+        or expected_proposal_sha256 != target["content_sha256"]
+    ):
+        raise ValueError("The reviewed scan or proposal differs from the displayed version.")
     if attachment.created_by_id == actor.pk:
         raise PermissionError("The uploader cannot review their own scan.")
     if ContractScanReview.objects.filter(attachment=attachment).exists():
         raise ValueError("This upload has already been reviewed; submit a new upload.")
+    if approved and ContractScanReview.objects.filter(
+        scan_sha256=attachment.sha256, approved=True
+    ).exists():
+        raise ValueError("This scanned PDF has already been approved.")
     review = ContractScanReview.objects.create(
         proposal=proposal,
         attachment=attachment,

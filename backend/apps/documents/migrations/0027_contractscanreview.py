@@ -30,6 +30,7 @@ class Migration(migrations.Migration):
                     models.CheckConstraint(condition=~models.Q(reviewed_by=models.F("uploaded_by")), name="contract_scan_distinct_reviewer"),
                     models.CheckConstraint(condition=models.Q(scan_sha256__regex=r"^[0-9a-f]{64}$"), name="contract_scan_digest"),
                     models.CheckConstraint(condition=~models.Q(review_note=""), name="contract_scan_note_present"),
+                    models.UniqueConstraint(condition=models.Q(approved=True), fields=["scan_sha256"], name="contract_scan_unique_approved_digest"),
                 ],
             },
         ),

@@ -460,6 +460,8 @@ def test_initial_contract_binding_persists_immutable_evidence(
         "dossier_id": draft.pk,
         "proposal_id": proposal.pk,
         "attachment_id": scan.pk,
+        "expected_scan_sha256": scan.sha256,
+        "expected_proposal_sha256": proposal.content_sha256,
         "approved": True,
         "compared_all_pages": True,
         "signer_identity_checked": True,
@@ -470,6 +472,8 @@ def test_initial_contract_binding_persists_immutable_evidence(
         review_paper_contract_scan(**{**scan_args, "actor": actor})
     with pytest.raises(ValueError, match="page comparison"):
         review_paper_contract_scan(**{**scan_args, "compared_all_pages": False})
+    with pytest.raises(ValueError, match="displayed version"):
+        review_paper_contract_scan(**{**scan_args, "expected_scan_sha256": "a" * 64})
     with storage.open(document.pdf_storage_path, "rb") as original:
         unsigned = upload_scan(original.read())
     with pytest.raises(ValueError, match="unsigned original"):
@@ -489,6 +493,9 @@ def test_initial_contract_binding_persists_immutable_evidence(
     review = review_paper_contract_scan(**scan_args)
     with pytest.raises(ValueError, match="already been reviewed"):
         review_paper_contract_scan(**scan_args)
+    duplicate_scan = upload_scan(signed)
+    with pytest.raises(ValueError, match="already been approved"):
+        review_paper_contract_scan(**{**scan_args, "attachment_id": duplicate_scan.pk})
     claims, scan_bytes = resolve_approved_paper_scan(**resolve_args, review_id=review.pk)
     assert claims["provider"] == "manual_paper_scan"
     assert claims["signed_pdf_sha256"] == digest
