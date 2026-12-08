@@ -326,3 +326,42 @@ def test_review_rechecks_expiration_after_preview(settings, tmp_path, actor):
     with pytest.raises(PaperScanReviewError):
         record_paper_review_observation(**args)
     assert not AuditEvent.objects.filter(pk=args["operation_id"]).exists()
+
+
+@pytest.mark.parametrize("field", ["valid_until", "pdf_generated_at", "uploader"])
+def test_review_rejects_changed_metadata_after_preview(settings, tmp_path, actor, field):
+    _, doc, attachment, args = review_fixture(settings, tmp_path, actor)
+    if field == "uploader":
+        attachment.created_by = get_user_model().objects.create_user(username="new-uploader")
+        attachment.save(update_fields=["created_by"])
+    else:
+        setattr(doc, field, getattr(doc, field) - timedelta(minutes=1))
+        doc.save(update_fields=[field])
+    with pytest.raises(PaperScanReviewError):
+        record_paper_review_observation(**args)
+    assert not AuditEvent.objects.filter(pk=args["operation_id"]).exists()
+
+
+@pytest.mark.parametrize(
+    ("reason", "checks"),
+    [
+        ("unreadable", PaperReviewChecks(True, True, True, True)),
+        ("missing_pages", PaperReviewChecks(True, False, True, True)),
+        ("content_mismatch", PaperReviewChecks(False, True, True, True)),
+        ("signature_missing", PaperReviewChecks(False, True, True, True)),
+        ("identity_uncertain", PaperReviewChecks(False, True, True, True)),
+    ],
+)
+def test_rejection_reason_must_match_declared_checks(settings, tmp_path, actor, reason, checks):
+    _, _, _, args = review_fixture(settings, tmp_path, actor)
+    args.update(outcome="rejected", rejection_reason=reason, checks=checks)
+    with pytest.raises(PaperScanReviewError):
+        record_paper_review_observation(**args)
+    assert not AuditEvent.objects.filter(pk=args["operation_id"]).exists()
+
+
+def test_review_rejects_non_user_actor(settings, tmp_path, actor):
+    _, _, _, args = review_fixture(settings, tmp_path, actor)
+    args["actor"] = object()
+    with pytest.raises(PermissionDenied):
+        record_paper_review_observation(**args)

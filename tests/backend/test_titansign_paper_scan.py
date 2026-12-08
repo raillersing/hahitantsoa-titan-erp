@@ -94,6 +94,8 @@ def test_review_candidate_binds_exact_scope_and_bytes_without_writes(scope):
         ("valid_until", NOW.replace(tzinfo=None)),
         ("pdf_storage_path", ""),
         ("pdf_generated_at", None),
+        ("pdf_generated_at", NOW.replace(tzinfo=None)),
+        ("pdf_generated_at", NOW + timedelta(seconds=1)),
         ("pdf_content_checksum", "0" * 64),
         ("template_key", "titan.proforma.v1"),
         ("document_type", "proforma"),
