@@ -50,6 +50,14 @@ def test_proposals_are_idempotent_and_chainable(scope, actor):
     third = persist(scope, draft, actor, second, "300.00")
     competing = persist(scope, draft, actor, first, "250.00")
     assert second.pk != competing.pk
+    repeated = persist_contract_revision_proposal(
+        scope=scope,
+        dossier_id=str(draft.pk),
+        predecessor_id=str(first.pk),
+        content={"total_amount": "200.00"},
+        actor=actor,
+    )
+    assert repeated.pk == second.pk
     assert second.revision_number == competing.revision_number == 2
     chain = read_proposal_chain(scope=scope, dossier_id=draft.pk, proposal=third)
     assert [row["revision"] for row in chain] == [1, 2, 3]

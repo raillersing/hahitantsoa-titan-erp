@@ -85,7 +85,7 @@ def persist_contract_revision_proposal(*, scope, dossier_id, predecessor_id, con
     if (
         getattr(proposal, owner_field) != draft.pk
         or proposal.revision_number != number
-        or proposal.predecessor_id != predecessor_id
+        or proposal.predecessor_id != (predecessor.pk if predecessor else None)
         or bytes(proposal.canonical_content) != frozen
     ):
         raise ValueError("Stored proposal does not match the requested revision.")
