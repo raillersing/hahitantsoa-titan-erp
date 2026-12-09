@@ -9,16 +9,21 @@ import pytest
 
 
 def test_postgresql_session_contention():
+    port = os.environ.get("TITANSIGN_TEST_POSTGRES_PORT", "5432")
     if (
         os.environ.get("POSTGRES_DB") != "titansign_ci_schema"
         or os.environ.get("POSTGRES_USER") != "titansign_ci"
         or os.environ.get("POSTGRES_HOST") != "localhost"
-        or os.environ.get("POSTGRES_PORT") != "5432"
+        or not port.isascii()
+        or not port.isdecimal()
+        or not 1 <= int(port) <= 65535
+        or os.environ.get("POSTGRES_PORT") != port
     ):
         pytest.skip("Requires the dedicated TitanSign CI PostgreSQL service")
 
     script = """
 import hashlib
+import os
 import sys
 from dataclasses import replace
 from datetime import timedelta
@@ -30,7 +35,7 @@ from django.conf import settings
 database = {
     'ENGINE': 'django.db.backends.postgresql',
     'NAME': 'titansign_ci_schema', 'USER': 'titansign_ci',
-    'PASSWORD': 'titansign_ci', 'HOST': 'localhost', 'PORT': '5432',
+    'PASSWORD': 'titansign_ci', 'HOST': 'localhost', 'PORT': os.environ['POSTGRES_PORT'],
 }
 settings.configure(
     INSTALLED_APPS=['apps.signatures'],
@@ -52,8 +57,10 @@ from apps.signatures.evidence_guards import (
     EvidencePrivilegeError, audit_guard_statements, audit_writer_grant_statements,
     evidence_guard_statements, evidence_runtime_grant_statements,
     require_audit_writer_privileges, require_evidence_runtime_privileges,
+    require_evidence_append_only_guards,
 )
 from apps.signatures.idempotency import completion_fingerprint
+from apps.signatures.evidence_recovery import inspect_evidence_page
 from apps.signatures.lifecycle import SignatureLifecycleError
 from apps.signatures.models import (
     SignatureConsumptionReceipt, SignatureEvidenceEnvelope, SignatureParticipant, SignatureRecord,
@@ -420,6 +427,16 @@ try:
     session.refresh_from_db()
     assert session.state == 'consumed' and now <= session.consumed_at < end
     with transaction.atomic():
+        SignatureSession.objects.filter(pk=second_session.pk).update(
+            state='consumed', consumed_at=now,
+        )
+        first = inspect_evidence_page(tenant_id=request.tenant_id, limit=1)
+        assert first.next_cursor is not None
+        last = inspect_evidence_page(tenant_id=request.tenant_id, after=first.next_cursor, limit=1)
+        assert last.next_cursor is None
+        assert first.findings + last.findings == ((second_session.pk, 'missing_receipt'),)
+        transaction.set_rollback(True)
+    with transaction.atomic():
         try:
             stage_signature_record(
                 **second_facts, evidence=reference, artifact=artifact, key_provider=key_provider,
@@ -567,7 +584,25 @@ try:
         with primary.cursor() as cursor:
             for statement in audit_guard_statements(schema):
                 cursor.execute(statement)
+            require_evidence_append_only_guards(cursor, schema=schema)
     audit_table = primary.ops.quote_name(SignatureEvidenceAccessEvent._meta.db_table)
+    for unsafe_ddl in (
+        f'DROP TRIGGER ts_audit_append_only ON {audit_table}',
+        f'ALTER TABLE {audit_table} DISABLE TRIGGER ts_audit_append_only',
+        f'ALTER TABLE {audit_table} ENABLE REPLICA TRIGGER ts_audit_append_only',
+    ):
+        with transaction.atomic():
+            with primary.cursor() as cursor:
+                cursor.execute(unsafe_ddl)
+                try:
+                    require_evidence_append_only_guards(cursor, schema=schema)
+                except EvidencePrivilegeError as exc:
+                    assert 'guard attestation failed' in str(exc)
+                else:
+                    raise AssertionError('Unsafe audit guard was accepted')
+            transaction.set_rollback(True)
+        with primary.cursor() as cursor:
+            require_evidence_append_only_guards(cursor, schema=schema)
     for statement in (
         f'UPDATE {audit_table} SET outcome = outcome',
         f'DELETE FROM {audit_table}',
@@ -629,6 +664,8 @@ try:
         transaction.set_rollback(True)
     assert SignatureEvidenceAccessEvent.objects.count() == 13
 
+    assert not inspect_evidence_page(tenant_id=request.tenant_id, limit=1).findings
+    assert inspect_evidence_page(tenant_id=uuid4()).next_cursor is None
     request.refresh_from_db()
     assert request.state == 'in_progress'  # No finalization from a staged reference.
 finally:
