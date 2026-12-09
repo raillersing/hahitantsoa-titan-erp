@@ -276,3 +276,7 @@ Les relations listées sont les 268 champs relationnels concrets du registre et 
 1. Revue indépendante de la classification, de la stratégie d'identité et des clés ; identifier les propriétaires métier, dont la numérotation et les rôles. Comparer aux décisions acceptées, notamment DEC-008/009 et ADR-011. Aucun tenant initial ni appartenance de production inventée.
 2. Compléter inventaire de contraintes SQL et politiques RLS (rôle app non-owner réel, pg_class, pg_policies, index partiels), migrations et ressources non relationnelles ; documentation de l'état réel distinct de la cible. PostgreSQL [RLS](https://www.postgresql.org/docs/18/ddl-rowsecurity.html), [Django contraintes](https://docs.djangoproject.com/en/5.2/ref/models/constraints/), [OWASP multi-tenant](https://cheatsheetseries.owasp.org/cheatsheets/Multi_Tenant_Security_Cheat_Sheet.html).
 3. G0 : baseline WSL/navigateur et revue ADR toujours nécessaires. TS-004A est avancé, pas DONE. TS-004B reste bloqué par G0 ; ne pas migrer ni activer SaaS sur le seul résultat de ce rapport.
+
+## Clarification de l'organisation actuelle
+
+Ergon est le seul tenant initial confirmé par le responsable. Titan/Hahitantsoa ne sont pas des tenants ; les 89 modèles restent classifiés par propriétaire entreprise ou plateforme. Voir [règle employé V1 et conditions de migration](09_TS004_TENANT_MODEL_INVENTORY.md#clarification-métier-du-responsable--3-décembre-2026). Les tests inter-entreprises doivent utiliser un deuxième tenant synthétique, pas les deux activités actuelles. Aucun changement du schéma existant.

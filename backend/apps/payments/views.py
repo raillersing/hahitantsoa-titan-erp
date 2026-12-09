@@ -38,7 +38,7 @@ from .services import (
     active_payments,
     cancel_payment,
     commit_reconciliation_import,
-    confirm_payment,
+    confirm_manually_recorded_payment,
     confirm_refund_payment,
     create_payment,
     create_refund_payment,
@@ -70,6 +70,7 @@ def _gateway_error_http_status(error: PaymentGatewayError) -> int:
         return status.HTTP_404_NOT_FOUND
     if error.code in {
         "gateway_callback_amount_mismatch",
+        "gateway_callback_kind_mismatch",
         "gateway_callback_method_mismatch",
         "gateway_callback_reference_ambiguous",
         "gateway_callback_source_mismatch",
@@ -260,7 +261,7 @@ class PaymentConfirmAPIView(APIView):
             raise Http404("Payment not found.")
 
         try:
-            result = confirm_payment(
+            result = confirm_manually_recorded_payment(
                 payment=payment,
                 actor=request.user,
                 **serializer.validated_data,

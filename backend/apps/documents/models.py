@@ -128,6 +128,9 @@ class UploadedAttachment(UUIDModel, TimestampedModel, AuditableModel, SoftDelete
 class DocumentInstance(UUIDModel, TimestampedModel):
     bare_rental_composition_snapshot = models.JSONField(null=True, default=None, editable=False)
     event_period_snapshot = models.JSONField(null=True, default=None, editable=False)
+    invoice_amount_snapshot = models.DecimalField(
+        max_digits=14, decimal_places=2, null=True, editable=False
+    )
     reservation_draft = models.ForeignKey(
         ReservationDraft,
         null=True,

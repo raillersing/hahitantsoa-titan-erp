@@ -14,7 +14,7 @@ from django.utils import timezone
 
 from apps.audit.services import record_audit_event_on_commit
 from apps.billing.models import BillingRefundObligation, BillingRefundObligationStatus
-from apps.documents.models import DocumentInstance
+from apps.documents.models import DocumentInstance, DocumentInstanceStatus
 from apps.documents.payment_receipts import (
     PAYMENT_RECEIPT_TEMPLATE_KEY as SHARED_PAYMENT_RECEIPT_TEMPLATE_KEY,
 )
@@ -490,6 +490,37 @@ def build_refund_receipt_document_instance_kwargs(
     }
 
 
+def _assert_new_reservation_payment_contract(
+    *, draft: ReservationDraft | HahitantsoaEventDraft, template_key: str
+) -> None:
+    """Validate the latest contract while the caller holds the dossier row lock."""
+    if draft.status == "draft" and draft.contract_signed_at is None:
+        raise PaymentLifecycleError(
+            "Le contrat doit être signé avant tout enregistrement de paiement.",
+            code="contract_signature_required_before_payment",
+        )
+    latest_contract = (
+        draft.document_instances.select_for_update()
+        .filter(
+            template_key=template_key,
+            status__in=(DocumentInstanceStatus.GENERATED, DocumentInstanceStatus.ISSUED),
+        )
+        .order_by("-created_at", "-id")
+        .first()
+    )
+    # Preserve historical marker-only and undated records in this expiry-only
+    # correction. Strict revision binding requires a separate migration/review.
+    if (
+        latest_contract is not None
+        and latest_contract.valid_until is not None
+        and latest_contract.valid_until < timezone.now()
+    ):
+        raise PaymentLifecycleError(
+            "Le délai de validité du contrat est expiré.",
+            code="contract_expired",
+        )
+
+
 @transaction.atomic
 def create_payment(
     *,
@@ -511,24 +542,22 @@ def create_payment(
 
     payment_kind = validated_data.get("payment_kind")
     if payment_kind in (PaymentKind.DEPOSIT, PaymentKind.DATE_RESERVATION):
-        from apps.hahitantsoa.models import HahitantsoaEventDraft
-        from apps.reservations.models import ReservationDraft
+        from apps.hahitantsoa.services import HAHITANTSOA_CONTRACT_TEMPLATE_KEY
+        from apps.reservations.confirmation import RESERVATION_CONTRACT_TEMPLATE_KEY
 
         if res_id:
             draft_id = getattr(res_id, "pk", res_id)
-            r_draft = ReservationDraft.objects.filter(pk=draft_id).first()
-            if r_draft and r_draft.status == "draft" and r_draft.contract_signed_at is None:
-                raise PaymentLifecycleError(
-                    "Le contrat doit être signé avant tout enregistrement de paiement.",
-                    code="contract_signature_required_before_payment",
+            r_draft = ReservationDraft.objects.select_for_update().filter(pk=draft_id).first()
+            if r_draft is not None:
+                _assert_new_reservation_payment_contract(
+                    draft=r_draft, template_key=RESERVATION_CONTRACT_TEMPLATE_KEY
                 )
         if evt_id:
             draft_id = getattr(evt_id, "pk", evt_id)
-            e_draft = HahitantsoaEventDraft.objects.filter(pk=draft_id).first()
-            if e_draft and e_draft.status == "draft" and e_draft.contract_signed_at is None:
-                raise PaymentLifecycleError(
-                    "Le contrat doit être signé avant tout enregistrement de paiement.",
-                    code="contract_signature_required_before_payment",
+            e_draft = HahitantsoaEventDraft.objects.select_for_update().filter(pk=draft_id).first()
+            if e_draft is not None:
+                _assert_new_reservation_payment_contract(
+                    draft=e_draft, template_key=HAHITANTSOA_CONTRACT_TEMPLATE_KEY
                 )
 
     actor_id = getattr(actor, "pk", None)
@@ -662,6 +691,63 @@ def confirm_payment(
 
 
 @transaction.atomic
+def confirm_manually_recorded_payment(
+    *, payment: Payment, actor: object | None = None, **confirmation_data
+) -> PaymentConfirmationResult:
+    """Recheck reservation contract eligibility before confirming a pending local payment.
+
+    Gateway callbacks deliberately retain their separate settlement path until
+    external funds reconciliation is covered by an explicit policy.
+    """
+    if payment.payment_kind not in (PaymentKind.DEPOSIT, PaymentKind.DATE_RESERVATION):
+        return confirm_payment(payment=payment, actor=actor, **confirmation_data)
+
+    from apps.hahitantsoa.services import HAHITANTSOA_CONTRACT_TEMPLATE_KEY
+    from apps.reservations.confirmation import RESERVATION_CONTRACT_TEMPLATE_KEY
+
+    # The dedicated deposit path already locks the dossier before the payment.
+    # Use the same order here to avoid a payment/dossier lock inversion.
+    reservation_id = payment.reservation_draft_id
+    event_id = payment.hahitantsoa_event_draft_id
+    reservation = (
+        ReservationDraft.objects.select_for_update().get(pk=reservation_id)
+        if reservation_id is not None
+        else None
+    )
+    event = (
+        HahitantsoaEventDraft.objects.select_for_update().get(pk=event_id)
+        if event_id is not None
+        else None
+    )
+    locked = Payment.objects.select_for_update().get(pk=payment.pk)
+    if (
+        locked.reservation_draft_id != reservation_id
+        or locked.hahitantsoa_event_draft_id != event_id
+        or locked.payment_kind != payment.payment_kind
+    ):
+        raise PaymentLifecycleError(
+            "Le paiement a changé pendant sa confirmation. Réessayez.",
+            code=INVALID_PAYMENT_CONFIRMATION_STATE,
+        )
+
+    if locked.payment_status == PaymentStatus.PENDING:
+        from apps.hahitantsoa.closeout import is_hahitantsoa_event_closed
+        from apps.reservations.closeout import is_reservation_closed
+
+        if not (is_reservation_closed(reservation_id) or is_hahitantsoa_event_closed(event_id)):
+            if reservation is not None:
+                _assert_new_reservation_payment_contract(
+                    draft=reservation, template_key=RESERVATION_CONTRACT_TEMPLATE_KEY
+                )
+            if event is not None:
+                _assert_new_reservation_payment_contract(
+                    draft=event, template_key=HAHITANTSOA_CONTRACT_TEMPLATE_KEY
+                )
+
+    return confirm_payment(payment=locked, actor=actor, **confirmation_data)
+
+
+@transaction.atomic
 def record_confirmed_deposit(
     *,
     actor: object | None,
@@ -746,7 +832,7 @@ def record_confirmed_deposit(
             )
 
         if payment.payment_status == PaymentStatus.PENDING:
-            payment = confirm_payment(
+            payment = confirm_manually_recorded_payment(
                 payment=payment,
                 actor=actor,
                 paid_at=paid_at,
@@ -817,7 +903,7 @@ def record_confirmed_deposit(
         )
 
     if payment.payment_status == PaymentStatus.PENDING:
-        payment = confirm_payment(
+        payment = confirm_manually_recorded_payment(
             payment=payment,
             actor=actor,
             paid_at=paid_at,
@@ -1229,6 +1315,14 @@ def process_gateway_callback(
         raise PaymentGatewayError(
             "Callback amount does not match the payment amount.",
             code="gateway_callback_amount_mismatch",
+        )
+
+    # Sandbox initiation only creates balance payments. A callback must not
+    # settle a reservation deposit or any other unsupported payment kind.
+    if payment.payment_kind != PaymentKind.BALANCE:
+        raise PaymentGatewayError(
+            "Sandbox gateway callbacks only support balance payments.",
+            code="gateway_callback_kind_mismatch",
         )
 
     if callback_result.status == payment.payment_status:

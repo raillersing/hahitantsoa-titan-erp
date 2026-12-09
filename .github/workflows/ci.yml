@@ -234,6 +234,9 @@ jobs:
           python backend/manage.py seed_all_demo
           python backend/manage.py seed_browser_acceptance_titan_fixture
           python backend/manage.py seed_dev_admin
+          # Dedicated DEBUG-only identities isolate lifecycle tests from R5 and login throttling.
+          DJANGO_ADMIN_USERNAME=runtime-titan DJANGO_ADMIN_EMAIL=runtime-titan@example.test python backend/manage.py seed_dev_admin
+          DJANGO_ADMIN_USERNAME=runtime-hahit DJANGO_ADMIN_EMAIL=runtime-hahit@example.test python backend/manage.py seed_dev_admin
           python backend/manage.py seed_dev_user
 
       - name: Run backend for browser acceptance

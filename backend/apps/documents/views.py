@@ -1,6 +1,7 @@
 from io import BytesIO
 
 from django.db import transaction
+from django.db.models import Q
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -12,7 +13,8 @@ from drf_spectacular.utils import (
     inline_serializer,
 )
 from rest_framework import serializers, status
-from rest_framework.generics import ListCreateAPIView, RetrieveAPIView
+from rest_framework.generics import ListAPIView, ListCreateAPIView, RetrieveAPIView
+from rest_framework.pagination import LimitOffsetPagination
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -42,6 +44,7 @@ from apps.documents.serializers import (
     DocumentInstanceSerializer,
     DocumentTemplateDefinitionSerializer,
     TitanProformaDraftPreviewSerializer,
+    UploadedAttachmentLibrarySerializer,
     UploadedAttachmentSerializer,
 )
 from apps.documents.services import (
@@ -88,7 +91,11 @@ class UploadedAttachmentListCreateAPIView(APIView):
         if len(filters) != 1:
             return queryset.none()
         if customer_id:
-            return queryset.filter(customer_id=customer_id)
+            return queryset.filter(
+                Q(customer_id=customer_id)
+                | Q(reservation_draft__customer_id=customer_id)
+                | Q(hahitantsoa_event_draft__customer_id=customer_id)
+            )
         if reservation_draft_id:
             return queryset.filter(reservation_draft_id=reservation_draft_id)
         return queryset.filter(hahitantsoa_event_draft_id=event_draft_id)
@@ -124,6 +131,66 @@ class UploadedAttachmentListCreateAPIView(APIView):
             UploadedAttachmentSerializer(attachment).data,
             status=status.HTTP_201_CREATED,
         )
+
+
+class AttachmentLibraryPagination(LimitOffsetPagination):
+    default_limit = 25
+    max_limit = 100
+
+
+class UploadedAttachmentLibraryAPIView(ListAPIView):
+    """Paginated private cross-dossier library; never expose raw storage paths."""
+
+    http_method_names = ["get", "head", "options"]
+    permission_classes = [HasReservationSensitiveAccess]
+    serializer_class = UploadedAttachmentLibrarySerializer
+    pagination_class = AttachmentLibraryPagination
+
+    def get_queryset(self):
+        qs = (
+            UploadedAttachment.objects.filter(is_deleted=False)
+            .select_related(
+                "customer",
+                "reservation_draft__customer",
+                "hahitantsoa_event_draft__customer",
+            )
+            .order_by("-created_at", "id")
+        )
+        scope = self.request.query_params.get("scope", "all")
+        if scope == "titan":
+            qs = qs.filter(reservation_draft__isnull=False)
+        elif scope == "hahitantsoa":
+            qs = qs.filter(hahitantsoa_event_draft__isnull=False)
+        elif scope == "customer":
+            qs = qs.filter(
+                reservation_draft__isnull=True,
+                hahitantsoa_event_draft__isnull=True,
+                customer__isnull=False,
+            )
+        elif scope != "all":
+            return qs.none()
+        category = self.request.query_params.get("category", "").strip()
+        if category:
+            qs = qs.filter(category=category)
+        search = self.request.query_params.get("search", "").strip()[:160]
+        if search:
+            qs = qs.filter(
+                Q(original_name__icontains=search)
+                | Q(label__icontains=search)
+                | Q(category__icontains=search)
+                | Q(customer__display_name__icontains=search)
+                | Q(customer__public_reference__icontains=search)
+                | Q(reservation_draft__public_reference__icontains=search)
+                | Q(reservation_draft__customer__display_name__icontains=search)
+                | Q(hahitantsoa_event_draft__public_reference__icontains=search)
+                | Q(hahitantsoa_event_draft__customer__display_name__icontains=search)
+            )
+        return qs
+
+    def list(self, request, *args, **kwargs):
+        response = super().list(request, *args, **kwargs)
+        response["Cache-Control"] = "private, no-store"
+        return response
 
 
 class UploadedAttachmentDetailAPIView(APIView):
@@ -174,13 +241,11 @@ class UploadedAttachmentDownloadAPIView(APIView):
         response = FileResponse(
             attachment.file,
             content_type=attachment.content_type,
+            as_attachment=True,
+            filename=attachment.original_name,
         )
-        from urllib.parse import quote
-
-        encoded_name = quote(attachment.original_name)
-        response["Content-Disposition"] = (
-            f"attachment; filename=\"attachment\"; filename*=UTF-8''{encoded_name}"
-        )
+        response["Cache-Control"] = "private, no-store, no-transform"
+        response["X-Content-Type-Options"] = "nosniff"
         return response
 
 
@@ -543,7 +608,11 @@ class DocumentTemplatePreviewAPIView(APIView):
             },
         )
 
-        return HttpResponse(html_content, content_type="text/html; charset=utf-8")
+        return HttpResponse(
+            html_content,
+            content_type="text/html; charset=utf-8",
+            headers={"Cache-Control": "private, no-store, no-transform"},
+        )
 
 
 class DocumentTemplatePreviewPDFAPIView(APIView):
@@ -652,6 +721,26 @@ class DocumentInstancePrivateArtifactAPIView(APIView):
         if instance is None or instance.status == DocumentInstanceStatus.VOIDED:
             raise Http404("Document instance not found.")
 
+        from apps.documents.authorization import (
+            DELIVERY_NOTE_KEYS,
+            FINAL_INVOICE_KEYS,
+            document_action_blocker,
+        )
+
+        is_final_document = instance.template_key in FINAL_INVOICE_KEYS | DELIVERY_NOTE_KEYS
+        if is_final_document:
+            # Preserve access to already-issued historical PDFs, but never turn a GET
+            # into an unauthorized new invoice or delivery-note generation.
+            has_issued_pdf = bool(
+                instance.pdf_generated_at
+                and instance.pdf_storage_path
+                and instance.pdf_content_checksum
+            )
+            if not has_issued_pdf:
+                dossier = instance.reservation_draft or instance.hahitantsoa_event_draft
+                if dossier is None or document_action_blocker(dossier, instance.template_key):
+                    raise Http404("Document artifact is not authorized.")
+
         if instance.status == DocumentInstanceStatus.PREPARED:
             from apps.documents.runtime import generate_document_instance_html
 
@@ -665,6 +754,8 @@ class DocumentInstancePrivateArtifactAPIView(APIView):
             raise Http404("Document instance is not generated.")
 
         if not instance.storage_path or not default_storage.exists(instance.storage_path):
+            if is_final_document and has_issued_pdf:
+                raise Http404("Historical HTML artifact is missing; use the issued PDF.")
             from apps.documents.runtime import generate_document_instance_html
 
             try:
@@ -698,7 +789,11 @@ class DocumentInstancePrivateArtifactAPIView(APIView):
             },
         )
 
-        return HttpResponse(content, content_type="text/html; charset=utf-8")
+        return HttpResponse(
+            content,
+            content_type="text/html; charset=utf-8",
+            headers={"Cache-Control": "private, no-store, no-transform"},
+        )
 
 
 def active_reservation_drafts_for_document_runtime():
@@ -910,6 +1005,7 @@ class DocumentInstancePDFRetrieveAPIView(APIView):
 
         pdf_file = default_storage.open(instance.pdf_storage_path)
         response = FileResponse(pdf_file, content_type="application/pdf")
+        response["Cache-Control"] = "private, no-store, no-transform"
         response["Content-Disposition"] = f'inline; filename="{instance.template_key}-{id}.pdf"'
         return response
 

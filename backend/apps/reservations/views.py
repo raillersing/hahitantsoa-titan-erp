@@ -155,13 +155,31 @@ def active_reservation_drafts():
     )
 
 
+class ReservationDraftProformaRequestAPIView(APIView):
+    permission_classes = [IsAuthenticatedReservationDraftBoundary]
+    http_method_names = ["post", "options"]
+
+    @extend_schema(request=None, responses={200: ReservationDraftSerializer})
+    def post(self, request, pk):
+        from django.shortcuts import get_object_or_404
+
+        from apps.common.proforma_requests import ProformaRequestError, register_proforma_request
+
+        draft = get_object_or_404(active_reservation_drafts(), pk=pk)
+        try:
+            draft = register_proforma_request(draft=draft, actor=request.user)
+        except ProformaRequestError as error:
+            return Response({"detail": str(error)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(ReservationDraftSerializer(draft, context={"request": request}).data)
+
+
 class ReservationDraftListCreateAPIView(generics.ListCreateAPIView):
     http_method_names = ["get", "post", "head", "options"]
     permission_classes = [IsAuthenticatedReservationDraftBoundary]
     serializer_class = ReservationDraftSerializer
 
     def get_queryset(self):
-        qs = active_reservation_drafts()
+        qs = active_reservation_drafts().prefetch_related("document_instances")
         status_param = self.request.query_params.get("status")
         if status_param:
             qs = qs.filter(status=status_param)
@@ -533,6 +551,14 @@ class ReservationDraftDocumentPreviewAPIView(APIView):
             )
 
         draft = get_object_or_404(active_reservation_drafts(), pk=pk)
+        from apps.documents.authorization import DOCUMENT_BLOCKER_MESSAGES, document_action_blocker
+
+        blocker = document_action_blocker(draft, template_key)
+        if blocker:
+            return Response(
+                {"detail": DOCUMENT_BLOCKER_MESSAGES[blocker], "code": blocker},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         try:
             html_content = preview_reservation_draft_document_html(
                 reservation_draft=draft,
@@ -543,4 +569,8 @@ class ReservationDraftDocumentPreviewAPIView(APIView):
                 {"detail": str(error), "code": error.code},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        return HttpResponse(html_content, content_type="text/html; charset=utf-8")
+        return HttpResponse(
+            html_content,
+            content_type="text/html; charset=utf-8",
+            headers={"Cache-Control": "private, no-store, no-transform"},
+        )

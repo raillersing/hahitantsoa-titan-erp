@@ -744,7 +744,7 @@ describe("HahitantsoaEventDraftDetailPage", () => {
     expect(result.remainingNotes).toContain("Notes particulières: disposition spéciale");
   });
 
-  it("preserves the guest count while supporting custom services and item quantities in amendment studio", async () => {
+  it("changes the guest count while supporting custom services and item quantities in amendment studio", async () => {
     currentDraft = { ...DRAFT, status: "confirmed" };
     mockCreateAmendment.mockResolvedValue({
       amendment_request: { id: "amend-308", status: "applied", amendment_sequence: 2 },
@@ -767,9 +767,11 @@ describe("HahitantsoaEventDraftDetailPage", () => {
     fireEvent.change(reasonInput, { target: { value: "Avenant N°2: 308 convives et gazon synthétique" } });
     fireEvent.click(screen.getByRole("button", { name: /suivant →/i }));
 
-    // Step 2: guest count is preserved and the rental type remains modifiable.
+    // Step 2: guest count and rental type are both modifiable.
     expect(screen.getByText("2. Formule & Local")).toBeInTheDocument();
-    expect(screen.getByDisplayValue("250")).toHaveAttribute("readonly");
+    const guestInput = screen.getByDisplayValue("250");
+    expect(guestInput).not.toHaveAttribute("readonly");
+    fireEvent.change(guestInput, { target: { value: "308" } });
 
     const logisticsRadio = screen.getByLabelText("Location + logistique");
     fireEvent.click(logisticsRadio);
@@ -822,7 +824,7 @@ describe("HahitantsoaEventDraftDetailPage", () => {
           changed_service_notes: expect.stringContaining("Sol en gazon synthétique"),
         }),
       );
-      expect(mockCreateAmendment.mock.calls[0][1]).not.toHaveProperty("changed_guest_count");
+      expect(mockCreateAmendment.mock.calls[0][1]).toHaveProperty("changed_guest_count", 308);
       expect(mockCreateAmendmentLine).toHaveBeenCalledWith(
         DRAFT.id,
         "amend-308",
@@ -1574,11 +1576,9 @@ describe("HahitantsoaEventDraftDetailPage", () => {
 
       const invoiceCard = screen.getByText("Facture Officielle").closest("div.rounded-xl")!;
       const previewBtn = invoiceCard.querySelector("button")!;
+      expect(previewBtn).toBeDisabled();
       fireEvent.click(previewBtn);
-
-      expect(await screen.findByText(/Aperçu verrouillé : ce dossier présente un solde restant/i)).toBeInTheDocument();
-      const printBtn = screen.getByTestId("preview-modal-print-button");
-      expect(printBtn).toBeDisabled();
+      expect(screen.queryByTestId("preview-modal-print-button")).not.toBeInTheDocument();
     });
 
     it("Lot 5: synchronise automatiquement les anomalies du retour dans Casse & Pertes avec les prix catalogue breakage_price", async () => {

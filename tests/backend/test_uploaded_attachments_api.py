@@ -86,6 +86,8 @@ def test_sensitive_user_can_upload_and_download_private_attachment(
     download = sensitive_client.get(f"{ATTACHMENTS_URL}{attachment.id}/download/")
     assert download.status_code == 200
     assert download["Content-Type"] == "application/pdf"
+    assert download["Cache-Control"] == "private, no-store, no-transform"
+    assert download["X-Content-Type-Options"] == "nosniff"
     assert b"%PDF-1.7" in b"".join(download.streaming_content)
 
 
@@ -115,6 +117,36 @@ def test_attachment_can_link_a_hahitantsoa_event_and_its_customer(
     attachment = UploadedAttachment.objects.get(pk=response.json()["id"])
     assert attachment.customer_id == customer.id
     assert attachment.hahitantsoa_event_draft_id == event_draft.id
+
+
+def test_customer_library_includes_event_only_attachment(
+    sensitive_client, customer, tmp_path, settings
+):
+    settings.MEDIA_ROOT = tmp_path
+    start_at = timezone.now().replace(microsecond=0)
+    event_draft = HahitantsoaEventDraft.objects.create(
+        customer=customer,
+        event_name="Pièce jointe dossier seul",
+        start_at=start_at,
+        end_at=start_at + timedelta(hours=2),
+    )
+    response = sensitive_client.post(
+        ATTACHMENTS_URL,
+        {
+            "hahitantsoa_event_draft_id": str(event_draft.id),
+            "category": "Bordereau virement",
+            "file": _pdf_file(),
+        },
+    )
+    assert response.status_code == 201
+    attachment_id = response.json()["id"]
+    customer_files = sensitive_client.get(f"{ATTACHMENTS_URL}?customer_id={customer.id}")
+    dossier_files = sensitive_client.get(
+        f"{ATTACHMENTS_URL}?hahitantsoa_event_draft_id={event_draft.id}"
+    )
+    assert customer_files.status_code == dossier_files.status_code == 200
+    assert attachment_id in [item["id"] for item in customer_files.json()]
+    assert attachment_id in [item["id"] for item in dossier_files.json()]
 
 
 def test_attachment_upload_rejects_mismatched_file_signature(
@@ -176,3 +208,47 @@ def test_customer_attachment_can_be_uploaded_listed_and_soft_deleted(
     assert deleted.status_code == 204
     assert sensitive_client.get(f"{ATTACHMENTS_URL}?customer_id={customer.id}").json() == []
     assert UploadedAttachment.objects.get(pk=attachment_id).is_deleted is True
+
+
+def test_global_attachment_library_is_paginated_and_scope_filtered(
+    sensitive_client, customer, reservation_draft, tmp_path, settings
+):
+    settings.MEDIA_ROOT = tmp_path
+    for label, scope in (
+        ("Client document", {}),
+        ("Titan document", {"reservation_draft_id": str(reservation_draft.id)}),
+        ("Deleted document", {}),
+    ):
+        response = sensitive_client.post(
+            ATTACHMENTS_URL,
+            {
+                "customer_id": str(customer.id),
+                "category": "Autre",
+                "label": label,
+                "file": _pdf_file(),
+                **scope,
+            },
+        )
+        assert response.status_code == 201
+        if label == "Deleted document":
+            sensitive_client.delete(f"{ATTACHMENTS_URL}{response.json()['id']}/")
+
+    url = f"{ATTACHMENTS_URL}library/"
+    response = sensitive_client.get(url, {"limit": 1})
+    assert response.status_code == 200
+    assert response["Cache-Control"] == "private, no-store"
+    assert response.json()["count"] == 2
+    assert len(response.json()["results"]) == 1
+    titan = sensitive_client.get(url, {"scope": "titan", "search": "Titan"}).json()
+    assert titan["count"] == 1
+    assert titan["results"][0]["customer_name"] == customer.display_name
+    assert titan["results"][0]["dossier_reference"] == reservation_draft.public_reference
+    assert "file" not in titan["results"][0]
+    assert sensitive_client.get(url, {"scope": "customer"}).json()["count"] == 1
+    assert sensitive_client.get(url, {"scope": "hahitantsoa"}).json()["count"] == 0
+
+
+def test_global_attachment_library_rejects_non_sensitive_actor(client, django_user_model):
+    user = django_user_model.objects.create_user(username="attachment-library-denied")
+    client.force_login(user)
+    assert client.get(f"{ATTACHMENTS_URL}library/").status_code == 403
