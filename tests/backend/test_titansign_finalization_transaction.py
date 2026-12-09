@@ -59,7 +59,7 @@ from apps.signatures.finalization_transaction import (
 )
 from apps.signatures.fields import SignatureField
 from apps.signatures.frozen_policy_binding import frozen_policy_digest
-from apps.signatures.lifecycle import SignatureLifecycleError
+from apps.signatures.lifecycle import RequestState, SignatureLifecycleError
 from apps.signatures.policies import SignaturePolicySnapshot, SignatureRoleRule
 from apps.signatures.models import (
     SignatureRequest, SignatureParticipant, SignatureSession,
@@ -71,7 +71,8 @@ from apps.signatures.outbox_store import (
 )
 from apps.signatures.native_visual_record import stage_native_visual_record
 from apps.signatures.request_issuance import (
-    ParticipantIdentity, issue_signature_request, request_uniqueness_statement,
+    ParticipantIdentity, close_signature_request, issue_signature_request,
+    request_uniqueness_statement,
 )
 from apps.signatures.session_issuance import cancel_native_session, issue_native_session
 from apps.signatures.native_visual_submission import VERSION, parse_visual_submission
@@ -155,6 +156,34 @@ try:
     request.refresh_from_db()
     assert request.state == 'ready'
     assert not SignatureSession.objects.exists()
+    close_args = dict(
+        tenant_id=request.tenant_id, request_id=request.pk, revision_id=request.revision_id,
+        document_sha256=request.document_sha256, policy_sha256=request.policy_sha256,
+    )
+    # Closing a request cancels every live session, including across rollback.
+    with transaction.atomic():
+        issued = issue_native_session(**session_args)
+        try:
+            close_signature_request(**close_args, target=RequestState.EXPIRED)
+        except SignatureLifecycleError as exc:
+            assert exc.code == 'signature_request_expiry_invalid'
+        else:
+            raise AssertionError('Unexpired request expired')
+        close_signature_request(**close_args, target=RequestState.CANCELLED)
+        request.refresh_from_db()
+        assert request.state == 'cancelled'
+        assert SignatureSession.objects.get(pk=issued.scope.session_id).state == 'cancelled'
+        try:
+            issue_native_session(**session_args)
+        except SignatureLifecycleError:
+            pass
+        else:
+            raise AssertionError('Session issued for closed request')
+        transaction.set_rollback(True)
+    request.refresh_from_db()
+    assert request.state == 'ready'
+    assert not SignatureSession.objects.exists()
+
     # Abandon a real issued session and require a different one on retry.
     with transaction.atomic():
         abandoned = issue_native_session(**session_args)
@@ -266,6 +295,20 @@ try:
                 assert not SignatureSession.objects.filter(participant=participants[1]).exists()
                 transaction.set_rollback(True)
             assert SignatureEvidenceEnvelope.objects.filter(pk=scope.session_id).exists()
+
+    # Closing an unfinished request preserves every consumed session and evidence.
+    for target in (RequestState.CANCELLED, RequestState.DECLINED):
+        with transaction.atomic():
+            close_signature_request(**close_args, target=target)
+            request.refresh_from_db()
+            assert request.state == target.value
+            assert SignatureSession.objects.filter(state='consumed').count() == 2
+            assert SignatureConsumptionReceipt.objects.count() == 2
+            assert SignatureRecord.objects.count() == 2
+            assert SignatureEvidenceEnvelope.objects.count() == 2
+            transaction.set_rollback(True)
+        request.refresh_from_db()
+        assert request.state == 'in_progress'
 
     binding = FinalizationBinding(
         request.tenant_id, request.pk, request.revision_id, request.document_sha256,
@@ -571,6 +614,15 @@ try:
         else:
             raise AssertionError('Completed request accepted a new finalization')
     assert count() == 1
+    with transaction.atomic():
+        try:
+            close_signature_request(**close_args, target=RequestState.CANCELLED)
+        except SignatureLifecycleError:
+            pass
+        else:
+            raise AssertionError('Completed request cancelled')
+        request.refresh_from_db()
+        assert request.state == 'completed'
 
     def apply_projection(event, alias):
         assert alias == 'default'

@@ -17,10 +17,12 @@ from django.utils import timezone
 from apps.signatures.frozen_policy_binding import frozen_policy_digest
 from apps.signatures.lifecycle import (
     RequestState,
+    SessionState,
     SignatureLifecycleError,
     require_request_transition,
+    require_session_transition,
 )
-from apps.signatures.models import SignatureParticipant, SignatureRequest
+from apps.signatures.models import SignatureParticipant, SignatureRequest, SignatureSession
 from apps.signatures.policies import SignaturePolicySnapshot
 
 _IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,128}")
@@ -143,3 +145,82 @@ def issue_signature_request(
         request.state = target.value
         request.save(using=using, update_fields=["state"])
     return request
+
+
+def close_signature_request(
+    *,
+    tenant_id: UUID,
+    request_id: UUID,
+    revision_id: UUID,
+    document_sha256: str,
+    policy_sha256: str,
+    target: RequestState,
+    using: str = "default",
+) -> None:
+    """Close a non-finalized candidate and invalidate every live session.
+
+    Authorization, audit and business revision locking are the trusted caller's
+    duties. Consumed sessions and all evidence remain unchanged. This is not a
+    business cancellation, legal revocation or deletion of a signed contract.
+    """
+    db = connections[using]
+    if db.vendor != "postgresql" or not db.in_atomic_block:
+        raise SignatureLifecycleError("signature_transaction_required")
+    if (
+        any(
+            not isinstance(value, UUID) or not value.int
+            for value in (tenant_id, request_id, revision_id)
+        )
+        or any(
+            not isinstance(value, str) or not _DIGEST.fullmatch(value)
+            for value in (document_sha256, policy_sha256)
+        )
+        or not isinstance(target, RequestState)
+        or target not in (RequestState.CANCELLED, RequestState.DECLINED, RequestState.EXPIRED)
+    ):
+        raise SignatureLifecycleError(_ERROR)
+    with transaction.atomic(using=using):
+        _lock_revision_scope(db, tenant_id, revision_id)
+        requests = SignatureRequest.objects.using(using)
+        try:
+            request = requests.select_for_update().get(
+                pk=request_id,
+                tenant_id=tenant_id,
+                revision_id=revision_id,
+                document_sha256=document_sha256,
+                policy_sha256=policy_sha256,
+            )
+        except SignatureRequest.DoesNotExist:
+            raise SignatureLifecycleError(_ERROR) from None
+        current = RequestState(request.state)
+        require_request_transition(current, target)
+        participants = list(
+            SignatureParticipant.objects.using(using)
+            .select_for_update()
+            .filter(request=request)
+            .order_by("position")
+        )
+        sessions = SignatureSession.objects.using(using)
+        live = list(
+            sessions.select_for_update()
+            .filter(
+                participant_id__in=[row.pk for row in participants],
+                state__in=(SessionState.CREATED.value, SessionState.ACTIVE.value),
+            )
+            .order_by("pk")
+        )
+        now = timezone.now()
+        if now < request.created_at or any(now < session.created_at for session in live):
+            raise SignatureLifecycleError("signature_session_clock_invalid")
+        if (now >= request.expires_at) != (target == RequestState.EXPIRED):
+            raise SignatureLifecycleError("signature_request_expiry_invalid")
+        for session in live:
+            state = SessionState(session.state)
+            next_state = (
+                SessionState.EXPIRED if now >= session.expires_at else SessionState.CANCELLED
+            )
+            require_session_transition(state, next_state, now=now, expires_at=session.expires_at)
+            if sessions.filter(pk=session.pk, state=state.value).update(state=next_state.value) != 1:
+                raise SignatureLifecycleError(_ERROR)
+        if requests.filter(pk=request.pk, state=current.value).update(state=target.value) != 1:
+            raise SignatureLifecycleError(_ERROR)
