@@ -1,0 +1,38 @@
+# Préparation d’acceptation G0 et TS-002
+
+Document de travail pour décision. Les identifiants ADR ci-dessous renvoient aux propositions de 06_REFERENCES_ADR, indépendamment des numéros de lots. Les ADR déjà acceptés, DEC-009, la séparation Titan/Hahitantsoa, le versionnement SYNC, les quatre modes et le périmètre mono-entreprise Ergon restent applicables.
+
+| ID proposé | Décision et règle applicable | Alternative et risque | Recommandation et acceptation | Dépendance |
+|---|---|---|---|---|
+| TS-001 | Conserver le monolithe modulaire, ADR-002 | Service distribué, transactions et maintenance supplémentaires | Appliquer l’ADR accepté, sans nouvel arbitrage | Socle |
+| TS-002, TS-007, TS-014 | Séparer capture, fournisseur et format de preuve, ADR-007/009 | Format propriétaire unique ou repli silencieux, perte de preuve et de portabilité | Approuver l’interface de capacités, versionner les digests, tester les refus de substitution et de downgrade | Natif, Wacom, fournisseur |
+| TS-003, TS-004, TS-013 | Lier preuve et identité à la révision immuable, appliquer DEC-006/009 et SYNC | Marqueur seul, modification du PDF ou réutilisation d’une preuve | Accepter le contrat exact de preuve, séparer opérateur et signataire, vérifier historique et signature avant versement sur les deux volets | G2, G4 |
+| TS-005 | Isoler les preuves par entreprise en conservant l’ERP Ergon mono-entreprise, ADR-011 | Filtre frontend ou migration prématurée de tous les domaines | Valider les frontières et le rôle applicatif, tester les refus inter-tenant et la reprise | G1, SaaS dérivé |
+| TS-006 | Coffre privé et politique de conservation, ADR-007 | Exposer les octets sensibles en fiche ou détruire par défaut | Valider KMS et restaurabilité côté exploitation. Décision juridique distincte pour conservation, alternative et gel légal. Aucune purge sur la base du seul calcul d’éligibilité | Vault, G5 |
+| TS-008, TS-012 | Bridge local contrôlé et droits SDK vérifiés | Port exposé ou licence de redistribution supposée | Démontrer sécurité de transport, procédure d’installation et droits par écrit | G3, Wacom |
+| TS-009 | Scellement et vérification indépendants de la capture | Assimiler le dessin ou un hash à une signature cryptographique | Qualifier le document final, l’horodatage et la vérification après restauration | G5 |
+| TS-010 | Hors ligne préautorisé et réconciliation avant écriture opérationnelle, DEC-009 | Confirmation hors ligne sans disponibilité ni contrôle du rejeu | Conserver idempotence et vérité serveur, recette en déconnexion et après reprise | G5, offline |
+| TS-011 | Recherche biométrique isolée | Données réelles sans décision ou comparaison non étalonnée | Exiger validation juridique, données autorisées, jeu indépendant et contrôle humain | G6 |
+| TS-015 | API partenaire après stabilisation des contrats | Publication prématurée d’un contrat instable | Valider versionnement et support avant ouverture | G7 |
+
+Le propriétaire accepte le périmètre fonctionnel et les choix produit résiduels. Le référent juridique décide des conditions de traitement et de conservation. Une revue indépendante habilitée et la fusion humaine restent des transitions GitHub distinctes.
+
+## Contrat de montage du candidat #982
+
+- **AppConfig et migrations** : enregistrer l’application dans un environnement isolé seulement après les gates applicables. Vérifier le plan, le propriétaire du schéma et les grants d’un rôle applicatif non propriétaire. Pour 0002, prouver installation sur 0001 et mise à niveau, rollback sur échec et reprise en avant. Préserver les preuves et les triggers, sans réversion destructive.
+- **Transport** : monter explicitement les vues de capture employé derrière le périmètre et les permissions serveur existants. Vérifier authentification, CSRF, rattachement de l’opérateur et du tenant, puis lecture privée du PDF exact. Aucun branchement production dans le lot préparatoire.
+- **Émission et digest** : adopter explicitement le digest versionné côté émetteur avant session. Vérifier même demande, même révision, même politique et même document en émission, capture et finalisation. Les anciens digests opaques conservent leur sens. Tester divergence, replay, concurrence et rollback.
+- **Outbox** : conserver la transaction preuve–finalisation–événement. Réutiliser le store et sa lecture concurrente avant d’ajouter ordonnanceur ou consommateur. Le worker doit reprendre après crash, dédupliquer avec une clé stable, distinguer retry et échec terminal, réconcilier les événements et publier uniquement des métriques sans données de preuve. Tester crash avant/après validation, concurrence et absence de double projection. Aucun worker ni callback externe activé.
+
+## Qualification Wacom
+
+Références candidates de 04_VALIDATION : STU-430 et STU-540, STU-541 à qualifier séparément. Device Kit/STU bas niveau et SDK Signature commercial répondent à des périmètres distincts. Les références SDK JS, Windows, SigCaptX ou Sign Pro dans 02_TECHNICAL_SPEC sont des possibilités, pas une sélection ni des droits acquis.
+
+| Matrice | Contrôles | Preuve attendue |
+|---|---|---|
+| STU-430 / STU-540 / STU-541, chaque SKU séparément | OS, navigateur, firmware, driver, SDK et version, transport direct ou bridge, connexion, abandon, déconnexion et reconnexion | Essai physique avec versions et verdict par tuple |
+| Capture synthétique | Tracé, pertes d’événements, ordre, états d’erreur, reprise, latence, séparation des sessions et absence de logs sensibles | Tests automatisés. Pression et temps physiques restent à mesurer |
+| SDK commercial | SKU et canal de distribution, modèle de licence et BYOL, plateformes et volumes, durée, droit ERP/SaaS et redistribution | Document fournisseur expurgé et validation humaine |
+| Biométrie | Nature exacte des données, consentement et alternative, accès, conservation et suppression | Décision juridique avant toute donnée réelle |
+
+Informations minimales à demander : modèle/SKU exact et matériel disponible, OS/navigateur et firmware envisagés, produit/version SDK et accès d’évaluation, droits d’usage/redistribution écrits, opérateur et créneau de recette physique. Aucune preuve physique ou de redistribution acquise.
