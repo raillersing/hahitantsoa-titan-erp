@@ -160,7 +160,8 @@ def close_signature_request(
     """Close a non-finalized candidate and invalidate every live session.
 
     Authorization, audit and business revision locking are the trusted caller's
-    duties. Consumed sessions and all evidence remain unchanged. This is not a
+    duties. Acquire any business revision lock before this service, never after
+    the request row lock. Consumed sessions and all evidence remain unchanged. This is not a
     business cancellation, legal revocation or deletion of a signed contract.
     """
     db = connections[using]
@@ -220,7 +221,10 @@ def close_signature_request(
                 SessionState.EXPIRED if now >= session.expires_at else SessionState.CANCELLED
             )
             require_session_transition(state, next_state, now=now, expires_at=session.expires_at)
-            if sessions.filter(pk=session.pk, state=state.value).update(state=next_state.value) != 1:
+            updated = sessions.filter(pk=session.pk, state=state.value).update(
+                state=next_state.value
+            )
+            if updated != 1:
                 raise SignatureLifecycleError(_ERROR)
         if requests.filter(pk=request.pk, state=current.value).update(state=target.value) != 1:
             raise SignatureLifecycleError(_ERROR)

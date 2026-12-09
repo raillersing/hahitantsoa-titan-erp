@@ -184,6 +184,39 @@ try:
     assert request.state == 'ready'
     assert not SignatureSession.objects.exists()
 
+    # Expiry uses the server clock and atomically closes the outstanding challenge.
+    with transaction.atomic():
+        issued = issue_native_session(**session_args)
+        expired_at = timezone.now() - timedelta(seconds=1)
+        SignatureRequest.objects.filter(pk=request.pk).update(
+            created_at=expired_at - timedelta(seconds=1), expires_at=expired_at,
+        )
+        SignatureSession.objects.filter(pk=issued.scope.session_id).update(
+            created_at=expired_at - timedelta(seconds=1), expires_at=expired_at,
+        )
+        try:
+            close_signature_request(**close_args, target=RequestState.CANCELLED)
+        except SignatureLifecycleError as exc:
+            assert exc.code == 'signature_request_expiry_invalid'
+        else:
+            raise AssertionError('Expired request accepted cancellation')
+        close_signature_request(**close_args, target=RequestState.EXPIRED)
+        request.refresh_from_db()
+        assert request.state == 'expired'
+        assert SignatureSession.objects.get(pk=issued.scope.session_id).state == 'expired'
+        # Terminal requests no longer occupy the unique live slot.
+        replacement = issue_signature_request(
+            tenant_id=request.tenant_id, revision_id=request.revision_id,
+            document_sha256=request.document_sha256, frozen_policy=policy, page_count=1,
+            identities=tuple(ParticipantIdentity(role, role) for role in roles),
+        )
+        assert replacement.pk != request.pk and replacement.state == 'ready'
+        transaction.set_rollback(True)
+    request.refresh_from_db()
+    assert request.state == 'ready'
+    assert not SignatureSession.objects.exists()
+    assert SignatureRequest.objects.count() == 1
+
     # Abandon a real issued session and require a different one on retry.
     with transaction.atomic():
         abandoned = issue_native_session(**session_args)
