@@ -586,6 +586,23 @@ try:
                 cursor.execute(statement)
             require_evidence_append_only_guards(cursor, schema=schema)
     audit_table = primary.ops.quote_name(SignatureEvidenceAccessEvent._meta.db_table)
+    for unsafe_ddl in (
+        f'DROP TRIGGER ts_audit_append_only ON {audit_table}',
+        f'ALTER TABLE {audit_table} DISABLE TRIGGER ts_audit_append_only',
+        f'ALTER TABLE {audit_table} ENABLE REPLICA TRIGGER ts_audit_append_only',
+    ):
+        with transaction.atomic():
+            with primary.cursor() as cursor:
+                cursor.execute(unsafe_ddl)
+                try:
+                    require_evidence_append_only_guards(cursor, schema=schema)
+                except EvidencePrivilegeError as exc:
+                    assert 'guard attestation failed' in str(exc)
+                else:
+                    raise AssertionError('Unsafe audit guard was accepted')
+            transaction.set_rollback(True)
+        with primary.cursor() as cursor:
+            require_evidence_append_only_guards(cursor, schema=schema)
     for statement in (
         f'UPDATE {audit_table} SET outcome = outcome',
         f'DELETE FROM {audit_table}',
