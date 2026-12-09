@@ -8,16 +8,21 @@ import pytest
 
 
 def test_candidate_finalization_transaction_on_postgresql():
+    port = os.environ.get("TITANSIGN_TEST_POSTGRES_PORT", "5432")
     if (
         os.environ.get("POSTGRES_DB") != "titansign_ci_schema"
         or os.environ.get("POSTGRES_USER") != "titansign_ci"
         or os.environ.get("POSTGRES_HOST") != "localhost"
-        or os.environ.get("POSTGRES_PORT") != "5432"
+        or not port.isascii()
+        or not port.isdecimal()
+        or not 1 <= int(port) <= 65535
+        or os.environ.get("POSTGRES_PORT") != port
     ):
         pytest.skip("Requires dedicated TitanSign CI PostgreSQL")
     script = r"""
 import hashlib
 import json
+import os
 import sys
 from dataclasses import replace
 from datetime import timedelta
@@ -32,7 +37,7 @@ settings.configure(
     DATABASES={'default': {
         'ENGINE': 'django.db.backends.postgresql',
         'NAME': 'titansign_ci_schema', 'USER': 'titansign_ci',
-        'PASSWORD': 'titansign_ci', 'HOST': 'localhost', 'PORT': '5432',
+        'PASSWORD': 'titansign_ci', 'HOST': 'localhost', 'PORT': os.environ['POSTGRES_PORT'],
     }},
     USE_TZ=True,
 )
@@ -42,6 +47,7 @@ from django.db import DatabaseError, connection, transaction
 from django.utils import timezone
 from apps.documents.revision_integrity import ArtifactFingerprint
 from apps.signatures.challenge import verify_challenge
+from apps.signatures.outbox_executor import OutboxBatchResult, run_finalization_batch
 from apps.signatures.consent import ConsentAcceptance
 from apps.signatures.evidence_guards import (
     evidence_guard_statements, evidence_runtime_grant_statements,
@@ -704,9 +710,31 @@ try:
         assert projection_state() == (1, 'delivered')
         transaction.set_rollback(True)
     assert projection_state() == (0, 'pending')
-    assert _consume_verified_finalization_candidate(**consumer) == 'delivered'
-    assert projection_state() == (1, 'delivered')
-    assert _consume_verified_finalization_candidate(**consumer) is None
+    with transaction.atomic(), connection.cursor() as cursor:
+        cursor.execute(f'CREATE ROLE "{role_name}" NOLOGIN NOSUPERUSER')
+        cursor.execute(f'GRANT USAGE ON SCHEMA "{schema}" TO "{role_name}"')
+        for statement in (
+            *evidence_runtime_grant_statements(schema, role_name),
+            *outbox_runtime_grant_statements(schema, role_name),
+        ):
+            cursor.execute(statement)
+        for model in (SignatureRequest, SignatureParticipant, SignatureSession):
+            table = connection.ops.quote_name(model._meta.db_table)
+            cursor.execute(f'GRANT SELECT, UPDATE ON {table} TO "{role_name}"')
+        cursor.execute(f'GRANT SELECT, INSERT ON projection TO "{role_name}"')
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(f'SET ROLE "{role_name}"')
+        result = run_finalization_batch(**consumer, should_stop=lambda: False)
+        assert result == OutboxBatchResult(1, 0, 0)
+        assert projection_state() == (1, 'delivered')
+        result = run_finalization_batch(**consumer, should_stop=lambda: False)
+        assert result == OutboxBatchResult(0, 0, 0)
+    finally:
+        with connection.cursor() as cursor:
+            cursor.execute('RESET ROLE')
+            cursor.execute(f'DROP OWNED BY "{role_name}"')
+            cursor.execute(f'DROP ROLE "{role_name}"')
 finally:
     with connection.cursor() as cursor:
         cursor.execute('SET search_path TO public')
