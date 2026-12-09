@@ -30,6 +30,10 @@ Le propriétaire accepte le périmètre fonctionnel et les choix produit résidu
 - **Outbox PostgreSQL et livraison au moins une fois**. Conserver l’identifiant d’événement stable et une déduplication persistante côté consommateur. L’écriture métier et son marqueur doivent partager la transaction. La présence de Redis pour la disponibilité ERP ne démontre pas l’existence d’un worker Celery. Aucun réglage Celery, import Celery ou lancement de worker identifié sur #982 et #983. Recommander un consommateur PostgreSQL isolé pour les projections locales. Décider séparément du transport si une livraison à un processus externe est requise.
 - **Activation progressive**. Ergon reste le périmètre initial et le SaaS commercial un dérivé ultérieur. Les quatre modes, les preuves historiques et les révisions sont conservés. Qualifier d’abord le montage isolé, puis demander la décision explicite d’activation et les revues GitHub. Les preuves Wacom, les droits SDK et la décision juridique sur la biométrie restent distincts.
 
+### Décisions acquises et validations restantes
+
+Le propriétaire a accepté l’identité fondée sur les UUID de proposition et de document sous réserve de validation technique, le service commun pour quatre modes, la conservation du snapshot sauf annulation explicite, la projection PostgreSQL-first et la recette runtime isolée derrière ses gates. L’orientation de coordination a également été acceptée. [Décision du propriétaire](https://github.com/raillersing/hahitantsoa-titan-erp/issues/975#issuecomment-7558382827). La matrice fonctionnelle A/B par type, rôle et activité, les droits SDK, la qualification matérielle et l’autorisation juridique restent des sujets distincts. Aucune attribution ERP/SYNC ni clôture de G0 n’est déduite de ces décisions.
+
 ## Arbitrages fonctionnels A/B qui conditionnent l’émetteur
 
 | Décision | Recommandation |
@@ -52,3 +56,11 @@ Références candidates de 04_VALIDATION : STU-430 et STU-540, STU-541 à qualif
 | Biométrie | Nature exacte des données, consentement et alternative, accès, conservation et suppression | Décision juridique avant toute donnée réelle |
 
 Informations minimales à demander : modèle/SKU exact et matériel disponible, OS/navigateur et firmware envisagés, produit/version SDK et accès d’évaluation, droits d’usage/redistribution écrits, opérateur et créneau de recette physique. Aucune preuve physique ou de redistribution acquise.
+
+### Préflight SDK sur poste de qualification
+
+- **STU USB**. Utiliser un SKU et un firmware identifiés. Vérifier au poste, sur origine HTTPS de recette, WebAssembly et WebHID avant d’essayer le SDK JavaScript v3. Tester le refus d’autorisation du périphérique, la déconnexion et la reprise sans changement silencieux de mode. L’utilisation du SDK JavaScript exige une licence valide. [Wacom SDK JavaScript](https://developer-docs.wacom.com/docs/sdk-for-signature/javascript/overview/) · [Licences](https://developer-docs.wacom.com/docs/sdk-for-signature/licensing/)
+- **STU distant**. Traiter STU-430V, STU-540 en mode série et STU-541 comme des configurations distinctes. Vérifier le chemin exact du périphérique sur le poste avant la recette. Le STU-541 utilise TLS et ne prend pas en charge le mode série. [Wacom STU SDK](https://developer-docs.wacom.com/docs/stu-sdk/overview/)
+- **SDK de bas niveau**. Le Device Kit propose un accès STU Windows et Linux sous accord de licence. Vérifier séparément les droits de redistribution du binaire retenu avant toute distribution ERP ou SaaS. [Wacom Device Kit](https://developer-docs.wacom.com/docs/overview/device-kit/overview/)
+
+Preuves à relever sans exporter de capture biométrique ni de clé de licence : SKU, firmware, versions OS et navigateur, SDK, transport, résultats connexion/annulation/reprise et référence écrite aux droits applicables. Statut matériel **NOT RUN**.
