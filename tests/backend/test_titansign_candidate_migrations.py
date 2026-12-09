@@ -148,8 +148,40 @@ try:
         transaction.set_rollback(True)
     assert not SignatureRequest.objects.filter(pk=issued.pk).exists()
     assert not SignatureRequestPolicy.objects.exists()
-    issued = issue_erp_request(**options)
-    assert load_request_policy(tenant_id=request.tenant_id, request_id=issued.pk) == (policy, 1)
+    role = 'ts_policy_app_' + uuid4().hex
+    with transaction.atomic(), connection.cursor() as cursor:
+        cursor.execute(f'CREATE ROLE "{role}" NOLOGIN NOSUPERUSER')
+        cursor.execute(f'GRANT USAGE ON SCHEMA "{schema}" TO "{role}"')
+        cursor.execute(
+            'GRANT SELECT, INSERT, UPDATE (state) ON signatures_signaturerequest '
+            f'TO "{role}"'
+        )
+        cursor.execute(f'GRANT SELECT, INSERT ON signatures_signatureparticipant TO "{role}"')
+        cursor.execute(f'GRANT SELECT, INSERT ON signatures_signaturerequestpolicy TO "{role}"')
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(f'SET ROLE "{role}"')
+        issued = issue_erp_request(**options)
+        assert load_request_policy(tenant_id=request.tenant_id, request_id=issued.pk) == (policy, 1)
+        for statement in (
+            'UPDATE signatures_signaturerequestpolicy SET payload = payload',
+            'DELETE FROM signatures_signaturerequestpolicy',
+            'TRUNCATE signatures_signaturerequestpolicy',
+            'ALTER TABLE signatures_signaturerequestpolicy DISABLE TRIGGER ts_policy_append_only',
+            "UPDATE signatures_signaturerequest SET policy_sha256 = repeat('0', 64)",
+        ):
+            try:
+                with transaction.atomic(), connection.cursor() as cursor:
+                    cursor.execute(statement)
+            except DatabaseError as exc:
+                assert exc.__cause__.sqlstate == '42501'
+            else:
+                raise AssertionError('Restricted role exceeded snapshot privileges')
+    finally:
+        with connection.cursor() as cursor:
+            cursor.execute('RESET ROLE')
+            cursor.execute(f'DROP OWNED BY "{role}"')
+            cursor.execute(f'DROP ROLE "{role}"')
     for tenant_id, request_id in ((uuid4(), issued.pk), (request.tenant_id, request.pk)):
         try:
             load_request_policy(tenant_id=tenant_id, request_id=request_id)
