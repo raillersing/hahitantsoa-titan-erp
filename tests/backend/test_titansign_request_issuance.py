@@ -35,13 +35,15 @@ settings.configure(
 )
 import django
 django.setup()
-from django.db import connection, transaction
+from django.db import IntegrityError, connection, connections, transaction
 from apps.signatures.fields import SignatureField
 from apps.signatures.frozen_policy_binding import frozen_policy_digest
 from apps.signatures.lifecycle import SignatureLifecycleError
 from apps.signatures.models import SignatureRequest, SignatureParticipant
 from apps.signatures.policies import SignaturePolicySnapshot, SignatureRoleRule
-from apps.signatures.request_issuance import ParticipantIdentity, issue_signature_request
+from apps.signatures.request_issuance import (
+    ParticipantIdentity, issue_signature_request, request_uniqueness_statement,
+)
 
 schema = 'ts_issue_' + uuid4().hex
 with connection.cursor() as cursor:
@@ -53,6 +55,8 @@ try:
     with connection.schema_editor() as editor:
         editor.create_model(SignatureRequest)
         editor.create_model(SignatureParticipant)
+    with connection.cursor() as cursor:
+        cursor.execute(request_uniqueness_statement(schema))
     policy = SignaturePolicySnapshot(
         'contract', 1, 'v1', 300,
         (SignatureRoleRule('client', frozenset({'native'})),
@@ -106,6 +110,57 @@ try:
         request = issue_signature_request(**args)
     assert SignatureRequest.objects.get(pk=request.pk).state == 'ready'
     assert SignatureParticipant.objects.count() == 2
+    with transaction.atomic():
+        try:
+            issue_signature_request(**args)
+        except SignatureLifecycleError as exc:
+            assert exc.code == 'signature_request_already_active'
+        else:
+            raise AssertionError('Duplicate request accepted')
+        try:
+            with transaction.atomic():
+                SignatureRequest.objects.create(
+                    tenant_id=request.tenant_id, revision_id=request.revision_id,
+                    document_sha256=request.document_sha256, policy_sha256=request.policy_sha256,
+                    created_at=request.created_at, expires_at=request.expires_at, state='ready',
+                )
+        except IntegrityError as exc:
+            assert exc.__cause__.diag.constraint_name == 'ts_one_live_request_per_revision'
+        else:
+            raise AssertionError('Direct duplicate row accepted')
+    assert SignatureRequest.objects.count() == 1
+
+    # Independent connections: both attempt the same new revision concurrently.
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    barrier = Barrier(2)
+    race_args = args | {'revision_id': uuid4()}
+    def worker():
+        try:
+            with connections['default'].cursor() as cursor:
+                cursor.execute('SET search_path TO ' + schema)
+                cursor.execute('SET statement_timeout TO 5000')
+            barrier.wait(timeout=10)
+            try:
+                with transaction.atomic():
+                    issue_signature_request(**race_args)
+                return 'created'
+            except SignatureLifecycleError as exc:
+                return exc.code
+        finally:
+            connections.close_all()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(worker) for _ in range(2)]
+        outcomes = [future.result(timeout=15) for future in futures]
+    assert sorted(outcomes) == ['created', 'signature_request_already_active']
+    assert SignatureRequest.objects.filter(revision_id=race_args['revision_id']).count() == 1
+    assert SignatureParticipant.objects.filter(
+        request__revision_id=race_args['revision_id']
+    ).count() == 2
+    # A separate tenant with the same revision UUID has independent scope.
+    with transaction.atomic():
+        issue_signature_request(**(args | {'tenant_id': uuid4()}))
+    assert SignatureRequest.objects.filter(revision_id=request.revision_id).count() == 2
 finally:
     with connection.cursor() as cursor:
         cursor.execute('SET search_path TO public')

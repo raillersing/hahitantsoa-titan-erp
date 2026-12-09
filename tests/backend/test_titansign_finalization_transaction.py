@@ -70,7 +70,9 @@ from apps.signatures.outbox_store import (
     outbox_guard_statements, outbox_runtime_grant_statements, stage_outbox_candidate,
 )
 from apps.signatures.native_visual_record import stage_native_visual_record
-from apps.signatures.request_issuance import ParticipantIdentity, issue_signature_request
+from apps.signatures.request_issuance import (
+    ParticipantIdentity, issue_signature_request, request_uniqueness_statement,
+)
 from apps.signatures.session_issuance import cancel_native_session, issue_native_session
 from apps.signatures.native_visual_submission import VERSION, parse_visual_submission
 
@@ -91,6 +93,8 @@ try:
             SignatureConsumptionReceipt, SignatureRecord, SignatureEvidenceEnvelope,
         ):
             editor.create_model(model)
+    with connection.cursor() as cursor:
+        cursor.execute(request_uniqueness_statement(schema))
 
     class Keys:
         def active_key(self, tenant_id):
