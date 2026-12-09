@@ -340,6 +340,7 @@ def build_reservation_draft_commercial_document_context(
     *,
     reservation_draft: ReservationDraft,
     template_key: str,
+    selected_lines=None,
 ) -> CommercialDocumentContext:
     template_definition = get_document_template_definition(template_key)
     if template_definition is None:
@@ -348,7 +349,11 @@ def build_reservation_draft_commercial_document_context(
             code=UNKNOWN_COMMERCIAL_DOCUMENT_TEMPLATE_KEY,
         )
 
-    active_lines = _active_reservation_draft_lines(reservation_draft=reservation_draft)
+    active_lines = (
+        _active_reservation_draft_lines(reservation_draft=reservation_draft)
+        if selected_lines is None
+        else tuple(selected_lines)
+    )
 
     return CommercialDocumentContext(
         template=CommercialDocumentTemplateContext.from_definition(template_definition),

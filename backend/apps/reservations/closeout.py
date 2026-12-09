@@ -341,55 +341,20 @@ def validate_reservation_closeable(*, reservation_draft: ReservationDraft) -> li
         if not return_ops:
             blockers.append("return_operation_missing")
 
-    # Commercial invoicing and settlement completeness
-    if reservation_draft.total_amount > Decimal("0.00"):
-        total_invoiced = sum(
-            (
-                inv.amount
-                for inv in invoices
-                if inv.invoice_status != BillingInvoiceStatus.CANCELLED
-            ),
-            Decimal("0.00"),
-        )
-        if total_invoiced < reservation_draft.total_amount:
-            blockers.append(
-                f"commercial_invoicing_incomplete:{reservation_draft.total_amount - total_invoiced}"
-            )
+    from apps.logistics.amendment_corrections import _physical_dispatch_snapshot
 
-        total_settled = sum(
-            (
-                inv.settlement.amount
-                for inv in invoices
-                if hasattr(inv, "settlement") and inv.invoice_status == BillingInvoiceStatus.SETTLED
-            ),
-            Decimal("0.00"),
-        ) + sum(
-            (
-                sum((i.paid_amount for i in inv.installments.all()), Decimal("0.00"))
-                for inv in invoices
-                if inv.installments.exists() and inv.invoice_status == BillingInvoiceStatus.SETTLED
-            ),
-            Decimal("0.00"),
-        )
-        if total_settled < reservation_draft.total_amount:
-            blockers.append(
-                f"commercial_settlement_incomplete:{reservation_draft.total_amount - total_settled}"
-            )
-
-    pending_payments = reservation_draft.payments.filter(
-        payment_status=PaymentStatus.PENDING
-    ).count()
-    if pending_payments > 0:
-        blockers.append(f"payments_pending_resolution:{pending_payments}")
-
-    from apps.billing.services import (
-        RESERVATION_FINANCIAL_CLOSEOUT_COHERENT,
-        compute_reservation_financial_closeout_summary,
+    has_prior_dispatch, net_dispatched = _physical_dispatch_snapshot(
+        scope="titan", draft=reservation_draft
     )
+    if has_prior_dispatch and net_dispatched:
+        blockers.append(f"unreturned_dispatched_stock:{sum(net_dispatched.values())}")
 
-    financial = compute_reservation_financial_closeout_summary(reservation_draft)
-    if financial.coherence_status != RESERVATION_FINANCIAL_CLOSEOUT_COHERENT:
-        blockers.append(f"financial_closeout_incoherent:{financial.coherence_detail}")
+    # Common net financial closeout coherence across Titan & Hahitantsoa (F05)
+    from apps.billing.services import collect_dossier_financial_closeout_blockers
+
+    blockers.extend(
+        collect_dossier_financial_closeout_blockers(scope="titan", draft=reservation_draft)
+    )
 
     return blockers
 
@@ -430,7 +395,7 @@ def closeout_reservation_draft(
         return _summary_from_snapshot(existing_closeout.summary_snapshot, replayed=True)
 
     # ponytail: lock only the dependent rows that can change closeout eligibility.
-    from apps.billing.models import BillingInvoice
+    from apps.billing.models import BillingCreditNote, BillingInvoice, BillingRefundObligation
     from apps.inventory.models import (
         InventoryCautionRefundObligation,
         InventoryDamageLossExcessReceivable,
@@ -451,8 +416,31 @@ def closeout_reservation_draft(
     InventoryDamageLossExcessReceivable.objects.select_for_update().filter(
         settlement_execution__settlement__return_operation__reservation_draft=locked_draft
     ).exists()
-    BillingInvoice.objects.select_for_update().filter(reservation_draft=locked_draft).exists()
-    Payment.objects.select_for_update().filter(reservation_draft=locked_draft).exists()
+    locked_invoice_ids = list(
+        BillingInvoice.objects.select_for_update()
+        .filter(reservation_draft=locked_draft)
+        .order_by("pk")
+        .values_list("pk", flat=True)
+    )
+    if locked_invoice_ids:
+        list(
+            BillingCreditNote.objects.select_for_update()
+            .filter(invoice_id__in=locked_invoice_ids)
+            .order_by("pk")
+            .values_list("pk", flat=True)
+        )
+    list(
+        BillingRefundObligation.objects.select_for_update()
+        .filter(reservation_draft=locked_draft)
+        .order_by("pk")
+        .values_list("pk", flat=True)
+    )
+    list(
+        Payment.objects.select_for_update()
+        .filter(reservation_draft=locked_draft)
+        .order_by("pk")
+        .values_list("pk", flat=True)
+    )
 
     blockers = validate_reservation_closeable(reservation_draft=locked_draft)
     if blockers:

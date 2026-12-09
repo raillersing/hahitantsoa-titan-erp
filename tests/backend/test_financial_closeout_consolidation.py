@@ -203,7 +203,7 @@ def test_full_closeout_lifecycle_invoice_settle_refund_cashbox(
     assert summary.total_cashbox_out == Decimal("7000.00")
     assert summary.net_balance == Decimal("0.00")
     assert summary.coherence_status == RESERVATION_FINANCIAL_CLOSEOUT_COHERENT
-    assert summary.total_paid >= summary.total_settled
+    assert summary.total_paid == Decimal("7000.00")
     assert summary.total_refunded <= summary.total_paid
     assert summary.total_refunded <= summary.total_invoiced
 

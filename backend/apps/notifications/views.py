@@ -133,14 +133,14 @@ class PaymentReminderDispatchCreateAPIView(APIView):
             )
         reservation = (
             ReservationDraft.objects.select_related("customer")
-            .filter(id=reservation_id, is_deleted=False)
+            .filter(id=reservation_id, is_deleted=False, customer__is_deleted=False)
             .first()
             if reservation_id
             else None
         )
         event = (
             HahitantsoaEventDraft.objects.select_related("customer")
-            .filter(id=hahitantsoa_id, is_deleted=False)
+            .filter(id=hahitantsoa_id, is_deleted=False, customer__is_deleted=False)
             .first()
             if hahitantsoa_id
             else None
@@ -155,12 +155,31 @@ class PaymentReminderDispatchCreateAPIView(APIView):
             hahitantsoa_event_draft=event,
             reminder_key=serializer.validated_data["reminder_key"],
         )
-        return Response(self._response_payload(dispatch), status=status.HTTP_201_CREATED)
+        return self._response(dispatch, status_code=status.HTTP_201_CREATED)
 
     @staticmethod
-    def _response_payload(dispatch):
+    def _response(dispatch, *, status_code=status.HTTP_200_OK):
+        # Reload to avoid returning an old customer or payment snapshot after preparation.
+        dispatch.refresh_from_db()
+        draft = dispatch.reservation_draft or dispatch.hahitantsoa_event_draft
+        if draft.is_deleted or draft.customer.is_deleted:
+            return Response(
+                {"detail": "Business draft not found."}, status=status.HTTP_404_NOT_FOUND
+            )
         reminder = build_payment_reminder_for_dispatch(dispatch=dispatch)
-        return {
+        current_url = reminder.whatsapp_url or ""
+        if dispatch.message != reminder.message or dispatch.whatsapp_url != current_url:
+            return Response(
+                {
+                    "detail": (
+                        "Ce rappel n'est plus à jour. Préparez un nouveau rappel "
+                        "depuis le dossier avant tout envoi."
+                    ),
+                    "code": "payment_reminder_stale",
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        payload = {
             **PaymentReminderDispatchSerializer(dispatch).data,
             "reminder": {
                 "business_scope": reminder.business_scope,
@@ -181,6 +200,7 @@ class PaymentReminderDispatchCreateAPIView(APIView):
                 "whatsapp_available": reminder.whatsapp_url is not None,
             },
         }
+        return Response(payload, status=status_code)
 
 
 class PaymentReminderDispatchDetailAPIView(APIView):
@@ -198,4 +218,4 @@ class PaymentReminderDispatchDetailAPIView(APIView):
             ),
             pk=id,
         )
-        return Response(PaymentReminderDispatchCreateAPIView._response_payload(dispatch))
+        return PaymentReminderDispatchCreateAPIView._response(dispatch)

@@ -1,5 +1,14 @@
 from django.urls import path
 
+from apps.documents.contract_scan_views import (
+    AmendmentContractProposalAPIView,
+    AmendmentPaperApplicationAPIView,
+    ContractScanReviewAPIView,
+    ContractScanTargetsAPIView,
+    ContractWorkflowAPIView,
+    InitialContractProposalAPIView,
+    InitialPaperApplicationAPIView,
+)
 from apps.documents.views import (
     DocumentInstanceConvertToContractAPIView,
     DocumentInstanceListAPIView,
@@ -23,14 +32,55 @@ from apps.documents.views import (
     TitanProformaDraftPreviewAPIView,
     UploadedAttachmentDetailAPIView,
     UploadedAttachmentDownloadAPIView,
+    UploadedAttachmentLibraryAPIView,
     UploadedAttachmentListCreateAPIView,
 )
 
 urlpatterns = [
     path(
+        "contract-scans/<str:scope>/<uuid:dossier_id>/workflow/",
+        ContractWorkflowAPIView.as_view(),
+        name="contract-workflow",
+    ),
+    path(
+        "contract-scans/<str:scope>/<uuid:dossier_id>/prepare-initial/",
+        InitialContractProposalAPIView.as_view(),
+        name="contract-scan-prepare-initial",
+    ),
+    path(
+        "contract-scans/<str:scope>/<uuid:dossier_id>/prepare-amendment/",
+        AmendmentContractProposalAPIView.as_view(),
+        name="contract-scan-prepare-amendment",
+    ),
+    path(
+        "contract-scans/<str:scope>/<uuid:dossier_id>/<uuid:proposal_id>/apply-amendment/",
+        AmendmentPaperApplicationAPIView.as_view(),
+        name="contract-scan-apply-amendment",
+    ),
+    path(
+        "contract-scans/<str:scope>/<uuid:dossier_id>/<uuid:proposal_id>/apply-initial/",
+        InitialPaperApplicationAPIView.as_view(),
+        name="contract-scan-apply-initial",
+    ),
+    path(
+        "contract-scans/<str:scope>/<uuid:dossier_id>/targets/",
+        ContractScanTargetsAPIView.as_view(),
+        name="contract-scan-targets",
+    ),
+    path(
+        "contract-scans/<str:scope>/<uuid:dossier_id>/<uuid:proposal_id>/<uuid:attachment_id>/",
+        ContractScanReviewAPIView.as_view(),
+        name="contract-scan-review",
+    ),
+    path(
         "attachments/",
         UploadedAttachmentListCreateAPIView.as_view(),
         name="uploaded-attachment-list-create",
+    ),
+    path(
+        "attachments/library/",
+        UploadedAttachmentLibraryAPIView.as_view(),
+        name="uploaded-attachment-library",
     ),
     path(
         "attachments/<uuid:id>/",

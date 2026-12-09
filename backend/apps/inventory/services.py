@@ -9,6 +9,7 @@ from django.db.models import Sum
 from django.utils import timezone
 
 from apps.audit.services import record_audit_event_on_commit
+from apps.documents.authorization import DOCUMENT_BLOCKER_MESSAGES, document_action_blocker
 from apps.documents.excess_receivable import build_excess_receivable_invoice_context
 from apps.documents.models import DocumentInstance, DocumentInstanceStatus
 from apps.identity.authorization import require_logistics_operator_actor
@@ -70,15 +71,52 @@ def issue_delivery_note_stock(
 ) -> tuple[InventoryStockMovement, ...]:
     """Create the physical outbound movements exactly once for an emitted delivery note."""
     require_logistics_operator_actor(actor=actor)
+    from apps.documents.operational_revision import lock_operational_document_revision
     from apps.hahitantsoa.models import HahitantsoaEventDraftLine
     from apps.reservations.models import ReservationDraftLine
 
+    effective = lock_operational_document_revision(document_instance)
     document = DocumentInstance.objects.select_for_update().get(pk=document_instance.pk)
     if document.document_type != "delivery_note":
         raise InventoryStockMovementError(
             "Stock can only be issued from a delivery note.",
             code="stock_issue_requires_delivery_note",
         )
+
+    if document.reservation_draft_id is not None and document.hahitantsoa_event_draft_id is None:
+        draft = document.reservation_draft
+        required_template = "titan.delivery_note.v1"
+    elif document.hahitantsoa_event_draft_id is not None and document.reservation_draft_id is None:
+        draft = document.hahitantsoa_event_draft
+        required_template = "hahitantsoa.delivery_note.v1"
+    else:
+        raise InventoryStockMovementError(
+            "A delivery note must be linked to one reservation or event.",
+            code="stock_issue_source_missing",
+        )
+    if document.template_key != required_template:
+        raise InventoryStockMovementError(
+            "Le bon de livraison ne correspond pas au périmètre du dossier.",
+            code="stock_issue_document_scope_mismatch",
+        )
+    if (
+        document.status not in (DocumentInstanceStatus.GENERATED, DocumentInstanceStatus.ISSUED)
+        or document.pdf_generated_at is None
+        or not document.pdf_storage_path
+        or not document.pdf_content_checksum
+    ):
+        raise InventoryStockMovementError(
+            "Le bon de livraison doit être émis en PDF avant la sortie de stock.",
+            code="stock_issue_requires_issued_delivery_note",
+        )
+    if draft.is_deleted:
+        raise InventoryStockMovementError(
+            "Le dossier est supprimé.",
+            code="document_requires_confirmed_reservation",
+        )
+    blocker = document_action_blocker(draft, document.template_key)
+    if blocker:
+        raise InventoryStockMovementError(DOCUMENT_BLOCKER_MESSAGES[blocker], code=blocker)
 
     if logistics_event is not None:
         expected_template = (
@@ -102,6 +140,21 @@ def issue_delivery_note_stock(
                 "Le bon de livraison ne correspond pas à l'événement logistique.",
                 code="stock_issue_source_mismatch",
             )
+    if effective is not None and document.effective_contract_application_id != effective.pk:
+        previous = tuple(
+            InventoryStockMovement.objects.filter(
+                document_instance=document,
+                movement_type=InventoryStockMovementType.OUTBOUND_DELIVERY,
+            ).order_by("created_at", "id")
+        )
+        if previous:
+            return previous
+        raise InventoryStockMovementError(
+            "Le bon de livraison appartient à une ancienne version contractuelle.",
+            code="stale_operational_document_revision",
+        )
+
+    if logistics_event is not None:
         lines = tuple(
             logistics_event.item_lines.select_related("inventory_item").order_by("created_at", "id")
         )
@@ -1004,6 +1057,25 @@ def _validate_return_operation_delivery_scope(
             code="dossier_already_closed",
         )
 
+    # Always lock the owning dossier first so concurrent corrective returns and
+    # delivery-note-scoped final returns serialize in deterministic lock order.
+    if return_operation.reservation_draft_id is not None:
+        from apps.reservations.models import ReservationDraft
+
+        ReservationDraft.objects.select_for_update().get(pk=return_operation.reservation_draft_id)
+        dossier_return_filter = {
+            "return_operation__reservation_draft": return_operation.reservation_draft
+        }
+    else:
+        from apps.hahitantsoa.models import HahitantsoaEventDraft
+
+        HahitantsoaEventDraft.objects.select_for_update().get(
+            pk=return_operation.hahitantsoa_event_draft_id
+        )
+        dossier_return_filter = {
+            "return_operation__hahitantsoa_event_draft": return_operation.hahitantsoa_event_draft
+        }
+
     if document is not None:
         document = DocumentInstance.objects.select_for_update().get(pk=document.pk)
         if document.document_type != "delivery_note" or document.status not in {
@@ -1026,27 +1098,16 @@ def _validate_return_operation_delivery_scope(
             document_instance=document,
             movement_type=InventoryStockMovementType.OUTBOUND_DELIVERY,
         )
+    elif return_operation.reservation_draft_id is not None:
+        outbound_movements = InventoryStockMovement.objects.filter(
+            reservation_draft=return_operation.reservation_draft,
+            movement_type=InventoryStockMovementType.OUTBOUND_DELIVERY,
+        )
     else:
-        if return_operation.reservation_draft_id is not None:
-            from apps.reservations.models import ReservationDraft
-
-            ReservationDraft.objects.select_for_update().get(
-                pk=return_operation.reservation_draft_id
-            )
-            outbound_movements = InventoryStockMovement.objects.filter(
-                reservation_draft=return_operation.reservation_draft,
-                movement_type=InventoryStockMovementType.OUTBOUND_DELIVERY,
-            )
-        else:
-            from apps.hahitantsoa.models import HahitantsoaEventDraft
-
-            HahitantsoaEventDraft.objects.select_for_update().get(
-                pk=return_operation.hahitantsoa_event_draft_id
-            )
-            outbound_movements = InventoryStockMovement.objects.filter(
-                hahitantsoa_event_draft=return_operation.hahitantsoa_event_draft,
-                movement_type=InventoryStockMovementType.OUTBOUND_DELIVERY,
-            )
+        outbound_movements = InventoryStockMovement.objects.filter(
+            hahitantsoa_event_draft=return_operation.hahitantsoa_event_draft,
+            movement_type=InventoryStockMovementType.OUTBOUND_DELIVERY,
+        )
 
     if event is not None:
         if (
@@ -1094,21 +1155,61 @@ def _validate_return_operation_delivery_scope(
         .exclude(return_operation=return_operation)
     )
     if document is not None:
-        prior_returns = prior_returns.filter(return_operation__document_instance=document)
+        scoped_prior_returns = prior_returns.filter(return_operation__document_instance=document)
     else:
-        if return_operation.reservation_draft_id:
-            prior_returns = prior_returns.filter(
-                return_operation__reservation_draft=return_operation.reservation_draft
-            )
-        else:
-            prior_returns = prior_returns.filter(
-                return_operation__hahitantsoa_event_draft=return_operation.hahitantsoa_event_draft
-            )
-    if prior_returns.exists():
+        scoped_prior_returns = prior_returns.filter(**dossier_return_filter)
+    locked_prior_lines = list(scoped_prior_returns)
+    corrective_return_op_ids = (
+        set(
+            InventoryReturnOperation.objects.filter(
+                pk__in={line.return_operation_id for line in locked_prior_lines},
+                logistics_event__correction_kind="corrective_return",
+            ).values_list("pk", flat=True)
+        )
+        if locked_prior_lines
+        else set()
+    )
+    if any(line.return_operation_id not in corrective_return_op_ids for line in locked_prior_lines):
         raise InventoryStockMovementError(
             "Un retour complet a déjà été validé pour cette sortie.",
             code=RETURN_OPERATION_QUANTITY_EXCEEDED,
         )
+
+    # Always account for dossier-level validated SYNC-04 corrective returns (whose
+    # document_instance is None) even when validating a delivery-note-scoped final return,
+    # preventing phantom stock creation / double reintegration (F04).
+    dossier_corrective_op_ids = set(
+        InventoryReturnOperation.objects.filter(
+            status=InventoryReturnOperationStatus.VALIDATED,
+            logistics_event__correction_kind="corrective_return",
+            **(
+                {"reservation_draft": return_operation.reservation_draft}
+                if return_operation.reservation_draft_id
+                else {"hahitantsoa_event_draft": return_operation.hahitantsoa_event_draft}
+            ),
+        )
+        .exclude(pk=return_operation.pk)
+        .values_list("pk", flat=True)
+    )
+    corrective_lines = (
+        list(
+            InventoryReturnOperationLine.objects.select_for_update().filter(
+                return_operation_id__in=dossier_corrective_op_ids,
+                inventory_item_id__in=outbound_by_item,
+            )
+        )
+        if dossier_corrective_op_ids
+        else []
+    )
+
+    remaining_outbound_by_item = dict(outbound_by_item)
+    for corrective_line in corrective_lines:
+        item_id = corrective_line.inventory_item_id
+        remaining = remaining_outbound_by_item.get(item_id, 0) - corrective_line.expected_quantity
+        if remaining <= 0:
+            remaining_outbound_by_item.pop(item_id, None)
+        else:
+            remaining_outbound_by_item[item_id] = remaining
 
     requested_by_item: dict[object, int] = {}
     for line in lines:
@@ -1119,14 +1220,14 @@ def _validate_return_operation_delivery_scope(
         )
 
     for item_id, requested_quantity in requested_by_item.items():
-        outbound_quantity = outbound_by_item.get(item_id, 0)
+        outbound_quantity = remaining_outbound_by_item.get(item_id, 0)
         if outbound_quantity <= 0 or requested_quantity != outbound_quantity:
             raise InventoryStockMovementError(
                 "Le retour doit qualifier intégralement chaque quantité livrée.",
                 code=RETURN_OPERATION_QUANTITY_EXCEEDED,
             )
 
-    if set(requested_by_item) != set(outbound_by_item):
+    if set(requested_by_item) != set(remaining_outbound_by_item):
         raise InventoryStockMovementError(
             "Le retour doit inclure tous les articles livrés.",
             code=RETURN_OPERATION_QUANTITY_EXCEEDED,

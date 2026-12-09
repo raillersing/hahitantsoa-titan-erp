@@ -233,15 +233,15 @@ def apply_hahitantsoa_event_draft_amendment_request(
         )
         if locked_request.status == "applied":
             return HahitantsoaEventDraftAmendmentRequestResult(amendment_request=locked_request)
+        if locked_event_draft.contract_revision_proposals.exists():
+            raise ReservationLifecycleStateError(
+                "Un avenant versionné doit être proposé et signé avant application.",
+                code="signed_amendment_required",
+            )
         if locked_request.changed_start_at is not None or locked_request.changed_end_at is not None:
             raise ReservationLifecycleStateError(
                 "Les dates du dossier ne peuvent pas être modifiées par avenant.",
                 code="amendment_date_change_forbidden",
-            )
-        if locked_request.changed_guest_count is not None:
-            raise ReservationLifecycleStateError(
-                "Le nombre de convives ne peut pas être modifié par avenant.",
-                code="amendment_guest_count_change_forbidden",
             )
         if (
             locked_event_draft.logistics_events.filter(
@@ -370,6 +370,7 @@ def apply_hahitantsoa_event_draft_amendment_request(
             "changed_rental_type",
             "changed_space_rental_amount",
             "changed_duration_option",
+            "changed_guest_count",
             "changed_venue_name",
             "changed_location_details",
             "changed_notes",
@@ -382,12 +383,10 @@ def apply_hahitantsoa_event_draft_amendment_request(
         if locked_request.changed_service_notes is not None:
             locked_event_draft.service_notes = locked_request.changed_service_notes
 
-        # F09: If duration option changed, recalculate space_rental_amount
-        # only if no explicit space_rental_amount was provided.
-        if (
-            locked_request.changed_duration_option
-            and locked_request.changed_space_rental_amount is None
-        ):
+        # Recalculate the venue price when duration or guests change, unless negotiated.
+        guest_count_changed = locked_request.changed_guest_count is not None
+        needs_repricing = locked_request.changed_duration_option or guest_count_changed
+        if needs_repricing and locked_request.changed_space_rental_amount is None:
             locked_event_draft.space_rental_amount = calculate_space_rental_amount(
                 terms=get_hahitantsoa_commercial_terms(),
                 guest_count=locked_event_draft.guest_count,
@@ -893,14 +892,21 @@ def assert_hahitantsoa_event_draft_mutable(*, event_draft: HahitantsoaEventDraft
 def get_hahitantsoa_event_draft_amendment_preflight(
     *,
     event_draft: HahitantsoaEventDraft,
+    corrective: bool = False,
 ) -> HahitantsoaEventDraftAmendmentPreflight:
     active_line_count = len(_active_hahitantsoa_event_draft_lines(event_draft=event_draft))
     blockers: list[str] = []
 
     if not _is_confirmed(event_draft=event_draft):
         blockers.append("draft_not_confirmed_for_amendment")
-    elif timezone.localdate() > timezone.localtime(event_draft.start_at).date():
-        blockers.append("amendment_deadline_passed")
+    else:
+        from apps.hahitantsoa.closeout import is_hahitantsoa_event_closed
+
+        if is_hahitantsoa_event_closed(event_draft.pk):
+            blockers.append("event_already_closed")
+        deadline = event_draft.end_at if corrective else event_draft.start_at
+        if timezone.localdate() > timezone.localtime(deadline).date():
+            blockers.append("amendment_deadline_passed")
 
     return HahitantsoaEventDraftAmendmentPreflight(
         event_draft_id=str(event_draft.id),
@@ -930,6 +936,7 @@ def create_hahitantsoa_event_draft_amendment_request(
     changed_location_details: str = "",
     changed_service_notes: str | None = None,
     changed_notes: str = "",
+    corrective: bool = False,
 ) -> HahitantsoaEventDraftAmendmentRequestResult:
     capture_reservation_sensitive_actor_attribution(actor=actor)
 
@@ -941,11 +948,6 @@ def create_hahitantsoa_event_draft_amendment_request(
                 "Les dates du dossier ne peuvent pas être modifiées par avenant.",
                 code="amendment_date_change_forbidden",
             )
-        if changed_guest_count is not None:
-            raise ReservationLifecycleStateError(
-                "Le nombre de convives ne peut pas être modifié par avenant.",
-                code="amendment_guest_count_change_forbidden",
-            )
 
         if locked_event_draft.is_deleted:
             raise ReservationLifecycleStateError(
@@ -953,7 +955,9 @@ def create_hahitantsoa_event_draft_amendment_request(
                 code="soft_deleted_draft",
             )
 
-        preflight = get_hahitantsoa_event_draft_amendment_preflight(event_draft=locked_event_draft)
+        preflight = get_hahitantsoa_event_draft_amendment_preflight(
+            event_draft=locked_event_draft, corrective=corrective
+        )
         if not preflight.can_amend:
             raise ReservationLifecycleStateError(
                 "Hahitantsoa event draft amendment request preflight failed: "
@@ -1122,6 +1126,16 @@ def mark_hahitantsoa_event_draft_contract_signed(
                 code="missing_contract_document_truth",
             )
         latest_contract = contract_docs[-1]
+        from apps.documents.contract_revision_application import require_bound_initial_application
+
+        try:
+            require_bound_initial_application(
+                scope="hahitantsoa", draft=locked_event_draft, document=latest_contract
+            )
+        except ValueError as error:
+            raise ReservationLifecyclePrerequisiteError(
+                str(error), code="bound_contract_application_required"
+            ) from error
         if latest_contract.valid_until is not None and latest_contract.valid_until < timezone.now():
             raise ReservationLifecyclePrerequisiteError(
                 "Le délai de validité du contrat est expiré.",
@@ -1378,29 +1392,9 @@ def confirm_hahitantsoa_event_draft(
         if discharge.pdf_storage_path is None:
             generate_document_instance_pdf(document_instance=discharge, actor=actor)
 
-        checklist = (
-            DocumentInstance.objects.filter(
-                hahitantsoa_event_draft=confirmed_event_draft,
-                template_key="hahitantsoa.preparation_sheet.v1",
-            )
-            .order_by("created_at", "id")
-            .first()
-        )
-        if checklist is None:
-            checklist = create_document_instance_from_hahitantsoa_event_draft(
-                event_draft=confirmed_event_draft,
-                template_key="hahitantsoa.preparation_sheet.v1",
-                actor=actor,
-                notes="Checking de passation généré automatiquement lors de la confirmation.",
-            )
-        if checklist.status == DocumentInstanceStatus.PREPARED:
-            generate_hahitantsoa_event_draft_document_instance_html(
-                event_draft=confirmed_event_draft,
-                document_instance_id=checklist.id,
-                actor=actor,
-            )
-        if checklist.pdf_storage_path is None:
-            generate_document_instance_pdf(document_instance=checklist, actor=actor)
+        from apps.documents.services import ensure_hahitantsoa_preparation_document
+
+        ensure_hahitantsoa_preparation_document(event_draft=confirmed_event_draft, actor=actor)
         _schedule_confirmation_success_audit(
             event_draft=confirmed_event_draft,
             actor=actor,

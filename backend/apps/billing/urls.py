@@ -1,10 +1,13 @@
 from django.urls import path
 
 from .views import (
+    BillingAmendmentRefundObligationCreateAPIView,
     BillingCreditNoteCancelAPIView,
     BillingCreditNoteListCreateAPIView,
     BillingCreditNoteRetrieveAPIView,
     BillingInstallmentAllocateAPIView,
+    BillingInvoiceAmendmentCorrectionAPIView,
+    BillingInvoiceAmendmentCreditNoteAPIView,
     BillingInvoiceCancelAPIView,
     BillingInvoiceCorrectAPIView,
     BillingInvoiceInstallmentCreateAPIView,
@@ -65,5 +68,20 @@ urlpatterns = [
         "invoices/<uuid:id>/credit-notes/<uuid:credit_note_id>/cancel/",
         BillingCreditNoteCancelAPIView.as_view(),
         name="billing-invoice-credit-note-cancel",
+    ),
+    path(
+        "amendment-refund-obligations/",
+        BillingAmendmentRefundObligationCreateAPIView.as_view(),
+        name="billing-amendment-refund-obligation-create",
+    ),
+    path(
+        "invoices/<uuid:id>/amendment-credit-notes/",
+        BillingInvoiceAmendmentCreditNoteAPIView.as_view(),
+        name="billing-invoice-amendment-credit-note",
+    ),
+    path(
+        "invoices/<uuid:id>/amendment-correction/",
+        BillingInvoiceAmendmentCorrectionAPIView.as_view(),
+        name="billing-invoice-amendment-correction",
     ),
 ]

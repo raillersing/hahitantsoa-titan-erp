@@ -7,7 +7,11 @@ from django.core.exceptions import ValidationError
 from django.db import models
 
 from apps.common.models import AuditableModel, TimestampedModel, UUIDModel
-from apps.documents.models import DocumentInstance, DocumentInstanceStatus
+from apps.documents.models import (
+    ContractRevisionApplication,
+    DocumentInstance,
+    DocumentInstanceStatus,
+)
 from apps.hahitantsoa.models import HahitantsoaEventDraft
 from apps.inventory.models import InventoryDamageLossExcessReceivable
 from apps.payments.models import CONFIRMED_PAYMENT_STATUS_VALUES, Payment
@@ -78,6 +82,20 @@ class BillingInvoice(UUIDModel, TimestampedModel, AuditableModel):
     )
     notes = models.TextField(blank=True)
     number = models.CharField(max_length=64, unique=True, null=True, blank=True)
+    corrected_invoice = models.ForeignKey(
+        "self",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="correction_invoices",
+    )
+    contract_revision_application = models.ForeignKey(
+        ContractRevisionApplication,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="correction_billing_invoices",
+    )
 
     class Meta:
         ordering = ["-issued_at", "-created_at", "id"]
@@ -107,6 +125,17 @@ class BillingInvoice(UUIDModel, TimestampedModel, AuditableModel):
                     )
                 ),
                 name="billing_invoice_status_markers_consistent",
+            ),
+            models.UniqueConstraint(
+                fields=["corrected_invoice", "contract_revision_application"],
+                condition=(
+                    models.Q(
+                        corrected_invoice__isnull=False,
+                        contract_revision_application__isnull=False,
+                    )
+                    & ~models.Q(invoice_status=BillingInvoiceStatus.CANCELLED)
+                ),
+                name="billing_invoice_unique_correction_per_amendment",
             ),
         ]
 
@@ -398,13 +427,37 @@ class BillingInstallmentAllocation(UUIDModel, TimestampedModel, AuditableModel):
 class BillingRefundObligationStatus(models.TextChoices):
     PENDING = "pending", "pending"
     EXECUTED = "executed", "executed"
+    SUPERSEDED = "superseded", "superseded"
 
 
 class BillingRefundObligation(UUIDModel, TimestampedModel, AuditableModel):
     invoice = models.OneToOneField(
         BillingInvoice,
+        null=True,
+        blank=True,
         on_delete=models.PROTECT,
         related_name="refund_obligation",
+    )
+    reservation_draft = models.ForeignKey(
+        ReservationDraft,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="amendment_refund_obligations",
+    )
+    hahitantsoa_event_draft = models.ForeignKey(
+        HahitantsoaEventDraft,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="amendment_refund_obligations",
+    )
+    contract_revision_application = models.OneToOneField(
+        ContractRevisionApplication,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="amendment_refund_obligation",
     )
     refund_amount = models.DecimalField(max_digits=12, decimal_places=2)
     document_instance = models.OneToOneField(
@@ -427,6 +480,22 @@ class BillingRefundObligation(UUIDModel, TimestampedModel, AuditableModel):
         on_delete=models.SET_NULL,
         related_name="+",
     )
+    superseded_at = models.DateTimeField(null=True, blank=True)
+    superseded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+    )
+    superseded_by_application = models.ForeignKey(
+        ContractRevisionApplication,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="superseded_refund_obligations",
+    )
+    superseded_reason = models.TextField(blank=True)
     notes = models.TextField(blank=True)
 
     class Meta:
@@ -440,17 +509,57 @@ class BillingRefundObligation(UUIDModel, TimestampedModel, AuditableModel):
             ),
             models.CheckConstraint(
                 condition=(
+                    models.Q(
+                        invoice__isnull=False,
+                        contract_revision_application__isnull=True,
+                        reservation_draft__isnull=True,
+                        hahitantsoa_event_draft__isnull=True,
+                    )
+                    | (
+                        models.Q(
+                            invoice__isnull=True,
+                            contract_revision_application__isnull=False,
+                        )
+                        & (
+                            models.Q(
+                                reservation_draft__isnull=False,
+                                hahitantsoa_event_draft__isnull=True,
+                            )
+                            | models.Q(
+                                reservation_draft__isnull=True,
+                                hahitantsoa_event_draft__isnull=False,
+                            )
+                        )
+                    )
+                ),
+                name="billing_refund_obligation_source_consistent",
+            ),
+            models.CheckConstraint(
+                condition=(
                     (
                         models.Q(status=BillingRefundObligationStatus.PENDING)
                         & models.Q(executed_at__isnull=True)
                         & models.Q(executed_by__isnull=True)
                         & models.Q(document_instance__isnull=True)
+                        & models.Q(superseded_at__isnull=True)
+                        & models.Q(superseded_by__isnull=True)
+                        & models.Q(superseded_by_application__isnull=True)
                     )
                     | (
                         models.Q(status=BillingRefundObligationStatus.EXECUTED)
                         & models.Q(executed_at__isnull=False)
                         & models.Q(executed_by__isnull=False)
                         & models.Q(document_instance__isnull=False)
+                        & models.Q(superseded_at__isnull=True)
+                        & models.Q(superseded_by__isnull=True)
+                        & models.Q(superseded_by_application__isnull=True)
+                    )
+                    | (
+                        models.Q(status=BillingRefundObligationStatus.SUPERSEDED)
+                        & models.Q(executed_at__isnull=True)
+                        & models.Q(executed_by__isnull=True)
+                        & models.Q(document_instance__isnull=True)
+                        & models.Q(superseded_at__isnull=False)
                     )
                 ),
                 name="billing_refund_obligation_status_markers_consistent",
@@ -460,6 +569,28 @@ class BillingRefundObligation(UUIDModel, TimestampedModel, AuditableModel):
     def clean(self) -> None:
         if self.refund_amount is None or self.refund_amount <= 0:
             raise ValidationError({"refund_amount": "Refund amount must be greater than zero."})
+        if self.reservation_draft_id and self.hahitantsoa_event_draft_id:
+            raise ValidationError(
+                "A refund obligation cannot reference both Titan and Hahitantsoa."
+            )
+        if self.invoice_id and self.contract_revision_application_id:
+            raise ValidationError(
+                "A refund obligation cannot link both an invoice and a contract amendment."
+            )
+        if self.invoice_id and (self.reservation_draft_id or self.hahitantsoa_event_draft_id):
+            raise ValidationError(
+                "Invoice-linked refund obligations must not set a direct dossier reference."
+            )
+        if self.contract_revision_application_id and not (
+            self.reservation_draft_id or self.hahitantsoa_event_draft_id
+        ):
+            raise ValidationError(
+                "Amendment refund obligations require a single owning dossier reference."
+            )
+        if not self.invoice_id and not self.contract_revision_application_id:
+            raise ValidationError(
+                "A refund obligation requires an invoice or an applied contract revision."
+            )
         if (
             self.document_instance_id
             and self.document_instance.status != DocumentInstanceStatus.GENERATED
@@ -488,6 +619,20 @@ class BillingCreditNote(UUIDModel, TimestampedModel, AuditableModel):
         on_delete=models.PROTECT,
         related_name="credit_notes",
     )
+    contract_revision_application = models.ForeignKey(
+        ContractRevisionApplication,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="billing_credit_notes",
+    )
+    document_instance = models.OneToOneField(
+        DocumentInstance,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="billing_credit_note",
+    )
     amount = models.DecimalField(max_digits=12, decimal_places=2)
     reason = models.TextField()
     status = models.CharField(
@@ -514,6 +659,14 @@ class BillingCreditNote(UUIDModel, TimestampedModel, AuditableModel):
             models.CheckConstraint(
                 condition=models.Q(amount__gt=Decimal("0.00")),
                 name="billing_credit_note_amount_positive",
+            ),
+            models.UniqueConstraint(
+                fields=["invoice", "contract_revision_application"],
+                condition=(
+                    models.Q(contract_revision_application__isnull=False)
+                    & ~models.Q(status=BillingCreditNoteStatus.CANCELLED)
+                ),
+                name="billing_credit_note_unique_per_invoice_amendment",
             ),
             models.CheckConstraint(
                 condition=(
