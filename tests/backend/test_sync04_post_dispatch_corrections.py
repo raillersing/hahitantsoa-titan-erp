@@ -33,8 +33,12 @@ from apps.inventory.models import (
     InventoryStockMovementType,
 )
 from apps.inventory.services import (
+    RETURN_OPERATION_QUANTITY_EXCEEDED,
+    InventoryStockMovementError,
+    create_inventory_return_operation,
     create_inventory_stock_movement,
     get_current_inventory_stock,
+    validate_inventory_return_operation,
 )
 from apps.logistics.amendment_corrections import (
     AMENDMENT_LOGISTICS_DOSSIER_CLOSED,
@@ -769,3 +773,89 @@ def test_full_breakage_corrective_return_idor_and_closeout_unreturned_blocker(
 
         blockers = validate_hahitantsoa_event_closeable(event_draft=draft)
     assert "unreturned_dispatched_stock:6" in blockers
+
+
+@pytest.mark.parametrize("scope", ["titan", "hahitantsoa"])
+def test_delivery_note_scoped_final_return_deducts_corrective_return_and_blocks_phantom_stock(
+    scope, django_user_model
+):
+    """F04 stock truth: DN-scoped final return deducts SYNC-04 corrective returns cleanly."""
+    actor = _make_user(django_user_model, f"dn-ret-{scope}")
+    chairs = _make_item("Chaise", total_quantity=20, unit_price=Decimal("5000.00"), actor=actor)
+    draft, owner = _make_dossier(scope, actor=actor)
+    _set_dossier_lines(scope, draft, [(chairs, 10)])
+
+    now = timezone.now()
+    dn = DocumentInstance.objects.create(
+        **owner,
+        customer=draft.customer,
+        template_key=f"{scope}.delivery_note.v1",
+        template_version="v1",
+        template_label="Bon de livraison",
+        business_scope=scope,
+        document_type="delivery_note",
+        status="generated",
+        pdf_generated_at=now,
+        pdf_storage_path=f"documents/{scope}/dn-{uuid4().hex[:6]}.pdf",
+        pdf_content_checksum="d" * 64,
+    )
+    create_inventory_stock_movement(
+        actor=actor,
+        inventory_item=chairs,
+        document_instance=dn,
+        movement_type=InventoryStockMovementType.OUTBOUND_DELIVERY,
+        quantity=10,
+        source_label=f"document_instance:{dn.pk}",
+        notes="Sortie initiale BL",
+        **owner,
+    )
+    assert get_current_inventory_stock(inventory_item_id=chairs.id) == 10
+
+    # V2 reduces chairs 10 -> 8; SYNC-04 corrective return brings back 2 conforming (stock 10 -> 12)
+    apps = _apply_revisions(scope, draft, owner, actor, count=2)
+    amendment = apps[-1]
+    _set_dossier_lines(scope, draft, [(chairs, 8)])
+    execute_corrective_return_for_amendment(
+        scope=scope,
+        dossier_id=draft.pk,
+        application_id=amendment.pk,
+        actor=actor,
+        lines=[{"inventory_item_id": chairs.id, "conforming_quantity": 2, "breakage_quantity": 0}],
+    )
+    assert get_current_inventory_stock(inventory_item_id=chairs.id) == 12
+
+    # Attempting DN-scoped final return for original 10 chairs MUST fail (would create phantom +2)
+    bad_final = create_inventory_return_operation(
+        actor=actor,
+        document_instance=dn,
+        lines=[
+            {
+                "inventory_item_id": chairs.id,
+                "expected_quantity": 10,
+                "conforming_quantity": 10,
+                "breakage_quantity": 0,
+            }
+        ],
+        **owner,
+    )
+    with pytest.raises(InventoryStockMovementError) as exc_over:
+        validate_inventory_return_operation(return_operation=bad_final, actor=actor)
+    assert exc_over.value.code == RETURN_OPERATION_QUANTITY_EXCEEDED
+    assert get_current_inventory_stock(inventory_item_id=chairs.id) == 12
+
+    # Validating DN-scoped final return for exact remaining 8 chairs succeeds (stock 12 -> 20)
+    ok_final = create_inventory_return_operation(
+        actor=actor,
+        document_instance=dn,
+        lines=[
+            {
+                "inventory_item_id": chairs.id,
+                "expected_quantity": 8,
+                "conforming_quantity": 8,
+                "breakage_quantity": 0,
+            }
+        ],
+        **owner,
+    )
+    validate_inventory_return_operation(return_operation=ok_final, actor=actor)
+    assert get_current_inventory_stock(inventory_item_id=chairs.id) == 20

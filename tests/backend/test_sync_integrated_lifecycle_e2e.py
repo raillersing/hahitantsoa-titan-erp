@@ -84,6 +84,7 @@ from apps.inventory.services import (
 )
 from apps.logistics.amendment_corrections import (
     AMENDMENT_LOGISTICS_INVOICE_REGULARIZATION_REQUIRED,
+    AMENDMENT_LOGISTICS_OPEN_INVOICE_UNSETTLED,
     AMENDMENT_LOGISTICS_REQUIRES_FULL_PAYMENT,
     AMENDMENT_LOGISTICS_RETURN_DETAILS_REQUIRED,
     execute_complementary_outbound_for_amendment,
@@ -105,7 +106,7 @@ from apps.logistics.services import (
 from apps.payments.models import Payment, PaymentKind, PaymentMethod
 from apps.payments.services import record_confirmed_deposit
 from apps.reservations.closeout import closeout_reservation_draft
-from apps.reservations.confirmation import confirm_reservation_draft
+from apps.reservations.confirmation import ReservationLifecycleStateError, confirm_reservation_draft
 from apps.reservations.models import ReservationDraft, ReservationDraftLine
 
 pytestmark = pytest.mark.django_db
@@ -671,16 +672,13 @@ def test_real_integrated_sync_lifecycle_v1_v2_v3_and_closeout(
     else:
         closeout = closeout_hahitantsoa_event_draft(event_draft=draft, actor=actor)
         assert closeout.closeout_status == "closed"
-        closed_req = _prepare_hahitantsoa_request(
-            draft=draft,
-            actor=actor,
-            reason="Tentative post-clôture",
-            lines=[(chairs, v2_chairs_qty)],
-            corrective=True,
-        )
-        with pytest.raises(ValueError, match="not eligible"):
-            prepare_hahitantsoa_corrective_amendment(
-                dossier_id=draft.pk, request_id=closed_req.pk, actor=actor
+        with pytest.raises(ReservationLifecycleStateError, match="event_already_closed"):
+            _prepare_hahitantsoa_request(
+                draft=draft,
+                actor=actor,
+                reason="Tentative post-clôture",
+                lines=[(chairs, v2_chairs_qty)],
+                corrective=True,
             )
 
 
@@ -787,7 +785,7 @@ def test_real_integrated_upward_amendment_f03_payment_and_supplementary_invoice_
     assert exc_inv.value.code == AMENDMENT_LOGISTICS_INVOICE_REGULARIZATION_REQUIRED
     assert InventoryStockMovement.objects.filter(**owner).count() == moves_before
 
-    # 3. Issue and settle supplementary corrective invoice (200,000 Ar) -> outbound now succeeds!
+    # 3. Issue supplementary corrective invoice (OPEN) -> STILL blocked until settled!
     corr = issue_amendment_invoice_correction(
         invoice_id=v1_invoice.pk, application_id=v2_receipt.pk, actor=actor
     )
@@ -795,6 +793,14 @@ def test_real_integrated_upward_amendment_f03_payment_and_supplementary_invoice_
     assert corr.correction_invoice is not None
     assert corr.correction_invoice.amount == Decimal("200000.00")
     assert corr.correction_invoice.number
+    with pytest.raises(LogisticsServiceError) as exc_open:
+        execute_complementary_outbound_for_amendment(
+            scope=scope, dossier_id=draft.pk, application_id=v2_receipt.pk, actor=actor
+        )
+    assert exc_open.value.code == AMENDMENT_LOGISTICS_OPEN_INVOICE_UNSETTLED
+    assert InventoryStockMovement.objects.filter(**owner).count() == moves_before
+
+    # 4. Settle supplementary corrective invoice (200,000 Ar) -> outbound now succeeds!
     settle_billing_invoice(invoice=corr.correction_invoice, payment=extra_pay, actor=actor)
 
     out_res = execute_complementary_outbound_for_amendment(
@@ -887,6 +893,10 @@ def test_concurrent_v3_amendment_versus_v2_refund_execution_is_strictly_serializ
             actor=actor,
         )
     v2_obligation = BillingRefundObligation.objects.get(contract_revision_application=v2_rec)
+    # Issue V2 credit note so the fiscal ledger reflects V2 cleanly before racing V3 vs V2 refund
+    issue_amendment_invoice_correction(
+        invoice_id=ctx["v1_invoice"].pk, application_id=v2_rec.pk, actor=actor
+    )
 
     # Prepare & scan-review real V3 (800k -> 1M) BEFORE racing execution
     if scope == "titan":

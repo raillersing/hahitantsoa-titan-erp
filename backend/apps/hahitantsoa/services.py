@@ -900,6 +900,10 @@ def get_hahitantsoa_event_draft_amendment_preflight(
     if not _is_confirmed(event_draft=event_draft):
         blockers.append("draft_not_confirmed_for_amendment")
     else:
+        from apps.hahitantsoa.closeout import is_hahitantsoa_event_closed
+
+        if is_hahitantsoa_event_closed(event_draft.pk):
+            blockers.append("event_already_closed")
         deadline = event_draft.end_at if corrective else event_draft.start_at
         if timezone.localdate() > timezone.localtime(deadline).date():
             blockers.append("amendment_deadline_passed")

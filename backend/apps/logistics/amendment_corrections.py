@@ -64,6 +64,7 @@ AMENDMENT_LOGISTICS_REQUIRES_ISSUED_INVOICE = "amendment_logistics_requires_issu
 AMENDMENT_LOGISTICS_INVOICE_REGULARIZATION_REQUIRED = (
     "amendment_logistics_invoice_regularization_required"
 )
+AMENDMENT_LOGISTICS_OPEN_INVOICE_UNSETTLED = "amendment_logistics_open_invoice_unsettled"
 
 
 @dataclass(frozen=True)
@@ -383,6 +384,13 @@ def _assert_complementary_outbound_commercial_prerequisites(*, scope: str, draft
             code=AMENDMENT_LOGISTICS_REQUIRES_ISSUED_INVOICE,
         )
 
+    if active_invoices.filter(invoice_status=BillingInvoiceStatus.OPEN).exists():
+        raise LogisticsServiceError(
+            "La facture commerciale complémentaire doit être soldée avant toute sortie "
+            "complémentaire.",
+            code=AMENDMENT_LOGISTICS_OPEN_INVOICE_UNSETTLED,
+        )
+
     total_invoiced = active_invoices.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
     total_credited = BillingCreditNote.objects.filter(invoice__in=active_invoices).exclude(
         status=BillingCreditNoteStatus.CANCELLED
@@ -669,6 +677,7 @@ def execute_corrective_return_for_amendment(
                     "Le rejeu du retour correctif ne correspond pas aux quantités enregistrées.",
                     code=AMENDMENT_LOGISTICS_INVALID_RETURN_BREAKDOWN,
                 )
+            seen_ids: set[UUID] = set()
             for entry in lines:
                 raw_id = entry.get("inventory_item_id") if isinstance(entry, dict) else None
                 try:
@@ -678,14 +687,28 @@ def execute_corrective_return_for_amendment(
                         "Identifiant d'article invalide lors du rejeu du retour correctif.",
                         code=AMENDMENT_LOGISTICS_INVALID_RETURN_BREAKDOWN,
                     ) from error
-                if recorded.get(item_id) != (
-                    entry.get("conforming_quantity"),
-                    entry.get("breakage_quantity"),
+                if item_id in seen_ids:
+                    raise LogisticsServiceError(
+                        "Un article apparaît en double lors du rejeu du retour correctif.",
+                        code=AMENDMENT_LOGISTICS_INVALID_RETURN_BREAKDOWN,
+                    )
+                conforming = entry.get("conforming_quantity")
+                breakage = entry.get("breakage_quantity")
+                if (
+                    isinstance(conforming, bool)
+                    or isinstance(breakage, bool)
+                    or recorded.get(item_id) != (conforming, breakage)
                 ):
                     raise LogisticsServiceError(
                         "Le rejeu du retour correctif contredit les quantités déjà validées.",
                         code=AMENDMENT_LOGISTICS_INVALID_RETURN_BREAKDOWN,
                     )
+                seen_ids.add(item_id)
+            if seen_ids != set(recorded):
+                raise LogisticsServiceError(
+                    "Le rejeu du retour correctif ne couvre pas les articles déjà validés.",
+                    code=AMENDMENT_LOGISTICS_INVALID_RETURN_BREAKDOWN,
+                )
         return replayed
 
     deltas = compute_post_dispatch_amendment_deltas(scope=scope, draft=draft)

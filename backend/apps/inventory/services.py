@@ -1057,6 +1057,25 @@ def _validate_return_operation_delivery_scope(
             code="dossier_already_closed",
         )
 
+    # Always lock the owning dossier first so concurrent corrective returns and
+    # delivery-note-scoped final returns serialize in deterministic lock order.
+    if return_operation.reservation_draft_id is not None:
+        from apps.reservations.models import ReservationDraft
+
+        ReservationDraft.objects.select_for_update().get(pk=return_operation.reservation_draft_id)
+        dossier_return_filter = {
+            "return_operation__reservation_draft": return_operation.reservation_draft
+        }
+    else:
+        from apps.hahitantsoa.models import HahitantsoaEventDraft
+
+        HahitantsoaEventDraft.objects.select_for_update().get(
+            pk=return_operation.hahitantsoa_event_draft_id
+        )
+        dossier_return_filter = {
+            "return_operation__hahitantsoa_event_draft": return_operation.hahitantsoa_event_draft
+        }
+
     if document is not None:
         document = DocumentInstance.objects.select_for_update().get(pk=document.pk)
         if document.document_type != "delivery_note" or document.status not in {
@@ -1079,27 +1098,16 @@ def _validate_return_operation_delivery_scope(
             document_instance=document,
             movement_type=InventoryStockMovementType.OUTBOUND_DELIVERY,
         )
+    elif return_operation.reservation_draft_id is not None:
+        outbound_movements = InventoryStockMovement.objects.filter(
+            reservation_draft=return_operation.reservation_draft,
+            movement_type=InventoryStockMovementType.OUTBOUND_DELIVERY,
+        )
     else:
-        if return_operation.reservation_draft_id is not None:
-            from apps.reservations.models import ReservationDraft
-
-            ReservationDraft.objects.select_for_update().get(
-                pk=return_operation.reservation_draft_id
-            )
-            outbound_movements = InventoryStockMovement.objects.filter(
-                reservation_draft=return_operation.reservation_draft,
-                movement_type=InventoryStockMovementType.OUTBOUND_DELIVERY,
-            )
-        else:
-            from apps.hahitantsoa.models import HahitantsoaEventDraft
-
-            HahitantsoaEventDraft.objects.select_for_update().get(
-                pk=return_operation.hahitantsoa_event_draft_id
-            )
-            outbound_movements = InventoryStockMovement.objects.filter(
-                hahitantsoa_event_draft=return_operation.hahitantsoa_event_draft,
-                movement_type=InventoryStockMovementType.OUTBOUND_DELIVERY,
-            )
+        outbound_movements = InventoryStockMovement.objects.filter(
+            hahitantsoa_event_draft=return_operation.hahitantsoa_event_draft,
+            movement_type=InventoryStockMovementType.OUTBOUND_DELIVERY,
+        )
 
     if event is not None:
         if (
@@ -1147,17 +1155,10 @@ def _validate_return_operation_delivery_scope(
         .exclude(return_operation=return_operation)
     )
     if document is not None:
-        prior_returns = prior_returns.filter(return_operation__document_instance=document)
+        scoped_prior_returns = prior_returns.filter(return_operation__document_instance=document)
     else:
-        if return_operation.reservation_draft_id:
-            prior_returns = prior_returns.filter(
-                return_operation__reservation_draft=return_operation.reservation_draft
-            )
-        else:
-            prior_returns = prior_returns.filter(
-                return_operation__hahitantsoa_event_draft=return_operation.hahitantsoa_event_draft
-            )
-    locked_prior_lines = list(prior_returns)
+        scoped_prior_returns = prior_returns.filter(**dossier_return_filter)
+    locked_prior_lines = list(scoped_prior_returns)
     corrective_return_op_ids = (
         set(
             InventoryReturnOperation.objects.filter(
@@ -1174,12 +1175,35 @@ def _validate_return_operation_delivery_scope(
             code=RETURN_OPERATION_QUANTITY_EXCEEDED,
         )
 
-    # Deduct units already accounted for by mid-lifecycle SYNC-04 corrective returns
-    # so the final return validates the exact remaining dispatched quantities.
+    # Always account for dossier-level validated SYNC-04 corrective returns (whose
+    # document_instance is None) even when validating a delivery-note-scoped final return,
+    # preventing phantom stock creation / double reintegration (F04).
+    dossier_corrective_op_ids = set(
+        InventoryReturnOperation.objects.filter(
+            status=InventoryReturnOperationStatus.VALIDATED,
+            logistics_event__correction_kind="corrective_return",
+            **(
+                {"reservation_draft": return_operation.reservation_draft}
+                if return_operation.reservation_draft_id
+                else {"hahitantsoa_event_draft": return_operation.hahitantsoa_event_draft}
+            ),
+        )
+        .exclude(pk=return_operation.pk)
+        .values_list("pk", flat=True)
+    )
+    corrective_lines = (
+        list(
+            InventoryReturnOperationLine.objects.select_for_update().filter(
+                return_operation_id__in=dossier_corrective_op_ids,
+                inventory_item_id__in=outbound_by_item,
+            )
+        )
+        if dossier_corrective_op_ids
+        else []
+    )
+
     remaining_outbound_by_item = dict(outbound_by_item)
-    for corrective_line in locked_prior_lines:
-        if corrective_line.return_operation_id not in corrective_return_op_ids:
-            continue
+    for corrective_line in corrective_lines:
         item_id = corrective_line.inventory_item_id
         remaining = remaining_outbound_by_item.get(item_id, 0) - corrective_line.expected_quantity
         if remaining <= 0:
