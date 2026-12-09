@@ -1,8 +1,41 @@
 # 05 — Suivi opérationnel TitanSign
 
-Dernière mise à jour proposée : 2026-12-07. Baseline main inspectée `ee539e1c61ce4ab2a5ab0e005cf2b599d96eee0f`. Aucun lot TitanSign runtime terminé; G0–G7 NON VALIDÉS.
+Contexte historique au 7 décembre 2026. Baseline main inspectée `ee539e1c61ce4ab2a5ab0e005cf2b599d96eee0f`. Aucun lot TitanSign runtime terminé; G0–G7 NON VALIDÉS.
 
-**Prochain chemin critique (pas de nouvelle branche produit avant qualification) :** terminer revue indépendante et décision humaine #970, puis CI exacte main et qualification documentée. G0 reste ouvert : #956 et #968 non fusionnées; la recette combinée #969 TEST ONLY est une preuve partielle, pas une intégration. Ensuite TS-004/G1, TS-005/006, TS-007/008, TS-009/010/G2 selon les dépendances de 03_BACKLOG. TS-002/003 peuvent avancer indépendamment. Aucun clone SaaS ni activation sensible.
+**Chemin critique indiqué le 7 décembre :** terminer revue indépendante et décision humaine #970, puis CI exacte main et qualification documentée. G0 reste ouvert : #956 et #968 non fusionnées; la recette combinée #969 TEST ONLY est une preuve partielle, pas une intégration. Ensuite TS-004/G1, TS-005/006, TS-007/008, TS-009/010/G2 selon les dépendances de 03_BACKLOG. TS-002/003 peuvent avancer indépendamment. Aucun clone SaaS ni activation sensible.
+
+## Reprise G0 — 9 décembre 2026
+
+G0 reste ouvert. TS-000 est en qualification. TS-001 est en attente d’acceptation humaine. La base de consolidation est `integration/titansign-core@40979f5f89629c921742389bf220393c5dd0fda0` ([CI exacte](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/47763086475)). Les entrées du 7 décembre ci-dessous restent historiques.
+
+| Preuve | SHA exécuté | Résultat et portée |
+|---|---|---|
+| [Recette combinée #969](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/47764290494) | `37d9eeb7108eedd82c0ed611e5d6e9f0e4f2b412` | 9 jobs réussis, dont navigateur. Le journal montre séparément Titan et Hahitantsoa, contrat avant versement. TEST ONLY. |
+| [Recette demandée pour #956](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/48279033137) | `7b88ded220a8ac799c8cf319fab7e39aabd73540` | Déclenchement officiel code 0. Job navigateur code 1 : `auth-session.spec.ts` (1 réussi, 2 échoués), ambiguïté de `getByLabel('Mot de passe')`. Le groupe DEC-009 n’a pas été exécuté. |
+| [#968](https://github.com/raillersing/hahitantsoa-titan-erp/pull/968) | `ca3dd1e84aef1284bc9a06e3ad4daa43429d7785` | HEAD confirmé. La preuve #969 qualifie son arbre combiné, indépendamment du rollup de #968. |
+| [Socle candidat #982](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/48246474907) | `fcc92d58f27b501849e30fdb0d0f6c04666fe3f2` | 598 tests ciblés réussis sur ce SHA. Les preuves d’activation et de restauration restent à établir. |
+
+Le blob `frontend/e2e/lifecycle-write-titan.spec.ts` est identique entre #969 et le HEAD de #956. Les arbres frontend diffèrent. Conserver les résultats par SHA. Le candidat combiné utilise `exact: true` pour les deux sélecteurs concernés. Le diff de ce seul fichier passe `git apply --check` sur #956, sans application. Porter ce correctif dans le périmètre frontend propriétaire, puis relancer la recette sur le nouveau SHA. Le déclenchement est journalisé via `erp-logged-run titansign-g0-dispatch`. Le HEAD est vérifié avec `git ls-remote`, les jobs avec `gh run view --json headSha,conclusion,jobs` et les scénarios effectivement exécutés avec le journal du job navigateur.
+
+### Consolidation du socle
+
+Comparaisons GitHub REST `compare/40979f5...<SHA>` réussies. Pour une branche divergente, les fichiers listés sont ceux depuis l’ancêtre commun et nécessitent une comparaison de contenu avant tout portage.
+
+| PR | HEAD | Avance / retard sur intégration | Suite |
+|---|---|---|---|
+| #962 | `95c6931373977d65ed60a9a5180a4a61b15e3d23` | 2 / 25 | Contexte tenant et fichier de tests identiques par comparaison des deux arbres. |
+| #964 | `5f6665b0f3f4172946cfe54290333b1dcc6a3308` | 3 / 25 | Module de révision documentaire et fichier de tests identiques. |
+| #965 | `e678f243c98897609579c665a46baa2077a7be28` | 2 / 21 | Modules de zones et politiques et leurs deux fichiers de tests identiques. |
+| #966 | `1c0066d81ae06d1b43b516046e8a6608cf139be5` | 29 / 21 | Écarts Vault : modification de `evidence_guards.py`, ajout de `evidence_recovery.py` et `evidence_retention.py` dans #966. Préserver les travaux du Vault et éviter un portage global. |
+| #982 | `fcc92d58f27b501849e30fdb0d0f6c04666fe3f2` | 45 / 0 | Examiner émission demande/session, politique figée, autorisation et capture employé, finalisation et lecture du document final, migrations 0001/0002 et outbox PostgreSQL ensemble. Vérifier atomicité preuve–finalisation–événement, rollback, concurrence, idempotence, privilèges applicatifs et raccord des routes. |
+
+Comparaison directe des arbres par `git diff --name-status` et inspection transactionnelle par `git grep` au SHA de #982, code 0 (`erp-logged-run titansign-g0-core-compare`). Le candidat verrouille demande et session par `select_for_update` dans les transactions de capture et d’émission. La finalisation exige PostgreSQL et une transaction active, puis prépare l’événement avec `stage_outbox_candidate`. La migration 0002 définit des triggers de protection du Vault, de l’audit et de l’outbox. Aucun montage `apps.signatures` trouvé sous `backend/config` à ce SHA. Le candidat dispose de tests avec rôles PostgreSQL `NOSUPERUSER` et `SET ROLE`, notamment pour capture, finalisation et contention. La suite ciblée en CI utilise PostgreSQL 18. Sur une archive Git du SHA exact, Ruff format check (61 fichiers) et Ruff check réussissent, code 0 (`erp-logged-run titansign-982-ruff-exact`). Ces tests ne qualifient pas les grants d’un déploiement Ergon.
+
+### TS-001 — Décisions à soumettre
+
+Ergon reste l’unique entreprise du produit actuel, avec Titan et Hahitantsoa comme activités distinctes. Le futur SaaS commercial est un produit dérivé. Ses besoins d’isolation et de distribution ne justifient pas un second tenant réel dans Ergon. Préserver les quatre modes : manuscrite native, Wacom, fournisseur externe et import de document signé sur papier. Le papier apporte une preuve et une revue humaine associées à la révision exacte. DEC-009 et SYNC imposent de conserver l’historique documentaire, d’empêcher le réemploi d’une preuve sur un autre document et de garder contrat signé et versement avant confirmation selon les règles métier.
+
+À accepter humainement : clôture G0 et ADR résiduels, affectation d’un réviseur distinct habilité et périmètre du pilote. Licence, modèle, OS et SDK Wacom ainsi que base juridique, alternatives, conservation et autorisation de données biométriques conditionnent les travaux concernés. Ces décisions ne sont pas réputées acquises. Aucun portage de code ni activation avant les gates applicables. #971 et #977 restent TEST ONLY.
 
 ## Réconciliation au 7 décembre — preuves exactes
 - [#970](https://github.com/raillersing/hahitantsoa-titan-erp/pull/970) head `8d367fcc4f9dcdd1466fd2bd99709202b1b3c198`: gouvernance proposée, prête pour revue, [CI 47796939013](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/47796939013) success. Demande de revue Copilot tentée via GitHub; aucun réviseur ni résultat observable à ce stade. Ne pas assimiler à une revue indépendante approuvée.
