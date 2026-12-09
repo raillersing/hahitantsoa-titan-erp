@@ -35,7 +35,12 @@ class Migration(migrations.Migration):
         migrations.CreateModel(
             name="SignatureRequest",
             fields=[
-                ("id", models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)),
+                (
+                    "id",
+                    models.UUIDField(
+                        primary_key=True, default=uuid.uuid4, editable=False, serialize=False
+                    ),
+                ),
                 ("tenant_id", models.UUIDField()),
                 ("revision_id", models.UUIDField()),
                 ("document_sha256", models.CharField(max_length=64)),
@@ -81,7 +86,12 @@ class Migration(migrations.Migration):
         migrations.CreateModel(
             name="SignatureParticipant",
             fields=[
-                ("id", models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)),
+                (
+                    "id",
+                    models.UUIDField(
+                        primary_key=True, default=uuid.uuid4, editable=False, serialize=False
+                    ),
+                ),
                 (
                     "request",
                     models.ForeignKey(to="signatures.signaturerequest", on_delete=models.PROTECT),
@@ -112,7 +122,12 @@ class Migration(migrations.Migration):
         migrations.CreateModel(
             name="SignatureSession",
             fields=[
-                ("id", models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)),
+                (
+                    "id",
+                    models.UUIDField(
+                        primary_key=True, default=uuid.uuid4, editable=False, serialize=False
+                    ),
+                ),
                 (
                     "participant",
                     models.ForeignKey(
@@ -191,6 +206,7 @@ class Migration(migrations.Migration):
                         to="signatures.signaturesession",
                         on_delete=models.PROTECT,
                         primary_key=True,
+                        serialize=False,
                     ),
                 ),
                 ("idempotency_key", models.UUIDField()),
@@ -217,6 +233,7 @@ class Migration(migrations.Migration):
                         to="signatures.signatureconsumptionreceipt",
                         on_delete=models.PROTECT,
                         primary_key=True,
+                        serialize=False,
                     ),
                 ),
                 ("evidence_id", models.UUIDField(unique=True)),
@@ -245,6 +262,7 @@ class Migration(migrations.Migration):
                         to="signatures.signaturerecord",
                         on_delete=models.PROTECT,
                         primary_key=True,
+                        serialize=False,
                     ),
                 ),
                 ("version", models.CharField(max_length=32)),
@@ -267,7 +285,12 @@ class Migration(migrations.Migration):
         migrations.CreateModel(
             name="SignatureEvidenceAccessEvent",
             fields=[
-                ("id", models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)),
+                (
+                    "id",
+                    models.UUIDField(
+                        primary_key=True, default=uuid.uuid4, editable=False, serialize=False
+                    ),
+                ),
                 ("attempt_id", models.UUIDField()),
                 ("actor_id", models.PositiveBigIntegerField(null=True)),
                 ("tenant_id", models.UUIDField(null=True)),

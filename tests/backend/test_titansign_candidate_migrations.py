@@ -49,7 +49,7 @@ try:
         cursor.execute('SET statement_timeout TO 5000')
     target = [('signatures', '0002_candidate_guards')]
     MigrationExecutor(connection).migrate(target)
-    call_command('makemigrations', 'signatures', check=True, dry_run=True, verbosity=0)
+    call_command('makemigrations', 'signatures', check=True, dry_run=True, verbosity=3)
     executor = MigrationExecutor(connection)
     assert executor.migration_plan(target) == []
     assert SignatureRequest.objects.count() == 0
