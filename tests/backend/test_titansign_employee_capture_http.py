@@ -62,7 +62,9 @@ def test_issue_is_scoped_and_not_cached(transport):
     response = issue(transport)
     assert response.status_code == 201
     assert response.data == {
-        "session_id": str(session), "document_sha256": "a" * 64, "challenge": "c" * 64
+        "session_id": str(session),
+        "document_sha256": "a" * 64,
+        "challenge": "c" * 64,
     }
     assert response["Cache-Control"] == "no-store, private"
     assert calls[0]["actor"] is actor

@@ -84,7 +84,7 @@ def _bounded_body(request, *, maximum: int) -> bytes:
     try:
         stream = request.stream
         raw = stream.read(size + 1) if stream is not None else b""
-    except (OSError, ValueError, RequestDataTooBig, RawPostDataException):
+    except OSError, ValueError, RequestDataTooBig, RawPostDataException:
         raise WireError(400, "signature_invalid_request") from None
     if type(raw) is not bytes or len(raw) != size:
         raise WireError(400, "signature_invalid_request")
@@ -103,7 +103,7 @@ def _unique(pairs):
 def _issue_document(body: bytes) -> str:
     try:
         payload = json.loads(body.decode("utf-8"), object_pairs_hook=_unique)
-    except (ValueError, RecursionError):
+    except ValueError, RecursionError:
         raise WireError(400, "signature_invalid_request") from None
     if (
         type(payload) is not dict
