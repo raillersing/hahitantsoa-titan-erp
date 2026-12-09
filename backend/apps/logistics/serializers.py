@@ -258,8 +258,8 @@ class AmendmentComplementaryOutboundSerializer(serializers.Serializer):
 
 class AmendmentCorrectiveReturnLineSerializer(serializers.Serializer):
     inventory_item_id = serializers.UUIDField()
-    conforming_quantity = serializers.IntegerField(min_value=0)
-    breakage_quantity = serializers.IntegerField(min_value=0, default=0)
+    conforming_quantity = serializers.IntegerField(min_value=0, required=True)
+    breakage_quantity = serializers.IntegerField(min_value=0, required=True)
     notes = serializers.CharField(required=False, allow_blank=True, default="")
 
 
@@ -267,4 +267,4 @@ class AmendmentCorrectiveReturnSerializer(serializers.Serializer):
     application_id = serializers.UUIDField()
     scheduled_at = serializers.DateTimeField(required=False, allow_null=True)
     notes = serializers.CharField(required=False, allow_blank=True, default="")
-    lines = AmendmentCorrectiveReturnLineSerializer(many=True, required=False)
+    lines = AmendmentCorrectiveReturnLineSerializer(many=True, required=True, allow_empty=False)

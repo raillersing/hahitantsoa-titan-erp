@@ -892,14 +892,17 @@ def assert_hahitantsoa_event_draft_mutable(*, event_draft: HahitantsoaEventDraft
 def get_hahitantsoa_event_draft_amendment_preflight(
     *,
     event_draft: HahitantsoaEventDraft,
+    corrective: bool = False,
 ) -> HahitantsoaEventDraftAmendmentPreflight:
     active_line_count = len(_active_hahitantsoa_event_draft_lines(event_draft=event_draft))
     blockers: list[str] = []
 
     if not _is_confirmed(event_draft=event_draft):
         blockers.append("draft_not_confirmed_for_amendment")
-    elif timezone.localdate() > timezone.localtime(event_draft.start_at).date():
-        blockers.append("amendment_deadline_passed")
+    else:
+        deadline = event_draft.end_at if corrective else event_draft.start_at
+        if timezone.localdate() > timezone.localtime(deadline).date():
+            blockers.append("amendment_deadline_passed")
 
     return HahitantsoaEventDraftAmendmentPreflight(
         event_draft_id=str(event_draft.id),
@@ -929,6 +932,7 @@ def create_hahitantsoa_event_draft_amendment_request(
     changed_location_details: str = "",
     changed_service_notes: str | None = None,
     changed_notes: str = "",
+    corrective: bool = False,
 ) -> HahitantsoaEventDraftAmendmentRequestResult:
     capture_reservation_sensitive_actor_attribution(actor=actor)
 
@@ -947,7 +951,9 @@ def create_hahitantsoa_event_draft_amendment_request(
                 code="soft_deleted_draft",
             )
 
-        preflight = get_hahitantsoa_event_draft_amendment_preflight(event_draft=locked_event_draft)
+        preflight = get_hahitantsoa_event_draft_amendment_preflight(
+            event_draft=locked_event_draft, corrective=corrective
+        )
         if not preflight.can_amend:
             raise ReservationLifecycleStateError(
                 "Hahitantsoa event draft amendment request preflight failed: "

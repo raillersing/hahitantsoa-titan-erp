@@ -37,6 +37,7 @@ from apps.billing.models import (
     BillingRefundObligationStatus,
 )
 from apps.billing.services import (
+    REFUND_OBLIGATION_SUPERSEDED,
     BillingLifecycleError,
     cancel_billing_invoice,
     cancel_credit_note,
@@ -775,3 +776,63 @@ def test_sync05_missing_dossier_returns_404_and_closeout_reflects_amendment_refu
         summary = compute_hahitantsoa_financial_closeout_summary(draft)
     assert summary.total_refunded == Decimal("200000.00")
     assert summary.coherence_status == "coherent"
+
+
+@pytest.mark.parametrize("scope", ["titan", "hahitantsoa"])
+def test_f02_obsolete_pending_refund_is_superseded_and_adjusted_across_v2_v3(
+    scope, django_user_model
+):
+    """F02: V1 1M -> V2 800k (200k pending) -> V3 900k supersedes V2 & emits exact 100k for V3."""
+    actor = _make_user(django_user_model, f"f02-adj-{scope}")
+    draft, owner = _make_dossier(scope, total_amount=Decimal("1000000.00"), actor=actor)
+    _make_payment(owner, kind=PaymentKind.BALANCE, amount=Decimal("1000000.00"))
+    apps = _apply_synthetic_revisions(
+        scope, draft, owner, actor, [Decimal("1000000.00"), Decimal("800000.00")]
+    )
+    v2 = apps[-1]
+    v2_ob = sync_amendment_refund_obligation(scope=scope, draft=draft, application=v2, actor=actor)
+    assert v2_ob is not None
+    assert v2_ob.refund_amount == Decimal("200000.00")
+
+    # Apply V3 with total 900,000 Ar before V2 refund is executed
+    prop3 = persist_contract_revision_proposal(
+        scope=scope,
+        dossier_id=draft.pk,
+        predecessor_id=v2.proposal_id,
+        content={"total_amount": "900000.00"},
+        actor=actor,
+    )
+    v3 = ContractRevisionApplication.objects.create(
+        **owner,
+        proposal=prop3,
+        revision_number=prop3.revision_number,
+        predecessor_application=v2,
+        operation_id=uuid4(),
+        provider="synthetic-sync05",
+        proof_id=str(uuid4()),
+        signed_pdf_sha256="9" * 64,
+        applied_by=actor,
+    )
+    draft.total_amount = Decimal("900000.00")
+    draft.save(update_fields=["total_amount", "updated_at"])
+
+    v3_ob = sync_amendment_refund_obligation(scope=scope, draft=draft, application=v3, actor=actor)
+    v2_ob.refresh_from_db()
+    assert v2_ob.status == BillingRefundObligationStatus.SUPERSEDED
+    assert v2_ob.superseded_by_application_id == v3.pk
+    assert v3_ob is not None
+    assert v3_ob.status == BillingRefundObligationStatus.PENDING
+    assert v3_ob.refund_amount == Decimal("100000.00")
+
+    # V2 cannot be executed
+    with pytest.raises(BillingLifecycleError) as exc_sup:
+        execute_billing_refund_obligation(obligation=v2_ob, actor=actor)
+    assert exc_sup.value.code == REFUND_OBLIGATION_SUPERSEDED
+
+    # V3 executes cleanly for exact 100,000 Ar
+    exec_res = execute_billing_refund_obligation(obligation=v3_ob, actor=actor)
+    assert exec_res.payment.amount == Decimal("100000.00")
+    proj = project_amendment_finance(draft=draft, proposed_total=Decimal("900000.00"))
+    assert proj["requires_review"] is False
+    assert proj["commercial_net"] == Decimal("900000.00")
+    assert proj["projected_overpayment"] == Decimal("0.00")

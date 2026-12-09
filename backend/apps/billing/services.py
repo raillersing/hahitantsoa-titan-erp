@@ -50,6 +50,9 @@ INVALID_BILLING_INSTALLMENT_ALLOCATION = "invalid_billing_installment_allocation
 INVALID_BILLING_INSTALLMENT_ITEM = "invalid_billing_installment_item"
 BILLING_INVOICE_HAS_INSTALLMENT_PAYMENTS = "billing_invoice_has_installment_payments"
 BILLING_INVOICE_ALREADY_CORRECTED = "billing_invoice_already_corrected"
+REFUND_OBLIGATION_SUPERSEDED = "refund_obligation_superseded"
+REFUND_OBLIGATION_OBSOLETE_REVISION = "refund_obligation_obsolete_revision"
+REFUND_OBLIGATION_EXCEEDS_OVERPAYMENT = "refund_obligation_exceeds_overpayment"
 BILLING_INVOICE_CORRECTION_NOT_APPLICABLE = "billing_invoice_correction_not_applicable"
 BILLING_INVOICE_NUMBERING_FAILED = "billing_invoice_numbering_failed"
 INVALID_CREDIT_NOTE_CANCEL_STATE = "invalid_credit_note_cancel_state"
@@ -1425,6 +1428,38 @@ def execute_billing_refund_obligation(
     actor: object | None = None,
     notes: str | None = None,
 ) -> BillingRefundExecutionResult:
+    # Lock the owning dossier BEFORE locking the obligation to preserve global lock ordering
+    # and serialize execution against concurrent contract amendment applications (F02).
+    owner_meta = (
+        BillingRefundObligation.objects.filter(pk=obligation.pk)
+        .values(
+            "reservation_draft_id",
+            "hahitantsoa_event_draft_id",
+            "invoice__reservation_draft_id",
+            "invoice__hahitantsoa_event_draft_id",
+        )
+        .first()
+    )
+    if owner_meta is None:
+        raise BillingRefundObligation.DoesNotExist("Billing refund obligation not found.")
+    locked_dossier = None
+    dossier_scope = None
+    res_id = owner_meta["reservation_draft_id"] or owner_meta["invoice__reservation_draft_id"]
+    hah_id = (
+        owner_meta["hahitantsoa_event_draft_id"]
+        or owner_meta["invoice__hahitantsoa_event_draft_id"]
+    )
+    if res_id is not None:
+        from apps.reservations.models import ReservationDraft
+
+        locked_dossier = ReservationDraft.objects.select_for_update().get(pk=res_id)
+        dossier_scope = "titan"
+    elif hah_id is not None:
+        from apps.hahitantsoa.models import HahitantsoaEventDraft
+
+        locked_dossier = HahitantsoaEventDraft.objects.select_for_update().get(pk=hah_id)
+        dossier_scope = "hahitantsoa"
+
     locked_obligation = BillingRefundObligation.objects.select_for_update().get(pk=obligation.pk)
     locked_obligation = BillingRefundObligation.objects.select_related(
         "invoice",
@@ -1455,6 +1490,73 @@ def execute_billing_refund_obligation(
                 code=BILLING_INVOICE_ALREADY_CORRECTED,
             )
         return BillingRefundExecutionResult(obligation=locked_obligation, payment=existing_payment)
+
+    if locked_obligation.status == BillingRefundObligationStatus.SUPERSEDED:
+        raise BillingLifecycleError(
+            "Cette obligation de remboursement est obsolète et a été remplacée.",
+            code=REFUND_OBLIGATION_SUPERSEDED,
+        )
+
+    if locked_obligation.contract_revision_application_id is not None:
+        from apps.billing.amendment_projection import project_amendment_finance
+        from apps.documents.models import ContractRevisionApplication
+
+        if locked_dossier is None or locked_dossier.is_deleted:
+            raise BillingLifecycleError(
+                "Le dossier associé au remboursement d'avenant est introuvable ou supprimé.",
+                code=REFUND_OBLIGATION_OBSOLETE_REVISION,
+            )
+        if dossier_scope == "titan":
+            from apps.reservations.closeout import is_reservation_closed
+
+            if is_reservation_closed(locked_dossier.pk):
+                raise BillingLifecycleError(
+                    "Ce dossier est clôturé. Aucun remboursement d'avenant n'est autorisé.",
+                    code="dossier_already_closed",
+                )
+            owner_filter = {"reservation_draft_id": locked_dossier.pk}
+        else:
+            from apps.hahitantsoa.closeout import is_hahitantsoa_event_closed
+
+            if is_hahitantsoa_event_closed(locked_dossier.pk):
+                raise BillingLifecycleError(
+                    "Cet événement est clôturé. Aucun remboursement d'avenant n'est autorisé.",
+                    code="dossier_already_closed",
+                )
+            owner_filter = {"hahitantsoa_event_draft_id": locked_dossier.pk}
+
+        latest_app = (
+            ContractRevisionApplication.objects.filter(**owner_filter)
+            .order_by("-revision_number")
+            .first()
+        )
+        if (
+            latest_app is None
+            or latest_app.pk != locked_obligation.contract_revision_application_id
+        ):
+            raise BillingLifecycleError(
+                "Cette obligation de remboursement appartient à une révision contractuelle "
+                "obsolète.",
+                code=REFUND_OBLIGATION_OBSOLETE_REVISION,
+            )
+
+        projection = project_amendment_finance(
+            draft=locked_dossier, proposed_total=locked_dossier.total_amount
+        )
+        if projection["requires_review"]:
+            raise BillingLifecycleError(
+                "La situation financière du dossier exige une revue manuelle avant remboursement.",
+                code="amendment_finance_requires_review",
+            )
+        reimbursable = projection["projected_overpayment"] or Decimal("0.00")
+        if reimbursable < locked_obligation.refund_amount:
+            raise BillingLifecycleError(
+                (
+                    f"Le trop-perçu remboursable actuel ({reimbursable} Ar) ne justifie plus "
+                    f"l'obligation de {locked_obligation.refund_amount} Ar."
+                ),
+                code=REFUND_OBLIGATION_EXCEEDS_OVERPAYMENT,
+            )
 
     actor_id = getattr(actor, "pk", None)
     payment_notes = notes if notes is not None else locked_obligation.notes

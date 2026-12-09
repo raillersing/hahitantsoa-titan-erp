@@ -134,7 +134,7 @@ def assert_effective_amendment_base(*, scope, draft, receipt, candidate):
         raise ValueError("Live business data differs from the effective contract.")
 
 
-def validate_amendment_finance(draft, candidate):
+def validate_amendment_finance(draft, candidate, *, corrective: bool = False):
     from apps.billing.amendment_projection import project_amendment_finance
 
     paid_rows = list(
@@ -150,7 +150,8 @@ def validate_amendment_finance(draft, candidate):
     if projection["requires_review"]:
         raise ValueError("Amendment financial position requires manual review before application.")
     deposit_required = draft.status == "confirmed" or draft.required_deposit_received_at is not None
-    if deposit_required and deposit < candidate.draft.required_deposit_amount:
+    effective_deposit_coverage = projection["commercial_net"] if corrective else deposit
+    if deposit_required and effective_deposit_coverage < candidate.draft.required_deposit_amount:
         raise ValueError("Increased deposit must be settled before amendment application.")
 
 

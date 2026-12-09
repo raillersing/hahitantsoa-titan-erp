@@ -163,7 +163,7 @@ def project_amendment_finance(*, draft, proposed_total):
         else:
             requires_review = True
     net = gross - executed
-    effective_allocated = max(allocated - credited_amount, ZERO)
+    effective_allocated = max(allocated - max(credited_amount, executed), ZERO)
     requires_review = requires_review or net < ZERO or effective_allocated > net
     return {
         "live_dossier_total": draft.total_amount,

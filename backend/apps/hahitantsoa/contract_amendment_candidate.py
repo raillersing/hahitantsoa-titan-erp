@@ -42,21 +42,34 @@ APPLICATION_FIELDS = (
 )
 
 
-def plan_hahitantsoa_amendment(*, draft, request_id):
+def _has_post_execution_state(draft) -> bool:
+    return (
+        draft.logistics_events.filter(status__in=("dispatched", "completed")).exists()
+        or draft.return_operations.exists()
+        or draft.billing_invoices.exclude(invoice_status="cancelled").exists()
+    )
+
+
+def plan_hahitantsoa_amendment(*, draft, request_id, corrective: bool = False):
     if (
         draft.is_deleted
         or draft.status != "confirmed"
         or draft.confirmed_at is None
         or draft.contract_signed_at is None
         or draft.contract_signed_by_id is None
-        or draft.logistics_events.filter(status__in=("dispatched", "completed")).exists()
-        or draft.return_operations.exists()
-        or draft.billing_invoices.exists()
         or HahitantsoaEventCloseout.objects.filter(event_draft=draft).exists()
     ):
         raise ValueError("Event dossier is not eligible for a signed amendment.")
-    if timezone.localdate() > timezone.localtime(draft.start_at).date():
-        raise ValueError("Amendment deadline passed.")
+    if corrective:
+        if not _has_post_execution_state(draft):
+            raise ValueError("Event dossier is not eligible for a corrective signed amendment.")
+        if timezone.localdate() > timezone.localtime(draft.end_at).date():
+            raise ValueError("Corrective amendment deadline passed.")
+    else:
+        if _has_post_execution_state(draft):
+            raise ValueError("Event dossier is not eligible for a signed amendment.")
+        if timezone.localdate() > timezone.localtime(draft.start_at).date():
+            raise ValueError("Amendment deadline passed.")
     request = HahitantsoaEventDraftAmendmentRequest.objects.select_for_update().get(
         pk=request_id, event_draft=draft
     )
@@ -129,15 +142,18 @@ def plan_hahitantsoa_amendment(*, draft, request_id):
     if candidate.total_amount <= 0 or candidate.required_deposit_amount > candidate.total_amount:
         raise ValueError("Amendment requires valid commercial amounts.")
     candidate.full_clean()
+    request_payload = {
+        "request_id": str(request.pk),
+        "reason": request.reason,
+        "notes": request.notes,
+        "changes": changes,
+        "lines": canonical_rows,
+    }
+    if corrective:
+        request_payload["amendment_mode"] = "corrective"
     return AmendmentCandidate(
         draft=candidate,
         lines=lines,
-        request={
-            "request_id": str(request.pk),
-            "reason": request.reason,
-            "notes": request.notes,
-            "changes": changes,
-            "lines": canonical_rows,
-        },
+        request=request_payload,
         base_snapshot=base,
     )

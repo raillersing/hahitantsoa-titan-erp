@@ -156,11 +156,66 @@ def sync_amendment_refund_obligation(
     actor: object | None,
     notes: str = "",
 ) -> BillingRefundObligation | None:
-    """Create or return the pending partial refund obligation for an applied amendment.
+    """Supersede obsolete pending obligations and sync the active amendment refund obligation.
 
     Caller holds the dossier row lock inside ``transaction.atomic()``.
+    Any prior PENDING amendment refund obligation from an earlier revision is marked
+    ``SUPERSEDED`` with full audit trail before computing the live reimbursable overpayment.
     Returns ``None`` when there is no uncovered commercial overpayment.
     """
+    _, owner_field = _resolve_scope_model(scope)
+    actor_id = getattr(actor, "pk", None)
+    now = timezone.now()
+
+    obsolete_pending = list(
+        BillingRefundObligation.objects.select_for_update()
+        .filter(
+            **{owner_field: draft},
+            contract_revision_application__isnull=False,
+            status=BillingRefundObligationStatus.PENDING,
+        )
+        .exclude(contract_revision_application=application)
+        .order_by("pk")
+    )
+    for prior in obsolete_pending:
+        prior_reason = (
+            f"Obligation obsolète remplacée par la révision contractuelle "
+            f"{application.revision_number}."
+        )
+        prior.status = BillingRefundObligationStatus.SUPERSEDED
+        prior.superseded_at = now
+        prior.superseded_by_id = actor_id
+        prior.superseded_by_application = application
+        prior.superseded_reason = prior_reason
+        prior.updated_by_id = actor_id
+        prior.full_clean()
+        prior.save(
+            update_fields=[
+                "status",
+                "superseded_at",
+                "superseded_by",
+                "superseded_by_application",
+                "superseded_reason",
+                "updated_by",
+                "updated_at",
+            ]
+        )
+        record_audit_event_on_commit(
+            actor=actor,
+            action="billing.amendment_refund_obligation_superseded",
+            target_type="billing_refund_obligation",
+            target_id=str(prior.pk),
+            metadata={
+                "scope": scope,
+                "dossier_id": str(draft.pk),
+                "previous_application_id": str(prior.contract_revision_application_id),
+                "superseded_by_application_id": str(application.pk),
+                "new_revision_number": application.revision_number,
+                "previous_refund_amount": str(prior.refund_amount),
+                "reason": prior_reason,
+            },
+        )
+
     existing = (
         BillingRefundObligation.objects.select_for_update()
         .filter(contract_revision_application=application)
@@ -181,8 +236,6 @@ def sync_amendment_refund_obligation(
     if outstanding <= ZERO:
         return None
 
-    _, owner_field = _resolve_scope_model(scope)
-    actor_id = getattr(actor, "pk", None)
     default_notes = notes or (
         f"Remboursement partiel issu de l'avenant appliqué "
         f"(révision {application.revision_number})."

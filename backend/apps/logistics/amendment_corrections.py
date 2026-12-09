@@ -56,6 +56,14 @@ AMENDMENT_LOGISTICS_NO_COMPLEMENTARY_OUTBOUND = "amendment_logistics_no_compleme
 AMENDMENT_LOGISTICS_NO_CORRECTIVE_RETURN = "amendment_logistics_no_corrective_return"
 AMENDMENT_LOGISTICS_INSUFFICIENT_STOCK = "amendment_logistics_insufficient_stock"
 AMENDMENT_LOGISTICS_INVALID_RETURN_BREAKDOWN = "amendment_logistics_invalid_return_breakdown"
+AMENDMENT_LOGISTICS_RETURN_DETAILS_REQUIRED = "amendment_logistics_return_details_required"
+AMENDMENT_LOGISTICS_NOT_CONFIRMED = "amendment_logistics_not_confirmed"
+AMENDMENT_LOGISTICS_FINANCE_REVIEW_REQUIRED = "amendment_logistics_finance_review_required"
+AMENDMENT_LOGISTICS_REQUIRES_FULL_PAYMENT = "amendment_logistics_requires_full_payment"
+AMENDMENT_LOGISTICS_REQUIRES_ISSUED_INVOICE = "amendment_logistics_requires_issued_invoice"
+AMENDMENT_LOGISTICS_INVOICE_REGULARIZATION_REQUIRED = (
+    "amendment_logistics_invoice_regularization_required"
+)
 
 
 @dataclass(frozen=True)
@@ -306,6 +314,91 @@ def _replayed_return_result(*, event: LogisticsEvent) -> AmendmentLogisticsCorre
     )
 
 
+def _assert_complementary_outbound_commercial_prerequisites(*, scope: str, draft) -> None:
+    """Enforce documentary, financial, and invoice regularization gates before outbound (F03)."""
+    from decimal import Decimal
+
+    from apps.billing.amendment_projection import project_amendment_finance
+    from apps.billing.models import (
+        BillingCreditNote,
+        BillingCreditNoteStatus,
+        BillingInvoice,
+        BillingInvoiceSourceKind,
+        BillingInvoiceStatus,
+    )
+
+    if (
+        draft.status != "confirmed"
+        or not draft.contract_signed_at
+        or not draft.required_deposit_received_at
+        or not draft.confirmed_at
+    ):
+        raise LogisticsServiceError(
+            "Le dossier doit être confirmé (contrat signé et acompte reçu) avant toute sortie "
+            "complémentaire.",
+            code=AMENDMENT_LOGISTICS_NOT_CONFIRMED,
+        )
+
+    projection = project_amendment_finance(draft=draft, proposed_total=draft.total_amount)
+    if projection["requires_review"]:
+        raise LogisticsServiceError(
+            "La situation financière du dossier exige une revue manuelle avant toute sortie "
+            "complémentaire.",
+            code=AMENDMENT_LOGISTICS_FINANCE_REVIEW_REQUIRED,
+        )
+    commercial_net = projection["commercial_net"] or Decimal("0.00")
+    if commercial_net < draft.total_amount:
+        raise LogisticsServiceError(
+            (
+                f"Le dossier doit être intégralement soldé avant la sortie complémentaire "
+                f"({commercial_net} Ar nets encaissés pour {draft.total_amount} Ar requis)."
+            ),
+            code=AMENDMENT_LOGISTICS_REQUIRES_FULL_PAYMENT,
+        )
+
+    invoice_key = f"{scope}.invoice.v1"
+    has_issued_invoice_pdf = (
+        draft.document_instances.filter(
+            template_key=invoice_key,
+            status__in=("generated", "issued"),
+            pdf_generated_at__isnull=False,
+            pdf_storage_path__isnull=False,
+            pdf_content_checksum__isnull=False,
+        )
+        .exclude(pdf_storage_path="")
+        .exclude(pdf_content_checksum="")
+        .exists()
+    )
+    _, owner_field = _resolve_scope(scope)
+    owner_filter = {f"{owner_field}_id": draft.pk}
+    active_invoices = BillingInvoice.objects.filter(
+        **owner_filter,
+        source_kind=BillingInvoiceSourceKind.COMMERCIAL_CLOSEOUT,
+    ).exclude(invoice_status=BillingInvoiceStatus.CANCELLED)
+
+    if not has_issued_invoice_pdf or not active_invoices.exists():
+        raise LogisticsServiceError(
+            "Une facture commerciale émise (PDF et écriture comptable) est obligatoire avant "
+            "toute sortie complémentaire.",
+            code=AMENDMENT_LOGISTICS_REQUIRES_ISSUED_INVOICE,
+        )
+
+    total_invoiced = active_invoices.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+    total_credited = BillingCreditNote.objects.filter(invoice__in=active_invoices).exclude(
+        status=BillingCreditNoteStatus.CANCELLED
+    ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+    net_invoiced = total_invoiced - total_credited
+    if net_invoiced < draft.total_amount:
+        raise LogisticsServiceError(
+            (
+                f"La facturation commerciale nette ({net_invoiced} Ar) doit être régularisée "
+                f"à hauteur de la révision contractuelle ({draft.total_amount} Ar) avant "
+                f"toute sortie complémentaire."
+            ),
+            code=AMENDMENT_LOGISTICS_INVOICE_REGULARIZATION_REQUIRED,
+        )
+
+
 @transaction.atomic
 def execute_complementary_outbound_for_amendment(
     *,
@@ -348,6 +441,7 @@ def execute_complementary_outbound_for_amendment(
             "Aucune sortie complémentaire n'est nécessaire pour cet avenant.",
             code=AMENDMENT_LOGISTICS_NO_COMPLEMENTARY_OUTBOUND,
         )
+    _assert_complementary_outbound_commercial_prerequisites(scope=scope, draft=draft)
 
     item_ids = sorted(line["inventory_item_id"] for line in outbound_lines)
     locked_items = {
@@ -446,14 +540,26 @@ def execute_complementary_outbound_for_amendment(
 
 
 def _normalize_corrective_return_breakdown(
-    *, return_lines: list[dict], requested_lines: list[dict] | None
+    *,
+    return_lines: list[dict],
+    requested_lines: list[dict] | None,
+    net_dispatched: dict[UUID, int],
 ) -> dict[UUID, tuple[int, int, str]]:
     expected_by_item = {line["inventory_item_id"]: line["quantity"] for line in return_lines}
-    if not requested_lines:
-        return {item_id: (qty, 0, "") for item_id, qty in expected_by_item.items()}
+    if not requested_lines or not isinstance(requested_lines, list):
+        raise LogisticsServiceError(
+            "Le détail explicite des quantités retournées (conforme et casse) est obligatoire "
+            "pour valider un retour correctif.",
+            code=AMENDMENT_LOGISTICS_RETURN_DETAILS_REQUIRED,
+        )
 
     normalized: dict[UUID, tuple[int, int, str]] = {}
     for entry in requested_lines:
+        if not isinstance(entry, dict):
+            raise LogisticsServiceError(
+                "Chaque ligne du retour correctif doit être un objet structuré.",
+                code=AMENDMENT_LOGISTICS_INVALID_RETURN_BREAKDOWN,
+            )
         raw_item_id = entry.get("inventory_item_id")
         try:
             item_id = raw_item_id if isinstance(raw_item_id, UUID) else UUID(str(raw_item_id))
@@ -472,8 +578,14 @@ def _normalize_corrective_return_breakdown(
                 "Un article apparaît en double dans le détail du retour correctif.",
                 code=AMENDMENT_LOGISTICS_INVALID_RETURN_BREAKDOWN,
             )
-        conforming = entry.get("conforming_quantity", 0)
-        breakage = entry.get("breakage_quantity", 0)
+        if "conforming_quantity" not in entry or "breakage_quantity" not in entry:
+            raise LogisticsServiceError(
+                "Les champs conforming_quantity et breakage_quantity doivent être explicitement "
+                "renseignés pour chaque article.",
+                code=AMENDMENT_LOGISTICS_INVALID_RETURN_BREAKDOWN,
+            )
+        conforming = entry["conforming_quantity"]
+        breakage = entry["breakage_quantity"]
         if (
             isinstance(conforming, bool)
             or isinstance(breakage, bool)
@@ -487,6 +599,15 @@ def _normalize_corrective_return_breakdown(
                 code=AMENDMENT_LOGISTICS_INVALID_RETURN_BREAKDOWN,
             )
         expected_qty = expected_by_item[item_id]
+        dispatched_qty = net_dispatched.get(item_id, 0)
+        if expected_qty > dispatched_qty:
+            raise LogisticsServiceError(
+                (
+                    f"La quantité de retour correctif ({expected_qty}) dépasse le stock "
+                    f"effectivement sorti ({dispatched_qty})."
+                ),
+                code=AMENDMENT_LOGISTICS_INVALID_RETURN_BREAKDOWN,
+            )
         if conforming + breakage != expected_qty:
             raise LogisticsServiceError(
                 (
@@ -534,7 +655,38 @@ def execute_corrective_return_for_amendment(
         .first()
     )
     if existing is not None:
-        return _replayed_return_result(event=existing)
+        replayed = _replayed_return_result(event=existing)
+        if lines is not None and replayed.return_operation is not None:
+            recorded = {
+                op_line.inventory_item_id: (
+                    op_line.conforming_quantity,
+                    op_line.breakage_quantity,
+                )
+                for op_line in replayed.return_operation.lines.all()
+            }
+            if not isinstance(lines, list) or len(lines) != len(recorded):
+                raise LogisticsServiceError(
+                    "Le rejeu du retour correctif ne correspond pas aux quantités enregistrées.",
+                    code=AMENDMENT_LOGISTICS_INVALID_RETURN_BREAKDOWN,
+                )
+            for entry in lines:
+                raw_id = entry.get("inventory_item_id") if isinstance(entry, dict) else None
+                try:
+                    item_id = raw_id if isinstance(raw_id, UUID) else UUID(str(raw_id))
+                except (TypeError, ValueError) as error:
+                    raise LogisticsServiceError(
+                        "Identifiant d'article invalide lors du rejeu du retour correctif.",
+                        code=AMENDMENT_LOGISTICS_INVALID_RETURN_BREAKDOWN,
+                    ) from error
+                if recorded.get(item_id) != (
+                    entry.get("conforming_quantity"),
+                    entry.get("breakage_quantity"),
+                ):
+                    raise LogisticsServiceError(
+                        "Le rejeu du retour correctif contredit les quantités déjà validées.",
+                        code=AMENDMENT_LOGISTICS_INVALID_RETURN_BREAKDOWN,
+                    )
+        return replayed
 
     deltas = compute_post_dispatch_amendment_deltas(scope=scope, draft=draft)
     if not deltas["has_prior_dispatch"]:
@@ -549,8 +701,11 @@ def execute_corrective_return_for_amendment(
             code=AMENDMENT_LOGISTICS_NO_CORRECTIVE_RETURN,
         )
 
+    _, net_dispatched = _physical_dispatch_snapshot(scope=scope, draft=draft)
     breakdown = _normalize_corrective_return_breakdown(
-        return_lines=return_lines, requested_lines=lines
+        return_lines=return_lines,
+        requested_lines=lines,
+        net_dispatched=net_dispatched,
     )
 
     item_ids = sorted(line["inventory_item_id"] for line in return_lines)

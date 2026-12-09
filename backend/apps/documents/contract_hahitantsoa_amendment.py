@@ -39,7 +39,9 @@ SCOPE = "hahitantsoa"
 
 
 @transaction.atomic
-def prepare_hahitantsoa_signed_amendment(*, dossier_id, request_id, actor):
+def prepare_hahitantsoa_signed_amendment(
+    *, dossier_id, request_id, actor, corrective: bool = False
+):
     require_reservation_sensitive_actor(actor=actor)
     draft = HahitantsoaEventDraft.objects.select_for_update().get(pk=dossier_id)
     receipt = effective_amendment_receipt(scope=SCOPE, draft=draft)
@@ -51,7 +53,9 @@ def prepare_hahitantsoa_signed_amendment(*, dossier_id, request_id, actor):
     )
     if period != (draft.start_at, draft.end_at):
         raise ValueError("The dossier period differs from the effective contract.")
-    candidate = plan_hahitantsoa_amendment(draft=draft, request_id=request_id)
+    candidate = plan_hahitantsoa_amendment(
+        draft=draft, request_id=request_id, corrective=corrective
+    )
     assert_effective_amendment_base(scope=SCOPE, draft=draft, receipt=receipt, candidate=candidate)
     if receipt.revision_number >= 32767:
         raise ValueError("Amendment sequence limit reached.")
@@ -72,6 +76,13 @@ def prepare_hahitantsoa_signed_amendment(*, dossier_id, request_id, actor):
         actor=actor,
         predecessor=receipt.proposal,
         candidate=candidate,
+    )
+
+
+def prepare_hahitantsoa_corrective_amendment(*, dossier_id, request_id, actor):
+    """Explicit post-billing/post-dispatch corrective amendment preparation for Hahitantsoa."""
+    return prepare_hahitantsoa_signed_amendment(
+        dossier_id=dossier_id, request_id=request_id, actor=actor, corrective=True
     )
 
 
@@ -113,7 +124,10 @@ def apply_hahitantsoa_approved_amendment(
     request_data = content.get("amendment_request")
     if not isinstance(request_data, dict) or not request_data.get("request_id"):
         raise ValueError("Amendment lacks a signed candidate request.")
-    candidate = plan_hahitantsoa_amendment(draft=draft, request_id=request_data["request_id"])
+    is_corrective = request_data.get("amendment_mode") == "corrective"
+    candidate = plan_hahitantsoa_amendment(
+        draft=draft, request_id=request_data["request_id"], corrective=is_corrective
+    )
     assert_effective_amendment_base(scope=SCOPE, draft=draft, receipt=current, candidate=candidate)
     base_changed = candidate.base_snapshot != content.get("amendment_base_snapshot")
     if candidate.request != request_data or base_changed:
@@ -129,7 +143,7 @@ def apply_hahitantsoa_approved_amendment(
     )
     if snapshot != content.get("business_snapshot"):
         raise ValueError("Current amendment data differs from the signed proposal.")
-    validate_amendment_finance(draft, candidate)
+    validate_amendment_finance(draft, candidate, corrective=is_corrective)
     document = DocumentInstance.objects.select_for_update().get(
         pk=claims["document_id"], hahitantsoa_event_draft=draft
     )

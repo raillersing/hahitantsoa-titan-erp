@@ -42,7 +42,7 @@ SCOPE = "titan"
 
 
 @transaction.atomic
-def prepare_titan_signed_amendment(*, dossier_id, request, actor):
+def prepare_titan_signed_amendment(*, dossier_id, request, actor, corrective: bool = False):
     """Persist only the proposed document and snapshot; never mutate live business data."""
     require_reservation_sensitive_actor(actor=actor)
     draft = ReservationDraft.objects.select_for_update().get(pk=dossier_id)
@@ -52,7 +52,7 @@ def prepare_titan_signed_amendment(*, dossier_id, request, actor):
     )
     if period != (draft.start_at, draft.end_at):
         raise ValueError("The dossier period differs from the effective contract.")
-    candidate = plan_titan_amendment(draft=draft, request=request)
+    candidate = plan_titan_amendment(draft=draft, request=request, corrective=corrective)
     assert_effective_amendment_base(scope=SCOPE, draft=draft, receipt=receipt, candidate=candidate)
     if receipt.revision_number >= 32767:
         raise ValueError("Amendment sequence limit reached.")
@@ -74,6 +74,13 @@ def prepare_titan_signed_amendment(*, dossier_id, request, actor):
         actor=actor,
         predecessor=receipt.proposal,
         candidate=candidate,
+    )
+
+
+def prepare_titan_corrective_amendment(*, dossier_id, request, actor):
+    """Explicit post-billing/post-dispatch corrective amendment preparation for Titan."""
+    return prepare_titan_signed_amendment(
+        dossier_id=dossier_id, request=request, actor=actor, corrective=True
     )
 
 
@@ -123,7 +130,11 @@ def apply_titan_approved_amendment(*, dossier_id, proposal_id, review_id, operat
         raise ValueError("The amendment predecessor is no longer effective.")
     chain = read_proposal_chain(scope=SCOPE, dossier_id=draft.pk, proposal=proposal)
     content = chain[-1]["content"]
-    candidate = plan_titan_amendment(draft=draft, request=content.get("amendment_request"))
+    request_payload = content.get("amendment_request")
+    is_corrective = (
+        isinstance(request_payload, dict) and request_payload.get("amendment_mode") == "corrective"
+    )
+    candidate = plan_titan_amendment(draft=draft, request=request_payload, corrective=is_corrective)
     assert_effective_amendment_base(scope=SCOPE, draft=draft, receipt=current, candidate=candidate)
     if candidate.base_snapshot != content.get("amendment_base_snapshot"):
         raise ValueError("The signed amendment base has changed.")
@@ -138,7 +149,7 @@ def apply_titan_approved_amendment(*, dossier_id, proposal_id, review_id, operat
     )
     if target_snapshot != content.get("business_snapshot"):
         raise ValueError("Current amendment data differs from the signed proposal.")
-    validate_amendment_finance(draft, candidate)
+    validate_amendment_finance(draft, candidate, corrective=is_corrective)
     document = DocumentInstance.objects.select_for_update().get(
         pk=claims["document_id"], reservation_draft=draft
     )

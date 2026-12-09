@@ -12,9 +12,14 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from apps.audit.models import AuditEvent
+from apps.billing.models import (
+    BillingInvoice,
+    BillingInvoiceSourceKind,
+    BillingInvoiceStatus,
+)
 from apps.customers.models import Customer
 from apps.documents.contract_revision_proposals import persist_contract_revision_proposal
-from apps.documents.models import ContractRevisionApplication
+from apps.documents.models import ContractRevisionApplication, DocumentInstance
 from apps.hahitantsoa.models import (
     HahitantsoaEventCloseout,
     HahitantsoaEventDraft,
@@ -39,12 +44,15 @@ from apps.logistics.amendment_corrections import (
     AMENDMENT_LOGISTICS_NO_COMPLEMENTARY_OUTBOUND,
     AMENDMENT_LOGISTICS_NO_CORRECTIVE_RETURN,
     AMENDMENT_LOGISTICS_NO_PRIOR_DISPATCH,
+    AMENDMENT_LOGISTICS_REQUIRES_FULL_PAYMENT,
+    AMENDMENT_LOGISTICS_RETURN_DETAILS_REQUIRED,
     compute_post_dispatch_amendment_deltas,
     execute_complementary_outbound_for_amendment,
     execute_corrective_return_for_amendment,
 )
 from apps.logistics.models import LogisticsAmendmentCorrectionKind, LogisticsEvent
 from apps.logistics.services import LogisticsServiceError
+from apps.payments.models import Payment, PaymentKind, PaymentStatus
 from apps.reservations.models import (
     ReservationCloseout,
     ReservationDraft,
@@ -89,6 +97,7 @@ def _make_dossier(scope: str, *, actor):
     )
     start = timezone.now() + timedelta(days=5)
     end = start + timedelta(hours=8)
+    now = timezone.now()
     if scope == "titan":
         draft = ReservationDraft.objects.create(
             customer=customer,
@@ -97,7 +106,11 @@ def _make_dossier(scope: str, *, actor):
             subtotal_amount=Decimal("500000.00"),
             total_amount=Decimal("500000.00"),
             status="confirmed",
-            confirmed_at=timezone.now(),
+            contract_signed_at=now,
+            contract_signed_by=actor,
+            required_deposit_received_at=now,
+            required_deposit_received_by=actor,
+            confirmed_at=now,
             confirmed_by=actor,
             created_by=actor,
         )
@@ -110,12 +123,57 @@ def _make_dossier(scope: str, *, actor):
             end_at=end,
             total_amount=Decimal("500000.00"),
             status="confirmed",
-            confirmed_at=timezone.now(),
+            contract_signed_at=now,
+            contract_signed_by=actor,
+            required_deposit_received_at=now,
+            required_deposit_received_by=actor,
+            confirmed_at=now,
             confirmed_by=actor,
             created_by=actor,
         )
         owner = {"hahitantsoa_event_draft": draft}
     return draft, owner
+
+
+def _regularize_commercial_and_invoice(scope: str, draft, owner: dict, actor, amount: Decimal):
+    """Ensure confirmed commercial payment, issued invoice PDF, and billing invoice cover amount."""
+    now = timezone.now()
+    receipt = DocumentInstance.objects.create(**owner)
+    Payment.objects.create(
+        **owner,
+        payment_kind=PaymentKind.BALANCE,
+        payment_method="cash",
+        payment_status=PaymentStatus.CONFIRMED,
+        amount=amount,
+        receipt_document=receipt,
+        paid_at=now,
+    )
+    invoice_doc = DocumentInstance.objects.create(
+        **owner,
+        customer=draft.customer,
+        template_key=f"{scope}.invoice.v1",
+        template_version="v1",
+        template_label="Facture finale",
+        business_scope=scope,
+        document_type="invoice",
+        status="generated",
+        pdf_generated_at=now,
+        pdf_storage_path=f"documents/{scope}/inv-{uuid4().hex[:8]}.pdf",
+        pdf_content_checksum="a" * 64,
+        invoice_amount_snapshot=amount,
+    )
+    BillingInvoice.objects.create(
+        **owner,
+        document_instance=invoice_doc,
+        source_kind=BillingInvoiceSourceKind.COMMERCIAL_CLOSEOUT,
+        invoice_status=BillingInvoiceStatus.SETTLED,
+        amount=amount,
+        issued_at=now,
+        settled_at=now,
+        settled_by=actor,
+        created_by=actor,
+        updated_by=actor,
+    )
 
 
 def _set_dossier_lines(scope: str, draft, items_and_quantities: list[tuple[InventoryItem, int]]):
@@ -200,6 +258,19 @@ def test_complementary_outbound_after_dispatch_and_idempotent_replay(scope, djan
     _set_dossier_lines(scope, draft, [(chairs, 15), (tables, 4)])
 
     client = _auth_client(actor)
+
+    # F03: Without payment/invoice regularization, complementary outbound MUST be rejected (0 moves)
+    blocked_unpaid = client.post(
+        f"/api/v1/logistics/amendment-corrections/{scope}/{draft.pk}/complementary-outbound/",
+        {"application_id": str(amendment.pk)},
+        format="json",
+    )
+    assert blocked_unpaid.status_code == 400
+    assert blocked_unpaid.data["code"] == AMENDMENT_LOGISTICS_REQUIRES_FULL_PAYMENT
+    assert get_current_inventory_stock(inventory_item_id=chairs.id) == 40
+    assert LogisticsEvent.objects.filter(contract_revision_application=amendment).count() == 0
+
+    _regularize_commercial_and_invoice(scope, draft, owner, actor, draft.total_amount)
     delta_resp = client.get(f"/api/v1/logistics/amendment-corrections/{scope}/{draft.pk}/")
     assert delta_resp.status_code == 200, delta_resp.data
     assert delta_resp.data["has_prior_dispatch"] is True
@@ -260,6 +331,7 @@ def test_complementary_outbound_rolls_back_atomically_on_insufficient_stock(
 
     _set_dossier_lines(scope, draft, [(chairs, 10)])
     _dispatch_initial_stock(owner, [(chairs, 10)], actor)
+    _regularize_commercial_and_invoice(scope, draft, owner, actor, draft.total_amount)
     apps = _apply_revisions(scope, draft, owner, actor, count=2)
     amendment = apps[-1]
     # Chairs +5 is available, but scarce +5 exceeds stock 2 => entire transaction must reject!
@@ -294,6 +366,20 @@ def test_corrective_return_after_dispatch_with_breakage_and_replay(scope, django
     _set_dossier_lines(scope, draft, [(chairs, 6)])
 
     client = _auth_client(actor)
+
+    # F04: Omitting explicit lines MUST be rejected (no silent assumption of 100% conforming)
+    missing_lines = client.post(
+        f"/api/v1/logistics/amendment-corrections/{scope}/{draft.pk}/corrective-return/",
+        {"application_id": str(amendment.pk)},
+        format="json",
+    )
+    assert missing_lines.status_code == 400
+    with pytest.raises(LogisticsServiceError) as exc_missing:
+        execute_corrective_return_for_amendment(
+            scope=scope, dossier_id=draft.pk, application_id=amendment.pk, actor=actor
+        )
+    assert exc_missing.value.code == AMENDMENT_LOGISTICS_RETURN_DETAILS_REQUIRED
+    assert get_current_inventory_stock(inventory_item_id=chairs.id) == 40
 
     # Invalid breakdown rejected (conforming + breakage != expected)
     bad_resp = client.post(
@@ -360,10 +446,24 @@ def test_corrective_return_after_dispatch_with_breakage_and_replay(scope, django
     assert after["complementary_outbound_lines"] == []
     assert after["corrective_return_lines"] == []
 
-    # Idempotent replay
+    # Idempotent replay with matching lines succeeds; conflicting lines rejected
     replay = client.post(
         f"/api/v1/logistics/amendment-corrections/{scope}/{draft.pk}/corrective-return/",
-        {"application_id": str(amendment.pk)},
+        {
+            "application_id": str(amendment.pk),
+            "lines": [
+                {
+                    "inventory_item_id": str(chairs.id),
+                    "conforming_quantity": 3,
+                    "breakage_quantity": 1,
+                },
+                {
+                    "inventory_item_id": str(tables.id),
+                    "conforming_quantity": 6,
+                    "breakage_quantity": 0,
+                },
+            ],
+        },
         format="json",
     )
     assert replay.status_code == 200
@@ -371,6 +471,28 @@ def test_corrective_return_after_dispatch_with_breakage_and_replay(scope, django
     assert replay.data["event"]["id"] == ok_resp.data["event"]["id"]
     assert replay.data["return_operation_id"] == ok_resp.data["return_operation_id"]
     assert get_current_inventory_stock(inventory_item_id=chairs.id) == 43
+
+    conflicting_replay = client.post(
+        f"/api/v1/logistics/amendment-corrections/{scope}/{draft.pk}/corrective-return/",
+        {
+            "application_id": str(amendment.pk),
+            "lines": [
+                {
+                    "inventory_item_id": str(chairs.id),
+                    "conforming_quantity": 4,
+                    "breakage_quantity": 0,
+                },
+                {
+                    "inventory_item_id": str(tables.id),
+                    "conforming_quantity": 6,
+                    "breakage_quantity": 0,
+                },
+            ],
+        },
+        format="json",
+    )
+    assert conflicting_replay.status_code == 400
+    assert conflicting_replay.data["code"] == AMENDMENT_LOGISTICS_INVALID_RETURN_BREAKDOWN
 
 
 @pytest.mark.parametrize("scope", ["titan", "hahitantsoa"])
@@ -384,6 +506,7 @@ def test_mixed_amendment_allows_both_complementary_outbound_and_corrective_retur
 
     _set_dossier_lines(scope, draft, [(chairs, 10), (tables, 8)])
     _dispatch_initial_stock(owner, [(chairs, 10), (tables, 8)], actor)
+    _regularize_commercial_and_invoice(scope, draft, owner, actor, draft.total_amount)
 
     # Same revision rev 2 increases chairs (10->14) AND decreases tables (8->5)
     apps = _apply_revisions(scope, draft, owner, actor, count=2)
@@ -394,7 +517,17 @@ def test_mixed_amendment_allows_both_complementary_outbound_and_corrective_retur
         scope=scope, dossier_id=draft.pk, application_id=amendment.pk, actor=actor
     )
     ret_res = execute_corrective_return_for_amendment(
-        scope=scope, dossier_id=draft.pk, application_id=amendment.pk, actor=actor
+        scope=scope,
+        dossier_id=draft.pk,
+        application_id=amendment.pk,
+        actor=actor,
+        lines=[
+            {
+                "inventory_item_id": tables.id,
+                "conforming_quantity": 3,
+                "breakage_quantity": 0,
+            }
+        ],
     )
     assert out_res.logistics_event.pk != ret_res.logistics_event.pk
     assert get_current_inventory_stock(inventory_item_id=chairs.id) == 36
@@ -504,6 +637,7 @@ def test_concurrent_sync04_complementary_outbound_and_corrective_return_are_idem
 
     _set_dossier_lines(scope, draft, [(chairs, 10), (tables, 10)])
     _dispatch_initial_stock(owner, [(chairs, 10), (tables, 10)], actor)
+    _regularize_commercial_and_invoice(scope, draft, owner, actor, draft.total_amount)
     apps = _apply_revisions(scope, draft, owner, actor, count=2)
     amendment = apps[-1]
     _set_dossier_lines(scope, draft, [(chairs, 16), (tables, 6)])
@@ -542,7 +676,17 @@ def test_concurrent_sync04_complementary_outbound_and_corrective_return_are_idem
         try:
             ret_barrier.wait(timeout=10)
             return execute_corrective_return_for_amendment(
-                scope=scope, dossier_id=draft.pk, application_id=amendment.pk, actor=actor
+                scope=scope,
+                dossier_id=draft.pk,
+                application_id=amendment.pk,
+                actor=actor,
+                lines=[
+                    {
+                        "inventory_item_id": tables.id,
+                        "conforming_quantity": 4,
+                        "breakage_quantity": 0,
+                    }
+                ],
             )
         finally:
             connections.close_all()

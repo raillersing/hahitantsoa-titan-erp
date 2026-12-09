@@ -427,6 +427,7 @@ class BillingInstallmentAllocation(UUIDModel, TimestampedModel, AuditableModel):
 class BillingRefundObligationStatus(models.TextChoices):
     PENDING = "pending", "pending"
     EXECUTED = "executed", "executed"
+    SUPERSEDED = "superseded", "superseded"
 
 
 class BillingRefundObligation(UUIDModel, TimestampedModel, AuditableModel):
@@ -479,6 +480,22 @@ class BillingRefundObligation(UUIDModel, TimestampedModel, AuditableModel):
         on_delete=models.SET_NULL,
         related_name="+",
     )
+    superseded_at = models.DateTimeField(null=True, blank=True)
+    superseded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+    )
+    superseded_by_application = models.ForeignKey(
+        ContractRevisionApplication,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="superseded_refund_obligations",
+    )
+    superseded_reason = models.TextField(blank=True)
     notes = models.TextField(blank=True)
 
     class Meta:
@@ -524,12 +541,25 @@ class BillingRefundObligation(UUIDModel, TimestampedModel, AuditableModel):
                         & models.Q(executed_at__isnull=True)
                         & models.Q(executed_by__isnull=True)
                         & models.Q(document_instance__isnull=True)
+                        & models.Q(superseded_at__isnull=True)
+                        & models.Q(superseded_by__isnull=True)
+                        & models.Q(superseded_by_application__isnull=True)
                     )
                     | (
                         models.Q(status=BillingRefundObligationStatus.EXECUTED)
                         & models.Q(executed_at__isnull=False)
                         & models.Q(executed_by__isnull=False)
                         & models.Q(document_instance__isnull=False)
+                        & models.Q(superseded_at__isnull=True)
+                        & models.Q(superseded_by__isnull=True)
+                        & models.Q(superseded_by_application__isnull=True)
+                    )
+                    | (
+                        models.Q(status=BillingRefundObligationStatus.SUPERSEDED)
+                        & models.Q(executed_at__isnull=True)
+                        & models.Q(executed_by__isnull=True)
+                        & models.Q(document_instance__isnull=True)
+                        & models.Q(superseded_at__isnull=False)
                     )
                 ),
                 name="billing_refund_obligation_status_markers_consistent",

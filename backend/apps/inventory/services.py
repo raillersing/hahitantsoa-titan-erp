@@ -1157,11 +1157,35 @@ def _validate_return_operation_delivery_scope(
             prior_returns = prior_returns.filter(
                 return_operation__hahitantsoa_event_draft=return_operation.hahitantsoa_event_draft
             )
-    if prior_returns.exists():
+    locked_prior_lines = list(prior_returns)
+    corrective_return_op_ids = (
+        set(
+            InventoryReturnOperation.objects.filter(
+                pk__in={line.return_operation_id for line in locked_prior_lines},
+                logistics_event__correction_kind="corrective_return",
+            ).values_list("pk", flat=True)
+        )
+        if locked_prior_lines
+        else set()
+    )
+    if any(line.return_operation_id not in corrective_return_op_ids for line in locked_prior_lines):
         raise InventoryStockMovementError(
             "Un retour complet a déjà été validé pour cette sortie.",
             code=RETURN_OPERATION_QUANTITY_EXCEEDED,
         )
+
+    # Deduct units already accounted for by mid-lifecycle SYNC-04 corrective returns
+    # so the final return validates the exact remaining dispatched quantities.
+    remaining_outbound_by_item = dict(outbound_by_item)
+    for corrective_line in locked_prior_lines:
+        if corrective_line.return_operation_id not in corrective_return_op_ids:
+            continue
+        item_id = corrective_line.inventory_item_id
+        remaining = remaining_outbound_by_item.get(item_id, 0) - corrective_line.expected_quantity
+        if remaining <= 0:
+            remaining_outbound_by_item.pop(item_id, None)
+        else:
+            remaining_outbound_by_item[item_id] = remaining
 
     requested_by_item: dict[object, int] = {}
     for line in lines:
@@ -1172,14 +1196,14 @@ def _validate_return_operation_delivery_scope(
         )
 
     for item_id, requested_quantity in requested_by_item.items():
-        outbound_quantity = outbound_by_item.get(item_id, 0)
+        outbound_quantity = remaining_outbound_by_item.get(item_id, 0)
         if outbound_quantity <= 0 or requested_quantity != outbound_quantity:
             raise InventoryStockMovementError(
                 "Le retour doit qualifier intégralement chaque quantité livrée.",
                 code=RETURN_OPERATION_QUANTITY_EXCEEDED,
             )
 
-    if set(requested_by_item) != set(outbound_by_item):
+    if set(requested_by_item) != set(remaining_outbound_by_item):
         raise InventoryStockMovementError(
             "Le retour doit inclure tous les articles livrés.",
             code=RETURN_OPERATION_QUANTITY_EXCEEDED,

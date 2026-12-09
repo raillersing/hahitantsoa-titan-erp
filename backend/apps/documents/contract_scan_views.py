@@ -246,6 +246,7 @@ class TitanAmendmentInputSerializer(serializers.Serializer):
     reason = serializers.CharField(max_length=255)
     notes = serializers.CharField(max_length=5000, allow_blank=True)
     lines = AmendmentLineInputSerializer(many=True, allow_empty=False, max_length=500)
+    corrective = serializers.BooleanField(required=False, default=False)
 
 
 class HahitantsoaAmendmentInputSerializer(serializers.Serializer):
@@ -254,11 +255,13 @@ class HahitantsoaAmendmentInputSerializer(serializers.Serializer):
     lines = HahitantsoaEventDraftAmendmentRequestLineCreateSerializer(
         many=True, required=False, max_length=500
     )
+    corrective = serializers.BooleanField(required=False, default=False)
 
     def validate(self, attrs):
         existing = "request_id" in attrs
         new = "request" in attrs and "lines" in attrs
-        if existing == new or (existing and set(attrs) != {"request_id"}):
+        non_flag_keys = {key for key in attrs if key != "corrective"}
+        if existing == new or (existing and non_flag_keys != {"request_id"}):
             raise serializers.ValidationError("Supply an existing or complete new request.")
         if new:
             ids = [line["inventory_item"].pk for line in attrs["lines"]]
@@ -327,15 +330,24 @@ class AmendmentContractProposalAPIView(InitialContractProposalAPIView):
         if scope == "titan":
             serializer = TitanAmendmentInputSerializer(data=request.data)
             serializer.is_valid(raise_exception=True)
+            validated = dict(serializer.validated_data)
+            corrective = bool(validated.pop("corrective", False))
             return prepare_titan_signed_amendment(
-                dossier_id=dossier_id, request=dict(serializer.validated_data), actor=request.user
+                dossier_id=dossier_id,
+                request=validated,
+                actor=request.user,
+                corrective=corrective,
             )
         serializer = HahitantsoaAmendmentInputSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
+        corrective = bool(data.get("corrective", False))
         if "request_id" in data:
             return prepare_hahitantsoa_signed_amendment(
-                dossier_id=dossier_id, request_id=data["request_id"], actor=request.user
+                dossier_id=dossier_id,
+                request_id=data["request_id"],
+                actor=request.user,
+                corrective=corrective,
             )
         with transaction.atomic():
             draft = HahitantsoaEventDraft.objects.select_for_update().get(pk=dossier_id)
@@ -345,7 +357,7 @@ class AmendmentContractProposalAPIView(InitialContractProposalAPIView):
             ):
                 raise serializers.ValidationError("Material lines do not match the rental type.")
             creator = HahitantsoaEventDraftAmendmentRequestCreateSerializer(
-                context={"event_draft": draft, "actor": request.user}
+                context={"event_draft": draft, "actor": request.user, "corrective": corrective}
             )
             amendment = creator.create(data["request"])
             line_creator = HahitantsoaEventDraftAmendmentRequestLineCreateSerializer(
@@ -354,7 +366,10 @@ class AmendmentContractProposalAPIView(InitialContractProposalAPIView):
             for line in data["lines"]:
                 line_creator.create(line)
             return prepare_hahitantsoa_signed_amendment(
-                dossier_id=dossier_id, request_id=amendment.pk, actor=request.user
+                dossier_id=dossier_id,
+                request_id=amendment.pk,
+                actor=request.user,
+                corrective=corrective,
             )
 
     @extend_schema(

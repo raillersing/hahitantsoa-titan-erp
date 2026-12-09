@@ -655,6 +655,7 @@ class HahitantsoaEventDraftAmendmentRequestCreateSerializer(serializers.Serializ
             changed_location_details=validated_data.get("changed_location_details", ""),
             changed_service_notes=validated_data.get("changed_service_notes"),
             changed_notes=validated_data.get("changed_notes", ""),
+            corrective=bool(self.context.get("corrective", False)),
         )
         self.context["result"] = result
         return result.amendment_request
