@@ -382,11 +382,11 @@ This validates the required profiles and contract fields without inspecting secr
 - Allowed command mode: authenticated GitHub operations and isolated checks; no claim of local WSL execution.
 - Allowed worktree behavior: one dedicated remote candidate branch per task; local worktree state is unknown until independently established. Existing branch requires explicit handoff.
 - Allowed mutation scope: qualified task-approved paths only; governance candidate may precede profile activation, but application mutation may not.
-- Forbidden actions: direct main writes, force push, branch deletion, overlapping active scope, secret or production access, self-approval and automatic merge.
+- Forbidden actions: direct main writes, force push, branch deletion, overlapping active scope, secret or production access, self-approval, agent merge (including manual/API/admin merge) and automatic merge.
 - Required live baseline behavior: exact base/head, active PR and ownership checks, cartography and relevant source inspection, unavailable local checks marked NOT_RUN.
 - Required deliverable format: SHA-bound diff, test evidence, CI links, limitations, independent review and next bounded task.
 - Merge/push policy: authorized draft publication only; human merge authority, mandatory gates and post-merge exact main CI remain unchanged.
-- Qualification: explicit human acceptance of the pilot and recorded acceptance tests before product mutation.
+- Qualification: explicit human acceptance of the pilot and recorded acceptance tests before product mutation. The repository-specific same-account exception for `raillersing` requires documented residual-risk acceptance, independent review and compensating controls under the linked pilot policy; it is not technical merge separation. No agent merge authority.
 
 ## Qualified remote execution pilot
 
