@@ -44,15 +44,15 @@ def issue_erp_request(
     target: ERPDocumentRevision,
     resolve_authorized_revision: Callable[[UUID, ERPDocumentRevision, str], AuthorizedRevision],
     policies: Mapping[tuple[UUID, str, str], SignaturePolicySnapshot],
-    save_frozen_snapshot: Callable[[SignatureRequest, SignaturePolicySnapshot, str], None],
     using: str = "default",
 ) -> SignatureRequest:
     """Resolve an exact, current revision and its server policy inside one transaction.
 
     The resolver must authorize the actor and lock the current document revision
-    before returning. The registry and snapshot writer are server dependencies;
-    the writer must use the supplied DB alias and perform no external effects.
+    before returning. The registry is supplied by the server. Policy storage
+    is mandatory and uses the same transaction and database alias.
     """
+    from apps.signatures.policy_repository import store_request_policy
     from apps.signatures.request_issuance import issue_signature_request
 
     with transaction.atomic(using=using):
@@ -77,5 +77,5 @@ def issue_erp_request(
             identities=resolved.participants,
             using=using,
         )
-        save_frozen_snapshot(request, snapshot, using)
+        store_request_policy(request, snapshot, page_count=resolved.page_count, using=using)
         return request

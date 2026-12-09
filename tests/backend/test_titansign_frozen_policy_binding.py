@@ -4,6 +4,8 @@ import pytest
 
 from apps.signatures.fields import SignatureField
 from apps.signatures.frozen_policy_binding import (
+    canonical_frozen_policy,
+    decode_frozen_policy,
     frozen_policy_digest,
     require_frozen_policy,
     require_native_role,
@@ -46,6 +48,19 @@ def test_canonical_methods_and_role_order(policy):
     )
     assert frozen_policy_digest(equivalent, page_count=2) == digest
     require_native_role(policy, role="client")
+
+
+def test_canonical_snapshot_round_trip_and_corruption(policy):
+    payload = canonical_frozen_policy(policy, page_count=2)
+    assert decode_frozen_policy(payload) == (policy, 2)
+    for malformed in ("", payload + " ", payload.replace("-v1", "-v2", 1), "[0]"):
+        with pytest.raises(SignatureLifecycleError, match="signature_policy_not_satisfied"):
+            decode_frozen_policy(malformed)
+    changed, pages = decode_frozen_policy(payload.replace('"contract"', '"different"', 1))
+    with pytest.raises(SignatureLifecycleError, match="signature_policy_not_satisfied"):
+        require_frozen_policy(
+            changed, page_count=pages, expected_sha256=frozen_policy_digest(policy, page_count=2)
+        )
 
 
 @pytest.mark.parametrize(

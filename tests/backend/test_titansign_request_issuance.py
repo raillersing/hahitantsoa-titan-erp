@@ -25,6 +25,7 @@ import sys
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 sys.path.insert(0, str(Path.cwd() / 'backend'))
@@ -45,7 +46,8 @@ from apps.signatures.erp_issuance import AuthorizedRevision, ERPDocumentRevision
 from apps.signatures.fields import SignatureField
 from apps.signatures.frozen_policy_binding import frozen_policy_digest
 from apps.signatures.lifecycle import SignatureLifecycleError
-from apps.signatures.models import SignatureRequest, SignatureParticipant
+from apps.signatures.models import SignatureRequest, SignatureParticipant, SignatureRequestPolicy
+from apps.signatures.policy_repository import store_request_policy
 from apps.signatures.policies import SignaturePolicySnapshot, SignatureRoleRule
 from apps.signatures.request_issuance import (
     ParticipantIdentity, issue_signature_request, request_uniqueness_statement,
@@ -61,6 +63,7 @@ try:
     with connection.schema_editor() as editor:
         editor.create_model(SignatureRequest)
         editor.create_model(SignatureParticipant)
+        editor.create_model(SignatureRequestPolicy)
     with connection.cursor() as cursor:
         cursor.execute(request_uniqueness_statement(schema))
     policy = SignaturePolicySnapshot(
@@ -122,14 +125,13 @@ try:
             target, 'contract', 'a' * 64, 1, identities, frozenset({'native'})
         )
 
-    def save_snapshot(request, snapshot, alias):
-        assert (snapshot, alias) == (policy, 'default')
+    def fail_snapshot(request, snapshot, *, page_count, using):
+        assert (snapshot, using) == (policy, 'default')
         assert connection.in_atomic_block
         assert request.policy_sha256 == frozen_policy_digest(snapshot, page_count=1)
         assert SignatureParticipant.objects.filter(request=request).count() == 2
 
-    def fail_snapshot(*params):
-        save_snapshot(*params)
+        store_request_policy(request, snapshot, page_count=page_count, using=using)
         raise RuntimeError('synthetic snapshot writer failure')
 
     envelope = dict(
@@ -138,14 +140,17 @@ try:
         policies={(target.tenant_id, target.activity, 'contract'): policy},
     )
     try:
-        issue_erp_request(**envelope, save_frozen_snapshot=fail_snapshot)
+        with patch('apps.signatures.policy_repository.store_request_policy', fail_snapshot):
+            issue_erp_request(**envelope)
     except RuntimeError as error:
         assert str(error) == 'synthetic snapshot writer failure'
     else:
         raise AssertionError('Failed snapshot write did not abort issuance')
     assert SignatureRequest.objects.count() == 0
     assert SignatureParticipant.objects.count() == 0
-    request = issue_erp_request(**envelope, save_frozen_snapshot=save_snapshot)
+    assert not SignatureRequestPolicy.objects.exists()
+    request = issue_erp_request(**envelope)
+    assert SignatureRequestPolicy.objects.filter(pk=request.pk).exists()
     assert SignatureRequest.objects.get(pk=request.pk).state == 'ready'
     assert SignatureParticipant.objects.count() == 2
     with transaction.atomic():

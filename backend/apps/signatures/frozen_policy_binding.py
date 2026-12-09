@@ -10,11 +10,12 @@ import json
 import re
 from hmac import compare_digest
 
-from apps.signatures.fields import SignatureFieldError
+from apps.signatures.fields import SignatureField, SignatureFieldError
 from apps.signatures.lifecycle import SignatureLifecycleError
 from apps.signatures.policies import (
     SignaturePolicyError,
     SignaturePolicySnapshot,
+    SignatureRoleRule,
     require_signature_method,
     validate_policy_snapshot,
 )
@@ -24,8 +25,8 @@ _DIGEST = re.compile(r"[0-9a-f]{64}")
 _ERROR = "signature_policy_not_satisfied"
 
 
-def frozen_policy_digest(policy: SignaturePolicySnapshot, *, page_count: int) -> str:
-    """Hash every policy field, ordered role and canonical method set."""
+def canonical_frozen_policy(policy: SignaturePolicySnapshot, *, page_count: int) -> str:
+    """Encode the versioned payload used by the existing digest."""
     if not isinstance(policy, SignaturePolicySnapshot):
         raise SignatureLifecycleError(_ERROR)
     try:
@@ -60,7 +61,35 @@ def frozen_policy_digest(policy: SignaturePolicySnapshot, *, page_count: int) ->
             for field in policy.fields
         ],
     ]
-    return hashlib.sha256(json.dumps(payload, separators=(",", ":")).encode("ascii")).hexdigest()
+    return json.dumps(payload, separators=(",", ":"))
+
+
+def frozen_policy_digest(policy: SignaturePolicySnapshot, *, page_count: int) -> str:
+    payload = canonical_frozen_policy(policy, page_count=page_count)
+    return hashlib.sha256(payload.encode("ascii")).hexdigest()
+
+
+def decode_frozen_policy(payload: str) -> tuple[SignaturePolicySnapshot, int]:
+    """Reject noncanonical, unsupported, and malformed stored representations."""
+    if not isinstance(payload, str) or len(payload) > 512_000:
+        raise SignatureLifecycleError(_ERROR)
+    try:
+        tag, key, version, consent, ttl, pages, roles, fields = json.loads(payload)
+        if tag != "titansign-frozen-policy-v1" or not isinstance(roles, list):
+            raise ValueError
+        policy = SignaturePolicySnapshot(
+            key,
+            version,
+            consent,
+            ttl,
+            tuple(SignatureRoleRule(role, frozenset(methods)) for role, methods in roles),
+            tuple(SignatureField(*field) for field in fields),
+        )
+        if canonical_frozen_policy(policy, page_count=pages) != payload:
+            raise ValueError
+    except ValueError, TypeError, RecursionError:
+        raise SignatureLifecycleError(_ERROR) from None
+    return policy, pages
 
 
 def require_frozen_policy(
