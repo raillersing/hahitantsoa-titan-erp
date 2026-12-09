@@ -84,7 +84,11 @@ def issue_native_session(
         except SignatureRequest.DoesNotExist:
             raise SignatureLifecycleError(_ERROR) from None
         current = RequestState(request.state)
-        if current not in (RequestState.READY, RequestState.IN_PROGRESS, RequestState.PARTIALLY_SIGNED):
+        if current not in (
+            RequestState.READY,
+            RequestState.IN_PROGRESS,
+            RequestState.PARTIALLY_SIGNED,
+        ):
             raise SignatureLifecycleError(_ERROR)
         roles = require_frozen_policy(
             frozen_policy, page_count=page_count, expected_sha256=request.policy_sha256
@@ -103,8 +107,9 @@ def issue_native_session(
         require_native_role(frozen_policy, role=selected.role)
         sessions = SignatureSession.objects.using(using)
         consumed = dict(
-            sessions.filter(participant__request=request, state=SessionState.CONSUMED.value)
-            .values_list("pk", "participant_id")
+            sessions.filter(
+                participant__request=request, state=SessionState.CONSUMED.value
+            ).values_list("pk", "participant_id")
         )
         # A receipt alone is not a staged proof. Require the full envelope chain.
         complete = set(
