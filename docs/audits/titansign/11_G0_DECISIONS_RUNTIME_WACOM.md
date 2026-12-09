@@ -30,6 +30,16 @@ Le propriétaire accepte le périmètre fonctionnel et les choix produit résidu
 - **Outbox PostgreSQL et livraison au moins une fois**. Conserver l’identifiant d’événement stable et une déduplication persistante côté consommateur. L’écriture métier et son marqueur doivent partager la transaction. La présence de Redis pour la disponibilité ERP ne démontre pas l’existence d’un worker Celery. Aucun réglage Celery, import Celery ou lancement de worker identifié sur #982 et #983. Recommander un consommateur PostgreSQL isolé pour les projections locales. Décider séparément du transport si une livraison à un processus externe est requise.
 - **Activation progressive**. Ergon reste le périmètre initial et le SaaS commercial un dérivé ultérieur. Les quatre modes, les preuves historiques et les révisions sont conservés. Qualifier d’abord le montage isolé, puis demander la décision explicite d’activation et les revues GitHub. Les preuves Wacom, les droits SDK et la décision juridique sur la biométrie restent distincts.
 
+## Arbitrages fonctionnels A/B qui conditionnent l’émetteur
+
+| Décision | Recommandation |
+|---|---|
+| Signataires, ordre et modes pour contrats et avenants Titan et Hahitantsoa | Figer la matrice par type de document et activité avec les parties habilitées et les zones validées. Chaque avenant porte sa propre demande. Conserver les quatre modes au niveau produit et n’autoriser que ceux validés pour le rôle et le document. |
+| Signature des autres documents | Décider explicitement si l’acceptation du proforma est requise, qui signe BL et retour, qui approuve préparation et sortie, et qui accepte décharge et règlement. Conserver les procédures actuelles pour factures, reçus, remboursements, commandes et casse tant que leur politique n’est pas acceptée. |
+| Modification de politique pendant une demande ouverte | Figer la version pour la demande en cours. Prévoir une annulation explicite et auditée si le changement doit s’appliquer immédiatement. Conserver DEC-009 et le lien à la révision exacte. |
+
+Le serveur résout la politique. PostgreSQL est la cible des projections internes. Un transport externe reste facultatif. Ces orientations restent au stade de proposition pour les ADR qui exigent une acceptation formelle. Le montage de qualification reste séparé d’une activation Ergon ou SaaS.
+
 ## Qualification Wacom
 
 Références candidates de 04_VALIDATION : STU-430 et STU-540, STU-541 à qualifier séparément. Device Kit/STU bas niveau et SDK Signature commercial répondent à des périmètres distincts. Les références SDK JS, Windows, SigCaptX ou Sign Pro dans 02_TECHNICAL_SPEC sont des possibilités, pas une sélection ni des droits acquis.
