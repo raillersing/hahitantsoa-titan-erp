@@ -46,8 +46,14 @@ from django.db import connection, DatabaseError, transaction
 from django.db.migrations.executor import MigrationExecutor
 from django.db.migrations.exceptions import IrreversibleError
 from django.utils import timezone
+from apps.signatures.erp_issuance import AuthorizedRevision, ERPDocumentRevision, issue_erp_request
 from apps.signatures.evidence_guards import require_evidence_append_only_guards
-from apps.signatures.models import SignatureRequest
+from apps.signatures.fields import SignatureField
+from apps.signatures.lifecycle import SignatureLifecycleError
+from apps.signatures.models import SignatureRequest, SignatureRequestPolicy
+from apps.signatures.policies import SignaturePolicySnapshot, SignatureRoleRule
+from apps.signatures.policy_repository import load_request_policy
+from apps.signatures.request_issuance import ParticipantIdentity
 
 with connection.cursor() as cursor:
     cursor.execute('CREATE SCHEMA ' + schema)
@@ -120,6 +126,57 @@ try:
         pass
     else:
         raise AssertionError('Destructive reverse migration accepted')
+    MigrationExecutor(connection).migrate([('signatures', '0003_signature_request_policy')])
+    assert SignatureRequest.objects.get(pk=request.pk).policy_sha256 == 'b' * 64
+    assert not SignatureRequestPolicy.objects.exists()
+    target_revision = ERPDocumentRevision(request.tenant_id, 'titan', uuid4(), uuid4())
+    methods = frozenset({'native'})
+    policy = SignaturePolicySnapshot(
+        'contract', 1, 'v1', 300, (SignatureRoleRule('client', methods),),
+        (SignatureField(1, 0, 0, 100, 100, 'client'),),
+    )
+    options = dict(
+        actor_id=uuid4(), target=target_revision,
+        resolve_authorized_revision=lambda actor, target, alias: AuthorizedRevision(
+            target, 'contract', 'a' * 64, 1, (ParticipantIdentity('client', 'person-a'),), methods
+        ),
+        policies={(request.tenant_id, 'titan', 'contract'): policy},
+    )
+    with transaction.atomic():
+        issued = issue_erp_request(**options)
+        assert SignatureRequestPolicy.objects.filter(pk=issued.pk).exists()
+        transaction.set_rollback(True)
+    assert not SignatureRequest.objects.filter(pk=issued.pk).exists()
+    assert not SignatureRequestPolicy.objects.exists()
+    issued = issue_erp_request(**options)
+    assert load_request_policy(tenant_id=request.tenant_id, request_id=issued.pk) == (policy, 1)
+    for tenant_id, request_id in ((uuid4(), issued.pk), (request.tenant_id, request.pk)):
+        try:
+            load_request_policy(tenant_id=tenant_id, request_id=request_id)
+        except SignatureLifecycleError as exc:
+            assert exc.code == 'signature_policy_unavailable'
+        else:
+            raise AssertionError('Missing or foreign snapshot was accepted')
+    try:
+        with transaction.atomic():
+            SignatureRequestPolicy.objects.create(request=request, payload='[]')
+    except DatabaseError as exc:
+        assert exc.__cause__.sqlstate == '23514'
+    else:
+        raise AssertionError('Payload with divergent digest was accepted')
+    for statement in (
+        'UPDATE signatures_signaturerequestpolicy SET payload = payload',
+        'DELETE FROM signatures_signaturerequestpolicy',
+        'TRUNCATE signatures_signaturerequestpolicy',
+        "UPDATE signatures_signaturerequest SET policy_sha256 = repeat('0', 64)",
+    ):
+        try:
+            with transaction.atomic(), connection.cursor() as cursor:
+                cursor.execute(statement)
+        except DatabaseError as exc:
+            assert exc.__cause__.sqlstate == '55000'
+        else:
+            raise AssertionError('Immutable snapshot was mutated')
 finally:
     with connection.cursor() as cursor:
         cursor.execute('SET search_path TO public')
