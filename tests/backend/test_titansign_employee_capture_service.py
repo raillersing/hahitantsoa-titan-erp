@@ -62,7 +62,7 @@ from apps.signatures.fields import SignatureField
 from apps.signatures.lifecycle import SignatureLifecycleError
 from apps.signatures.models import (
     SignatureRequest, SignatureParticipant, SignatureSession,
-    SignatureRecord, SignatureEvidenceEnvelope,
+    SignatureRecord, SignatureEvidenceEnvelope, SignatureConsumptionReceipt,
 )
 from apps.signatures.native_visual_submission import VERSION, parse_visual_submission
 from apps.signatures.outbox_store import outbox_runtime_grant_statements
@@ -180,6 +180,28 @@ try:
         canonical = parse_visual_submission(body, scope=scope).canonical_bytes
         assert bytes(envelope.ciphertext) != canonical
         assert SignatureSession.objects.using(alias).get(pk=scope.session_id).state == 'consumed'
+        # A matching retry returns the original metadata, not a new proof.
+        assert stage_employee_visual_record(**facts) == reference
+        assert SignatureRecord.objects.using(alias).count() == 1
+        assert SignatureConsumptionReceipt.objects.using(alias).count() == 1
+        changed = json.loads(body)
+        changed['strokes'][0][1]['x'] = 0.7
+        for changes, error in (
+            ({'body': json.dumps(changed).encode()}, 'signature_idempotency_conflict'),
+            ({'idempotency_key': uuid4()}, 'signature_idempotency_conflict'),
+            ({'token': '0' * 64}, 'signature_challenge_invalid'),
+        ):
+            try:
+                stage_employee_visual_record(**(facts | changes))
+            except SignatureLifecycleError as exc:
+                assert exc.code == error, exc.code
+            else:
+                raise AssertionError('Conflicting replay accepted')
+        denied(stage_employee_visual_record, facts | {'actor': outsider})
+        User.objects.filter(pk=actor.pk).update(is_staff=False)
+        denied(stage_employee_visual_record, facts)
+        User.objects.filter(pk=actor.pk).update(is_staff=True)
+        assert SignatureRecord.objects.using(alias).count() == 1
         with db.cursor() as cursor:
             cursor.execute('RESET ROLE')
         transaction.set_rollback(True, using=alias)
