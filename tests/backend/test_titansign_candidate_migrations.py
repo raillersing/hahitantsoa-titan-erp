@@ -8,15 +8,21 @@ import pytest
 
 
 def test_candidate_migrations_postgresql():
+    port = os.environ.get("TITANSIGN_TEST_POSTGRES_PORT", "5432")
     if (
         os.environ.get("POSTGRES_DB") != "titansign_ci_schema"
         or os.environ.get("POSTGRES_USER") != "titansign_ci"
         or os.environ.get("POSTGRES_HOST") != "localhost"
-        or os.environ.get("POSTGRES_PORT") != "5432"
+        or not port.isascii()
+        or not port.isdecimal()
+        or not 1 <= int(port) <= 65535
+        or os.environ.get("POSTGRES_PORT") != port
     ):
         pytest.skip("Requires dedicated TitanSign CI PostgreSQL")
     script = r"""
+import os
 import sys
+from datetime import timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -29,7 +35,7 @@ settings.configure(
     DATABASES={'default': {
         'ENGINE': 'django.db.backends.postgresql',
         'NAME': 'titansign_ci_schema', 'USER': 'titansign_ci',
-        'PASSWORD': 'titansign_ci', 'HOST': 'localhost', 'PORT': '5432',
+        'PASSWORD': 'titansign_ci', 'HOST': 'localhost', 'PORT': os.environ['POSTGRES_PORT'],
     }},
     USE_TZ=True,
 )
@@ -39,6 +45,8 @@ from django.core.management import call_command
 from django.db import connection, DatabaseError, transaction
 from django.db.migrations.executor import MigrationExecutor
 from django.db.migrations.exceptions import IrreversibleError
+from django.utils import timezone
+from apps.signatures.evidence_guards import require_evidence_append_only_guards
 from apps.signatures.models import SignatureRequest
 
 with connection.cursor() as cursor:
@@ -48,12 +56,38 @@ try:
         cursor.execute('SET search_path TO ' + schema)
         cursor.execute('SET statement_timeout TO 5000')
     target = [('signatures', '0002_candidate_guards')]
+    MigrationExecutor(connection).migrate([('signatures', '0001_initial')])
+    request = SignatureRequest.objects.create(
+        tenant_id=uuid4(), revision_id=uuid4(), document_sha256='a' * 64,
+        policy_sha256='b' * 64, expires_at=timezone.now() + timedelta(hours=1),
+    )
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "CREATE FUNCTION ts_reject_audit_mutation() RETURNS trigger "
+            "LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END; $$"
+        )
+    try:
+        MigrationExecutor(connection).migrate(target)
+    except DatabaseError as exc:
+        assert exc.__cause__.sqlstate == '42723'
+    else:
+        raise AssertionError('Migration unexpectedly accepted a conflicting guard')
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT to_regclass('titansign_finalization_outbox'), "
+            "to_regclass('ts_one_live_request_per_revision')"
+        )
+        assert cursor.fetchone() == (None, None)
+        cursor.execute("DROP FUNCTION ts_reject_audit_mutation()")
+    assert MigrationExecutor(connection).migration_plan(target)
+    assert SignatureRequest.objects.get(pk=request.pk).policy_sha256 == 'b' * 64
     MigrationExecutor(connection).migrate(target)
     call_command('makemigrations', 'signatures', check=True, dry_run=True, verbosity=3)
     executor = MigrationExecutor(connection)
     assert executor.migration_plan(target) == []
-    assert SignatureRequest.objects.count() == 0
+    assert SignatureRequest.objects.get(pk=request.pk).policy_sha256 == 'b' * 64
     with connection.cursor() as cursor:
+        require_evidence_append_only_guards(cursor, schema=schema)
         cursor.execute(
             "SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = %s", [schema]
         )
