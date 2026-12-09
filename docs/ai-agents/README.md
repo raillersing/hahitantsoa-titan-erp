@@ -5,7 +5,7 @@ This directory is the only official detailed agent system for Hahitantsoa/Titan 
 
 ## Execution model
 
-The active project workflow uses Codex and Codex subagents only. Use native Codex
+The active project workflow uses Codex and Codex subagents by default; the qualified remote pilot is the bounded alternative described below. Use native Codex
 subagents when available. Assign only the roles needed by the task and give each role a
 bounded inspection or implementation scope. If native Codex subagents are unavailable,
 execute the same roles sequentially in Codex.
@@ -149,3 +149,7 @@ definitions are not archived in the working tree.
 
 Task-specific audits and roadmap records may retain historical agent labels as evidence.
 Those labels are not reusable workflow policy and do not override this directory.
+
+## Qualified remote execution pilot
+
+The [ChatGPT remote development pilot](chatgpt-remote-pilot.md) defines the sole bounded exception to local worktree and pre-publication command requirements for the explicitly qualified remote profile. Until human acceptance, the existing execution rules remain in force. Mandatory review, exact-SHA CI, business/security gates and human merge control are unchanged.

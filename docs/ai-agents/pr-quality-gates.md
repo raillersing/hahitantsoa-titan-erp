@@ -191,3 +191,7 @@ Include:
 - `No merge was performed.`
 - If the task includes finalization, record that PR creation/waiting and PR finalization
   were handled as separate phases.
+
+## Qualified remote execution pilot
+
+The [ChatGPT remote development pilot](chatgpt-remote-pilot.md) defines the sole bounded exception to local worktree and pre-publication command requirements for the explicitly qualified remote profile. Until human acceptance, the existing execution rules remain in force. Mandatory review, exact-SHA CI, business/security gates and human merge control are unchanged.

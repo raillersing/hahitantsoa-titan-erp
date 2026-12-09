@@ -196,3 +196,7 @@ must not be the sole deliverable.
 For backend workflow measurement, also reference
 [`docs/audits/F153D_BACKEND_PRODUCTIVITY_AND_SKILL_ADOPTION.md`](../../audits/F153D_BACKEND_PRODUCTIVITY_AND_SKILL_ADOPTION.md)
 when the final report includes a productivity summary.
+
+## Qualified remote execution pilot
+
+The [ChatGPT remote development pilot](../chatgpt-remote-pilot.md) defines the sole bounded exception to local worktree and pre-publication command requirements for the explicitly qualified remote profile. Until human acceptance, the existing execution rules remain in force. Mandatory review, exact-SHA CI, business/security gates and human merge control are unchanged.
