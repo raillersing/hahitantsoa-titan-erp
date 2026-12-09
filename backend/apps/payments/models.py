@@ -303,14 +303,38 @@ class Payment(UUIDModel, TimestampedModel, AuditableModel):
                 self.refund_obligation_id
                 and self.refund_obligation.status != InventoryCautionRefundObligationStatus.PENDING
             ):
-                raise ValidationError({"refund_obligation": "Refund obligation must be pending."})
+                already_linked = (
+                    not self._state.adding
+                    and self.refund_obligation.status
+                    == InventoryCautionRefundObligationStatus.SETTLED
+                    and Payment.objects.filter(
+                        pk=self.pk, refund_obligation_id=self.refund_obligation_id
+                    ).exists()
+                )
+                if not already_linked:
+                    raise ValidationError(
+                        {"refund_obligation": "Refund obligation must be pending."}
+                    )
             if (
                 self.billing_refund_obligation_id
                 and self.billing_refund_obligation.status != "pending"
             ):
-                raise ValidationError(
-                    {"billing_refund_obligation": ("Billing refund obligation must be pending.")}
+                already_linked = (
+                    not self._state.adding
+                    and self.billing_refund_obligation.status == "executed"
+                    and Payment.objects.filter(
+                        pk=self.pk,
+                        billing_refund_obligation_id=self.billing_refund_obligation_id,
+                    ).exists()
                 )
+                if not already_linked:
+                    raise ValidationError(
+                        {
+                            "billing_refund_obligation": (
+                                "Billing refund obligation must be pending."
+                            )
+                        }
+                    )
 
     def __str__(self) -> str:
         return f"{self.payment_kind} {self.amount} ({self.payment_status})"

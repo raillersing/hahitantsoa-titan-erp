@@ -289,11 +289,25 @@ def filter_billing_invoices_by_remaining_balance(queryset, *, has_remaining_bala
     return queryset.exclude(open_without_refund)
 
 
-def compute_reservation_financial_closeout_summary(
-    reservation_draft,
+def _dossier_owner_field(scope: str) -> str:
+    if scope == "titan":
+        return "reservation_draft"
+    if scope == "hahitantsoa":
+        return "hahitantsoa_event_draft"
+    raise ValueError(f"Unsupported financial closeout scope: {scope}")
+
+
+def compute_dossier_financial_closeout_summary(
+    *,
+    scope: str,
+    draft,
 ) -> ReservationFinancialCloseoutSummary:
+    """Common net financial closeout summary for Titan and Hahitantsoa (F05)."""
+    owner_field = _dossier_owner_field(scope)
+    owner_filter = {owner_field: draft}
+
     invoices = list(
-        BillingInvoice.objects.filter(reservation_draft=reservation_draft)
+        BillingInvoice.objects.filter(**owner_filter)
         .select_related(
             "settlement",
             "settlement__payment",
@@ -302,11 +316,13 @@ def compute_reservation_financial_closeout_summary(
         .prefetch_related(
             "installments",
             "refund_obligation__refund_payments",
+            "credit_notes",
         )
     )
     total_invoiced = sum((inv.amount for inv in invoices), Decimal("0.00"))
     total_settled = Decimal("0.00")
     invoice_refunded = Decimal("0.00")
+    active_credit_note_total = Decimal("0.00")
     for inv in invoices:
         settlement = getattr(inv, "settlement", None)
         if settlement is not None:
@@ -321,26 +337,35 @@ def compute_reservation_financial_closeout_summary(
             payments = list(obligation.refund_payments.all())
             if payments:
                 invoice_refunded += payments[0].amount
+        if inv.invoice_status != BillingInvoiceStatus.CANCELLED:
+            active_credit_note_total += sum(
+                (
+                    cn.amount
+                    for cn in inv.credit_notes.all()
+                    if cn.status != BillingCreditNoteStatus.CANCELLED
+                ),
+                Decimal("0.00"),
+            )
 
     amendment_refunded = BillingRefundObligation.objects.filter(
-        reservation_draft=reservation_draft,
+        **owner_filter,
         contract_revision_application__isnull=False,
         status=BillingRefundObligationStatus.EXECUTED,
     ).aggregate(total=Sum("refund_amount"))["total"] or Decimal("0.00")
     total_refunded = invoice_refunded + amendment_refunded
 
     total_paid = Payment.objects.filter(
-        reservation_draft=reservation_draft,
+        **owner_filter,
         payment_status__in=CONFIRMED_PAYMENT_STATUS_VALUES,
     ).exclude(
         payment_kind__in=(PaymentKind.CAUTION, PaymentKind.REFUND),
     ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
 
     cashbox_movements = CashboxMovement.objects.filter(
-        Q(payment__reservation_draft=reservation_draft)
-        | Q(billing_invoice__reservation_draft=reservation_draft)
-        | Q(billing_refund_obligation__invoice__reservation_draft=reservation_draft)
-        | Q(billing_refund_obligation__reservation_draft=reservation_draft)
+        Q(**{f"payment__{owner_field}": draft})
+        | Q(**{f"billing_invoice__{owner_field}": draft})
+        | Q(**{f"billing_refund_obligation__invoice__{owner_field}": draft})
+        | Q(**{f"billing_refund_obligation__{owner_field}": draft})
     )
     total_cashbox_in = cashbox_movements.filter(
         direction=CashboxMovementDirection.CASH_IN
@@ -352,42 +377,38 @@ def compute_reservation_financial_closeout_summary(
     net_balance = total_cashbox_in - total_cashbox_out
 
     coherence_detail_parts = []
-    is_coherent = True
-
     if total_settled > total_paid:
-        is_coherent = False
         coherence_detail_parts.append(
             f"total_settled ({total_settled}) exceeds total_paid ({total_paid})"
         )
     if total_settled > total_invoiced:
-        is_coherent = False
         coherence_detail_parts.append(
             f"total_settled ({total_settled}) exceeds total_invoiced ({total_invoiced})"
         )
     if total_refunded > total_paid:
-        is_coherent = False
         coherence_detail_parts.append(
             f"total_refunded ({total_refunded}) exceeds total_paid ({total_paid})"
         )
     if invoice_refunded > total_invoiced:
-        is_coherent = False
         coherence_detail_parts.append(
             f"total_refunded ({invoice_refunded}) exceeds total_invoiced ({total_invoiced})"
         )
     if invoice_refunded > total_settled:
-        is_coherent = False
         coherence_detail_parts.append(
             f"total_refunded ({invoice_refunded}) exceeds total_settled ({total_settled})"
         )
+    if active_credit_note_total > total_invoiced:
+        coherence_detail_parts.append(
+            f"active_credit_notes ({active_credit_note_total}) exceed "
+            f"total_invoiced ({total_invoiced})"
+        )
 
     coherence_status = (
-        RESERVATION_FINANCIAL_CLOSEOUT_COHERENT
-        if is_coherent
-        else RESERVATION_FINANCIAL_CLOSEOUT_INCOHERENT
+        RESERVATION_FINANCIAL_CLOSEOUT_INCOHERENT
+        if coherence_detail_parts
+        else RESERVATION_FINANCIAL_CLOSEOUT_COHERENT
     )
-    coherence_detail = (
-        "; ".join(coherence_detail_parts) if coherence_detail_parts else "all checks pass"
-    )
+    coherence_detail = "; ".join(coherence_detail_parts) or "all checks pass"
 
     return ReservationFinancialCloseoutSummary(
         total_invoiced=total_invoiced,
@@ -402,102 +423,144 @@ def compute_reservation_financial_closeout_summary(
     )
 
 
+def collect_dossier_financial_closeout_blockers(*, scope: str, draft) -> list[str]:
+    """Common net financial closeout blockers for Titan and Hahitantsoa (F05).
+
+    Uses the shared net financial projection alongside active commercial invoices,
+    active credit notes, executed refunds, pending refund obligations, and allocations
+    to enforce bidirectional invoicing & settlement coherence against the effective contract.
+    """
+    from apps.billing.amendment_projection import project_amendment_finance
+    from apps.documents.models import ContractRevisionApplication
+
+    owner_field = _dossier_owner_field(scope)
+    owner_filter = {owner_field: draft}
+    blockers: list[str] = []
+
+    effective_total = draft.total_amount
+    projection = project_amendment_finance(draft=draft, proposed_total=effective_total)
+
+    commercial_invoices = list(
+        BillingInvoice.objects.filter(**owner_filter)
+        .exclude(invoice_status=BillingInvoiceStatus.CANCELLED)
+        .exclude(source_kind=BillingInvoiceSourceKind.INVENTORY_DAMAGE_LOSS_EXCESS_RECEIVABLE)
+        .select_related("settlement")
+        .prefetch_related("installments", "credit_notes")
+    )
+    gross_commercial_invoiced = sum((inv.amount for inv in commercial_invoices), Decimal("0.00"))
+    active_credit_notes_total = Decimal("0.00")
+    gross_commercial_settled = Decimal("0.00")
+    for inv in commercial_invoices:
+        active_credit_notes_total += sum(
+            (
+                cn.amount
+                for cn in inv.credit_notes.all()
+                if cn.status != BillingCreditNoteStatus.CANCELLED
+            ),
+            Decimal("0.00"),
+        )
+        settlement = getattr(inv, "settlement", None)
+        if inv.invoice_status == BillingInvoiceStatus.SETTLED and settlement is not None:
+            gross_commercial_settled += settlement.amount
+        else:
+            gross_commercial_settled += sum(
+                (inst.paid_amount for inst in inv.installments.all()),
+                Decimal("0.00"),
+            )
+
+    net_commercial_invoiced = gross_commercial_invoiced - active_credit_notes_total
+    net_commercial_settled = gross_commercial_settled - projection["executed_commercial_refunds"]
+
+    if effective_total > Decimal("0.00"):
+        if net_commercial_invoiced < effective_total:
+            blockers.append(
+                f"commercial_invoicing_incomplete:{effective_total - net_commercial_invoiced}"
+            )
+        elif net_commercial_invoiced > effective_total:
+            blockers.append(f"commercial_over_invoiced:{net_commercial_invoiced - effective_total}")
+
+        if net_commercial_settled < effective_total:
+            blockers.append(
+                f"commercial_settlement_incomplete:{effective_total - net_commercial_settled}"
+            )
+        elif net_commercial_settled > effective_total:
+            blockers.append(f"commercial_over_settled:{net_commercial_settled - effective_total}")
+    else:
+        if net_commercial_invoiced > Decimal("0.00"):
+            blockers.append(f"commercial_over_invoiced:{net_commercial_invoiced}")
+        elif net_commercial_invoiced < Decimal("0.00"):
+            blockers.append(f"commercial_invoicing_incomplete:{-net_commercial_invoiced}")
+        if net_commercial_settled > Decimal("0.00"):
+            blockers.append(f"commercial_over_settled:{net_commercial_settled}")
+        elif net_commercial_settled < Decimal("0.00"):
+            blockers.append(f"commercial_settlement_incomplete:{-net_commercial_settled}")
+
+    if projection["requires_review"]:
+        blockers.append("financial_projection_requires_review")
+    else:
+        has_commercial_contract_scope = (
+            effective_total > Decimal("0.00")
+            or bool(commercial_invoices)
+            or ContractRevisionApplication.objects.filter(**owner_filter).exists()
+        )
+        commercial_net = projection["commercial_net"]
+        if has_commercial_contract_scope and commercial_net is not None:
+            if commercial_net < effective_total:
+                blockers.append(f"commercial_net_underpaid:{effective_total - commercial_net}")
+            elif commercial_net > effective_total:
+                blockers.append(f"commercial_net_overpaid:{commercial_net - effective_total}")
+
+    orphaned_credit_notes = (
+        BillingCreditNote.objects.filter(
+            **{f"invoice__{owner_field}": draft},
+            invoice__invoice_status=BillingInvoiceStatus.CANCELLED,
+        )
+        .exclude(status=BillingCreditNoteStatus.CANCELLED)
+        .count()
+    )
+    if orphaned_credit_notes > 0:
+        blockers.append(f"orphaned_credit_note_on_cancelled_invoice:{orphaned_credit_notes}")
+
+    from apps.payments.models import PaymentStatus
+
+    pending_payments = draft.payments.filter(payment_status=PaymentStatus.PENDING).count()
+    if pending_payments > 0:
+        blockers.append(f"payments_pending_resolution:{pending_payments}")
+
+    pending_amendment_refunds = BillingRefundObligation.objects.filter(
+        **owner_filter,
+        contract_revision_application__isnull=False,
+        status=BillingRefundObligationStatus.PENDING,
+    ).count()
+    if pending_amendment_refunds > 0:
+        blockers.append(f"pending_amendment_refund_obligation:{pending_amendment_refunds}")
+
+    pending_invoice_refunds = BillingRefundObligation.objects.filter(
+        **{f"invoice__{owner_field}": draft},
+        status=BillingRefundObligationStatus.PENDING,
+    ).count()
+    if pending_invoice_refunds > 0:
+        blockers.append(f"pending_invoice_refund_obligation:{pending_invoice_refunds}")
+
+    financial = compute_dossier_financial_closeout_summary(scope=scope, draft=draft)
+    if financial.coherence_status != RESERVATION_FINANCIAL_CLOSEOUT_COHERENT:
+        blockers.append(f"financial_closeout_incoherent:{financial.coherence_detail}")
+
+    return blockers
+
+
+def compute_reservation_financial_closeout_summary(
+    reservation_draft,
+) -> ReservationFinancialCloseoutSummary:
+    return compute_dossier_financial_closeout_summary(scope="titan", draft=reservation_draft)
+
+
 def compute_hahitantsoa_financial_closeout_summary(
     hahitantsoa_event_draft,
 ) -> ReservationFinancialCloseoutSummary:
     """Compute the same financial invariants from Hahitantsoa-owned facts."""
-    invoices = list(
-        BillingInvoice.objects.filter(hahitantsoa_event_draft=hahitantsoa_event_draft)
-        .select_related(
-            "settlement",
-            "settlement__payment",
-            "refund_obligation",
-        )
-        .prefetch_related(
-            "installments",
-            "refund_obligation__refund_payments",
-        )
-    )
-    total_invoiced = sum((invoice.amount for invoice in invoices), Decimal("0.00"))
-    total_settled = Decimal("0.00")
-    invoice_refunded = Decimal("0.00")
-    for invoice in invoices:
-        settlement = getattr(invoice, "settlement", None)
-        if settlement is not None:
-            total_settled += settlement.amount
-        else:
-            total_settled += sum(
-                (installment.paid_amount for installment in invoice.installments.all()),
-                Decimal("0.00"),
-            )
-        obligation = getattr(invoice, "refund_obligation", None)
-        if obligation is not None:
-            payments = list(obligation.refund_payments.all())
-            if payments:
-                invoice_refunded += payments[0].amount
-
-    amendment_refunded = BillingRefundObligation.objects.filter(
-        hahitantsoa_event_draft=hahitantsoa_event_draft,
-        contract_revision_application__isnull=False,
-        status=BillingRefundObligationStatus.EXECUTED,
-    ).aggregate(total=Sum("refund_amount"))["total"] or Decimal("0.00")
-    total_refunded = invoice_refunded + amendment_refunded
-
-    total_paid = Payment.objects.filter(
-        hahitantsoa_event_draft=hahitantsoa_event_draft,
-        payment_status__in=CONFIRMED_PAYMENT_STATUS_VALUES,
-    ).exclude(
-        payment_kind__in=(PaymentKind.CAUTION, PaymentKind.REFUND),
-    ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
-    cashbox_movements = CashboxMovement.objects.filter(
-        Q(payment__hahitantsoa_event_draft=hahitantsoa_event_draft)
-        | Q(billing_invoice__hahitantsoa_event_draft=hahitantsoa_event_draft)
-        | Q(billing_refund_obligation__invoice__hahitantsoa_event_draft=hahitantsoa_event_draft)
-        | Q(billing_refund_obligation__hahitantsoa_event_draft=hahitantsoa_event_draft)
-    )
-    total_cashbox_in = cashbox_movements.filter(
-        direction=CashboxMovementDirection.CASH_IN
-    ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
-    total_cashbox_out = cashbox_movements.filter(
-        direction=CashboxMovementDirection.CASH_OUT
-    ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
-
-    coherence_detail_parts = []
-    if total_settled > total_paid:
-        coherence_detail_parts.append(
-            f"total_settled ({total_settled}) exceeds total_paid ({total_paid})"
-        )
-    if total_settled > total_invoiced:
-        coherence_detail_parts.append(
-            f"total_settled ({total_settled}) exceeds total_invoiced ({total_invoiced})"
-        )
-    if total_refunded > total_paid:
-        coherence_detail_parts.append(
-            f"total_refunded ({total_refunded}) exceeds total_paid ({total_paid})"
-        )
-    if invoice_refunded > total_invoiced:
-        coherence_detail_parts.append(
-            f"total_refunded ({invoice_refunded}) exceeds total_invoiced ({total_invoiced})"
-        )
-    if invoice_refunded > total_settled:
-        coherence_detail_parts.append(
-            f"total_refunded ({invoice_refunded}) exceeds total_settled ({total_settled})"
-        )
-    coherence_detail = "; ".join(coherence_detail_parts) or "all checks pass"
-    return ReservationFinancialCloseoutSummary(
-        total_invoiced=total_invoiced,
-        total_paid=total_paid,
-        total_settled=total_settled,
-        total_refunded=total_refunded,
-        total_cashbox_in=total_cashbox_in,
-        total_cashbox_out=total_cashbox_out,
-        net_balance=total_cashbox_in - total_cashbox_out,
-        coherence_status=(
-            RESERVATION_FINANCIAL_CLOSEOUT_INCOHERENT
-            if coherence_detail_parts
-            else RESERVATION_FINANCIAL_CLOSEOUT_COHERENT
-        ),
-        coherence_detail=coherence_detail,
+    return compute_dossier_financial_closeout_summary(
+        scope="hahitantsoa", draft=hahitantsoa_event_draft
     )
 
 

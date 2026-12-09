@@ -10,8 +10,10 @@ Supports:
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from dataclasses import dataclass
+from decimal import Decimal
 from uuid import UUID
 
 from django.core.exceptions import ValidationError
@@ -65,6 +67,9 @@ AMENDMENT_LOGISTICS_INVOICE_REGULARIZATION_REQUIRED = (
     "amendment_logistics_invoice_regularization_required"
 )
 AMENDMENT_LOGISTICS_OPEN_INVOICE_UNSETTLED = "amendment_logistics_open_invoice_unsettled"
+AMENDMENT_LOGISTICS_DOCUMENT_PDF_MISSING = "amendment_logistics_document_pdf_missing"
+AMENDMENT_LOGISTICS_DOCUMENT_REVISION_MISMATCH = "amendment_logistics_document_revision_mismatch"
+AMENDMENT_LOGISTICS_DELIVERY_NOTE_FAILED = "amendment_logistics_delivery_note_failed"
 
 
 @dataclass(frozen=True)
@@ -73,6 +78,7 @@ class AmendmentLogisticsCorrectionResult:
     logistics_event: LogisticsEvent
     stock_movements: tuple[InventoryStockMovement, ...]
     return_operation: InventoryReturnOperation | None = None
+    delivery_note_document: object | None = None
     replayed: bool = False
 
 
@@ -287,6 +293,7 @@ def _replayed_outbound_result(
         logistics_event=event,
         stock_movements=movements,
         return_operation=None,
+        delivery_note_document=event.document_instance,
         replayed=True,
     )
 
@@ -315,8 +322,23 @@ def _replayed_return_result(*, event: LogisticsEvent) -> AmendmentLogisticsCorre
     )
 
 
-def _assert_complementary_outbound_commercial_prerequisites(*, scope: str, draft) -> None:
-    """Enforce documentary, financial, and invoice regularization gates before outbound (F03)."""
+def _document_has_stored_pdf(document) -> bool:
+    from django.core.files.storage import default_storage
+
+    return (
+        document is not None
+        and document.status in ("generated", "issued")
+        and document.pdf_generated_at is not None
+        and bool(document.pdf_storage_path)
+        and bool(document.pdf_content_checksum)
+        and default_storage.exists(document.pdf_storage_path)
+    )
+
+
+def _assert_complementary_outbound_commercial_prerequisites(
+    *, scope: str, draft, application: ContractRevisionApplication
+) -> None:
+    """Enforce documentary, financial, and invoice regularization gates before outbound (F03-R)."""
     from decimal import Decimal
 
     from apps.billing.amendment_projection import project_amendment_finance
@@ -357,54 +379,263 @@ def _assert_complementary_outbound_commercial_prerequisites(*, scope: str, draft
             code=AMENDMENT_LOGISTICS_REQUIRES_FULL_PAYMENT,
         )
 
-    invoice_key = f"{scope}.invoice.v1"
-    has_issued_invoice_pdf = (
-        draft.document_instances.filter(
-            template_key=invoice_key,
-            status__in=("generated", "issued"),
-            pdf_generated_at__isnull=False,
-            pdf_storage_path__isnull=False,
-            pdf_content_checksum__isnull=False,
-        )
-        .exclude(pdf_storage_path="")
-        .exclude(pdf_content_checksum="")
-        .exists()
-    )
     _, owner_field = _resolve_scope(scope)
     owner_filter = {f"{owner_field}_id": draft.pk}
-    active_invoices = BillingInvoice.objects.filter(
-        **owner_filter,
-        source_kind=BillingInvoiceSourceKind.COMMERCIAL_CLOSEOUT,
-    ).exclude(invoice_status=BillingInvoiceStatus.CANCELLED)
 
-    if not has_issued_invoice_pdf or not active_invoices.exists():
+    # Serialize invoice & credit-note checks against concurrent cancellations (P2 hardening).
+    locked_invoice_ids = list(
+        BillingInvoice.objects.select_for_update()
+        .filter(
+            **owner_filter,
+            source_kind=BillingInvoiceSourceKind.COMMERCIAL_CLOSEOUT,
+        )
+        .exclude(invoice_status=BillingInvoiceStatus.CANCELLED)
+        .order_by("pk")
+        .values_list("pk", flat=True)
+    )
+    active_invoices = list(
+        BillingInvoice.objects.select_related(
+            "document_instance",
+            "document_instance__effective_contract_application",
+            "contract_revision_application",
+        )
+        .filter(pk__in=locked_invoice_ids)
+        .order_by("pk")
+    )
+
+    if not active_invoices:
         raise LogisticsServiceError(
             "Une facture commerciale émise (PDF et écriture comptable) est obligatoire avant "
             "toute sortie complémentaire.",
             code=AMENDMENT_LOGISTICS_REQUIRES_ISSUED_INVOICE,
         )
 
-    if active_invoices.filter(invoice_status=BillingInvoiceStatus.OPEN).exists():
+    if any(inv.invoice_status == BillingInvoiceStatus.OPEN for inv in active_invoices):
         raise LogisticsServiceError(
             "La facture commerciale complémentaire doit être soldée avant toute sortie "
             "complémentaire.",
             code=AMENDMENT_LOGISTICS_OPEN_INVOICE_UNSETTLED,
         )
 
-    total_invoiced = active_invoices.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
-    total_credited = BillingCreditNote.objects.filter(invoice__in=active_invoices).exclude(
-        status=BillingCreditNoteStatus.CANCELLED
-    ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+    locked_credit_note_ids = list(
+        BillingCreditNote.objects.select_for_update()
+        .filter(invoice_id__in=locked_invoice_ids)
+        .exclude(status=BillingCreditNoteStatus.CANCELLED)
+        .order_by("pk")
+        .values_list("pk", flat=True)
+    )
+    active_credit_notes = list(
+        BillingCreditNote.objects.select_related(
+            "document_instance",
+            "document_instance__effective_contract_application",
+            "contract_revision_application",
+        )
+        .filter(pk__in=locked_credit_note_ids)
+        .order_by("pk")
+    )
+
+    for inv in active_invoices:
+        if not _document_has_stored_pdf(inv.document_instance):
+            raise LogisticsServiceError(
+                "Chaque facture commerciale active (initiale et rectificative) doit disposer "
+                "d'un PDF émis et présent sur le stockage avant toute sortie complémentaire.",
+                code=AMENDMENT_LOGISTICS_DOCUMENT_PDF_MISSING,
+            )
+        if inv.corrected_invoice_id is not None:
+            inv_app = inv.document_instance.effective_contract_application
+            if (
+                inv.contract_revision_application_id is None
+                or inv_app is None
+                or inv_app.pk != inv.contract_revision_application_id
+                or not (1 < inv_app.revision_number <= application.revision_number)
+            ):
+                raise LogisticsServiceError(
+                    "La facture rectificative n'est pas rattachée à sa révision contractuelle.",
+                    code=AMENDMENT_LOGISTICS_DOCUMENT_REVISION_MISMATCH,
+                )
+
+    for credit_note in active_credit_notes:
+        if not _document_has_stored_pdf(credit_note.document_instance):
+            raise LogisticsServiceError(
+                "Chaque avoir commercial actif doit disposer d'un PDF émis et présent sur le "
+                "stockage avant toute sortie complémentaire.",
+                code=AMENDMENT_LOGISTICS_DOCUMENT_PDF_MISSING,
+            )
+        if credit_note.contract_revision_application_id is not None:
+            cn_app = credit_note.document_instance.effective_contract_application
+            if (
+                cn_app is None
+                or cn_app.pk != credit_note.contract_revision_application_id
+                or not (1 < cn_app.revision_number <= application.revision_number)
+            ):
+                raise LogisticsServiceError(
+                    "L'avoir commercial actif n'est pas rattaché à sa révision contractuelle.",
+                    code=AMENDMENT_LOGISTICS_DOCUMENT_REVISION_MISMATCH,
+                )
+
+    total_invoiced = sum((inv.amount for inv in active_invoices), Decimal("0.00"))
+    total_credited = sum((cn.amount for cn in active_credit_notes), Decimal("0.00"))
     net_invoiced = total_invoiced - total_credited
-    if net_invoiced < draft.total_amount:
+    if net_invoiced != draft.total_amount:
         raise LogisticsServiceError(
             (
-                f"La facturation commerciale nette ({net_invoiced} Ar) doit être régularisée "
-                f"à hauteur de la révision contractuelle ({draft.total_amount} Ar) avant "
+                f"La facturation commerciale nette ({net_invoiced} Ar) doit correspondre "
+                f"exactement à la révision contractuelle ({draft.total_amount} Ar) avant "
                 f"toute sortie complémentaire."
             ),
             code=AMENDMENT_LOGISTICS_INVOICE_REGULARIZATION_REQUIRED,
         )
+
+    # Anti-V1-only check: when the effective revision diverges from base invoicing or
+    # carries active credit notes/corrections, verify documentary linkage to post-V1
+    # regularization (and specifically to this revision whenever it changed the total).
+    base_invoices = [inv for inv in active_invoices if inv.corrected_invoice_id is None]
+    base_total = sum((inv.amount for inv in base_invoices), Decimal("0.00"))
+    has_current_revision_doc = any(
+        inv.document_instance.effective_contract_application_id == application.pk
+        for inv in active_invoices
+    ) or any(
+        cn.document_instance.effective_contract_application_id == application.pk
+        for cn in active_credit_notes
+    )
+    has_post_v1_regularization_doc = any(
+        inv.document_instance.effective_contract_application is not None
+        and 1
+        < inv.document_instance.effective_contract_application.revision_number
+        <= application.revision_number
+        for inv in active_invoices
+    ) or any(
+        cn.document_instance.effective_contract_application is not None
+        and 1
+        < cn.document_instance.effective_contract_application.revision_number
+        <= application.revision_number
+        for cn in active_credit_notes
+    )
+    if base_total != draft.total_amount or active_credit_notes:
+        changed_total = _application_changed_contract_total(application)
+        if changed_total and not has_current_revision_doc:
+            raise LogisticsServiceError(
+                "Un document fiscal de régularisation émis et rattaché à la révision contractuelle "
+                "effective est requis avant toute sortie complémentaire.",
+                code=AMENDMENT_LOGISTICS_DOCUMENT_REVISION_MISMATCH,
+            )
+        if not changed_total and not has_post_v1_regularization_doc:
+            raise LogisticsServiceError(
+                "Un document fiscal de régularisation post-V1 valide est requis avant toute sortie "
+                "complémentaire.",
+                code=AMENDMENT_LOGISTICS_DOCUMENT_REVISION_MISMATCH,
+            )
+
+
+def _proposal_total_amount(proposal) -> Decimal | None:
+    if proposal is None or not proposal.canonical_content:
+        return None
+    try:
+        payload = json.loads(bytes(proposal.canonical_content).decode("utf-8"))
+        content = payload.get("content") if isinstance(payload, dict) else None
+        if not isinstance(content, dict):
+            return None
+        snapshot = content.get("business_snapshot")
+        raw = snapshot.get("total_amount") if isinstance(snapshot, dict) else None
+        if raw is None:
+            raw = content.get("total_amount")
+        return Decimal(str(raw)) if raw is not None else None
+    except ValueError, TypeError, ArithmeticError, UnicodeDecodeError:
+        return None
+
+
+def _application_changed_contract_total(application: ContractRevisionApplication) -> bool:
+    """Return True unless canonical snapshots prove this revision kept the exact prior total."""
+    predecessor = application.predecessor_application
+    if predecessor is None:
+        return True
+    current_total = _proposal_total_amount(application.proposal)
+    prev_total = _proposal_total_amount(predecessor.proposal)
+    if current_total is None or prev_total is None:
+        return True
+    return current_total != prev_total
+
+
+def _emit_complementary_delivery_note(
+    *, scope: str, draft, application: ContractRevisionApplication, event: LogisticsEvent, actor
+):
+    """Emit and store the complementary delivery note PDF bound to the effective revision."""
+    from django.core.files.storage import default_storage
+
+    from apps.documents.pdf import DocumentPDFGenerationError
+    from apps.documents.runtime import DocumentRuntimeGenerationError
+    from apps.documents.services import (
+        CommercialDocumentContextError,
+        create_document_instance_from_hahitantsoa_event_draft,
+        create_document_instance_from_reservation_draft,
+        generate_document_instance_pdf,
+        generate_hahitantsoa_event_draft_document_instance_html,
+        generate_reservation_draft_document_instance_html,
+    )
+
+    doc_notes = (
+        f"Bon de livraison complémentaire — avenant révision {application.revision_number} "
+        f"(événement logistique {event.pk})."
+    )
+    doc_date = timezone.localtime(event.scheduled_at).date() if event.scheduled_at else None
+    try:
+        if scope == "titan":
+            doc = create_document_instance_from_reservation_draft(
+                reservation_draft=draft,
+                template_key="titan.delivery_note.v1",
+                actor=actor,
+                notes=doc_notes,
+                document_date=doc_date,
+                amendment_sequence=max(application.revision_number - 1, 1),
+            )
+            doc.document_reference = f"{doc.document_reference}-R{application.revision_number}"
+            doc.save(update_fields=["document_reference", "updated_at"])
+            doc = generate_reservation_draft_document_instance_html(
+                reservation_draft=draft,
+                document_instance_id=doc.id,
+                actor=actor,
+            )
+        else:
+            doc = create_document_instance_from_hahitantsoa_event_draft(
+                event_draft=draft,
+                template_key="hahitantsoa.delivery_note.v1",
+                actor=actor,
+                notes=doc_notes,
+                document_date=doc_date,
+                amendment_sequence=max(application.revision_number - 1, 1),
+            )
+            doc.document_reference = f"{doc.document_reference}-R{application.revision_number}"
+            doc.save(update_fields=["document_reference", "updated_at"])
+            doc = generate_hahitantsoa_event_draft_document_instance_html(
+                event_draft=draft,
+                document_instance_id=doc.id,
+                actor=actor,
+            )
+        doc = generate_document_instance_pdf(document_instance=doc, actor=actor)
+    except (
+        DocumentPDFGenerationError,
+        DocumentRuntimeGenerationError,
+        CommercialDocumentContextError,
+        ValueError,
+        OSError,
+        RuntimeError,
+    ) as error:
+        raise LogisticsServiceError(
+            f"Échec d'émission du bon de livraison complémentaire : {error}",
+            code=AMENDMENT_LOGISTICS_DELIVERY_NOTE_FAILED,
+        ) from error
+
+    if (
+        doc.effective_contract_application_id != application.pk
+        or not doc.pdf_storage_path
+        or not doc.pdf_content_checksum
+        or not default_storage.exists(doc.pdf_storage_path)
+    ):
+        raise LogisticsServiceError(
+            "Le bon de livraison complémentaire généré est incomplet ou mal rattaché.",
+            code=AMENDMENT_LOGISTICS_DELIVERY_NOTE_FAILED,
+        )
+    return doc
 
 
 @transaction.atomic
@@ -449,7 +680,9 @@ def execute_complementary_outbound_for_amendment(
             "Aucune sortie complémentaire n'est nécessaire pour cet avenant.",
             code=AMENDMENT_LOGISTICS_NO_COMPLEMENTARY_OUTBOUND,
         )
-    _assert_complementary_outbound_commercial_prerequisites(scope=scope, draft=draft)
+    _assert_complementary_outbound_commercial_prerequisites(
+        scope=scope, draft=draft, application=application
+    )
 
     item_ids = sorted(line["inventory_item_id"] for line in outbound_lines)
     locked_items = {
@@ -494,6 +727,18 @@ def execute_complementary_outbound_for_amendment(
         )
         return _replayed_outbound_result(event=concurrent_event, application=application)
 
+    # Emit complementary delivery note PDF BEFORE creating stock movements;
+    # any document/PDF failure rolls back the entire transaction with ZERO stock movements.
+    delivery_note = _emit_complementary_delivery_note(
+        scope=scope,
+        draft=draft,
+        application=application,
+        event=event,
+        actor=actor,
+    )
+    event.document_instance = delivery_note
+    event.save(update_fields=["document_instance", "updated_at"])
+
     source_label = f"amendment_complementary_outbound:{application.pk}"
     movements: list[InventoryStockMovement] = []
     for line in outbound_lines:
@@ -511,6 +756,7 @@ def execute_complementary_outbound_for_amendment(
                 actor=actor,
                 inventory_item=item,
                 **{owner_field: draft},
+                document_instance=delivery_note,
                 movement_type=InventoryStockMovementType.OUTBOUND_DELIVERY,
                 quantity=line["quantity"],
                 source_label=source_label,
@@ -534,6 +780,7 @@ def execute_complementary_outbound_for_amendment(
             "dossier_id": str(draft.pk),
             "contract_revision_application_id": str(application.pk),
             "revision_number": application.revision_number,
+            "delivery_note_document_id": str(delivery_note.pk),
             "line_count": len(outbound_lines),
             "total_quantity": sum(line["quantity"] for line in outbound_lines),
         },
@@ -543,6 +790,7 @@ def execute_complementary_outbound_for_amendment(
         logistics_event=event,
         stock_movements=tuple(movements),
         return_operation=None,
+        delivery_note_document=delivery_note,
         replayed=False,
     )
 

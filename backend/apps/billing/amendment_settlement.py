@@ -9,7 +9,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal
+from hashlib import sha256
+from html import escape
 
+from django.core.files.base import ContentFile
 from django.db import IntegrityError, transaction
 from django.db.models import Sum
 from django.utils import timezone
@@ -26,7 +29,18 @@ from apps.billing.models import (
     BillingRefundObligationStatus,
 )
 from apps.billing.services import BillingLifecycleError, assign_invoice_number
-from apps.documents.models import ContractRevisionApplication
+from apps.documents.models import (
+    ContractRevisionApplication,
+    DocumentInstance,
+    DocumentInstanceStatus,
+)
+from apps.documents.pdf import (
+    DocumentPDFGenerationError,
+    build_pdf_artifact_storage_path,
+    calculate_pdf_checksum,
+    get_pdf_generator,
+)
+from apps.documents.registry import get_document_template_definition
 from apps.hahitantsoa.models import HahitantsoaEventDraft
 from apps.identity.authorization import is_financial_operation_actor
 from apps.reservations.models import ReservationDraft
@@ -38,6 +52,7 @@ INVALID_AMENDMENT_APPLICATION = "invalid_amendment_application"
 AMENDMENT_INVOICE_NOT_ELIGIBLE = "amendment_invoice_not_eligible"
 AMENDMENT_CREDIT_NOTE_NOT_NEEDED = "amendment_credit_note_not_needed"
 AMENDMENT_CORRECTION_NOT_NEEDED = "amendment_correction_not_needed"
+AMENDMENT_DOCUMENT_GENERATION_FAILED = "amendment_document_generation_failed"
 DOSSIER_ALREADY_CLOSED = "dossier_already_closed"
 
 
@@ -130,6 +145,125 @@ def _lock_invoice_after_dossier(invoice_id):
         )
     locked_invoice = BillingInvoice.objects.select_for_update().get(pk=invoice_id)
     return scope, draft, locked_invoice
+
+
+def _emit_amendment_fiscal_document(
+    *,
+    scope: str,
+    draft,
+    application: ContractRevisionApplication,
+    actor: object | None,
+    document_type: str,
+    document_reference: str,
+    title: str,
+    amount: Decimal,
+    reason: str,
+    notes: str,
+) -> DocumentInstance:
+    """Emit an immutable HTML+PDF fiscal document bound to the effective contract revision.
+
+    Never modifies or overwrites any historical V1 invoice or prior PDF artifact.
+    Raises ``BillingLifecycleError(AMENDMENT_DOCUMENT_GENERATION_FAILED)`` if PDF generation
+    or storage fails so the surrounding transaction rolls back atomically.
+    """
+    _, owner_field = _resolve_scope_model(scope)
+    template_key = f"{scope}.invoice.v1"
+    template = get_document_template_definition(template_key)
+    actor_id = getattr(actor, "pk", None)
+    now = timezone.now()
+    customer = getattr(draft, "customer", None)
+    customer_name = customer.display_name if customer is not None else ""
+
+    document = DocumentInstance.objects.create(
+        **{owner_field: draft},
+        customer=customer,
+        effective_contract_application=application,
+        template_key=template_key,
+        template_version=template.version if template else "v1",
+        template_label=title,
+        business_scope=scope,
+        document_type=document_type,
+        template_status=template.status if template else "active",
+        template_source_kind=template.source_kind if template else "erp",
+        template_source_reference=template.source_reference if template else "",
+        template_path=template.template_path if template else "",
+        template_preview_path=template.preview_path if template else "",
+        template_validated_by_client=template.validated_by_client if template else True,
+        document_reference=document_reference,
+        reservation_public_reference=draft.public_reference,
+        reservation_status=draft.status,
+        customer_display_name=customer_name,
+        customer_email=customer.email if customer is not None else "",
+        customer_phone=customer.phone if customer is not None else "",
+        customer_address=customer.address if customer is not None else "",
+        amendment_sequence=max(application.revision_number - 1, 1),
+        invoice_amount_snapshot=amount,
+        status=DocumentInstanceStatus.PREPARED,
+        prepared_at=now,
+        prepared_by_id=actor_id,
+        notes=notes or reason,
+    )
+
+    html_content = (
+        "<!DOCTYPE html><html lang='fr'><head><meta charset='utf-8'>"
+        f"<title>{escape(title)} {escape(document_reference)}</title></head><body>"
+        f"<h1>{escape(title)}</h1>"
+        f"<p><strong>Référence :</strong> {escape(document_reference)}</p>"
+        f"<p><strong>Dossier :</strong> {escape(draft.public_reference)}</p>"
+        f"<p><strong>Client :</strong> {escape(customer_name)}</p>"
+        f"<p><strong>Révision contractuelle effective :</strong> "
+        f"V{application.revision_number} ({escape(str(application.pk))})</p>"
+        f"<p><strong>Montant :</strong> {escape(str(amount))} Ar</p>"
+        f"<p><strong>Motif :</strong> {escape(reason or notes)}</p>"
+        "</body></html>"
+    )
+    html_bytes = html_content.encode("utf-8")
+    html_checksum = sha256(html_bytes).hexdigest()
+    html_path = (
+        f"documents/{scope}/{document.id}/{document_type}-r{application.revision_number}.html"
+    )
+    try:
+        from django.core.files.storage import default_storage
+
+        generator = get_pdf_generator()
+        pdf_bytes = generator.generate_pdf(html_content)
+        if not pdf_bytes:
+            raise DocumentPDFGenerationError(
+                "PDF generator returned empty content.",
+                code="pdf_generator_empty_output",
+            )
+        pdf_checksum = calculate_pdf_checksum(pdf_bytes)
+        pdf_path = build_pdf_artifact_storage_path(document, pdf_checksum)
+        if not default_storage.exists(html_path):
+            default_storage.save(html_path, ContentFile(html_bytes))
+        if not default_storage.exists(pdf_path):
+            default_storage.save(pdf_path, ContentFile(pdf_bytes))
+    except (DocumentPDFGenerationError, OSError, ValueError, RuntimeError) as error:
+        raise BillingLifecycleError(
+            f"Échec de génération du document fiscal ({document_reference}) : {error}",
+            code=AMENDMENT_DOCUMENT_GENERATION_FAILED,
+        ) from error
+
+    document.storage_path = html_path
+    document.content_checksum = html_checksum
+    document.generated_content_size_bytes = len(html_bytes)
+    document.pdf_storage_path = pdf_path
+    document.pdf_content_checksum = pdf_checksum
+    document.pdf_generated_at = now
+    document.status = DocumentInstanceStatus.GENERATED
+    document.save(
+        update_fields=[
+            "storage_path",
+            "content_checksum",
+            "generated_content_size_bytes",
+            "pdf_storage_path",
+            "pdf_content_checksum",
+            "pdf_generated_at",
+            "status",
+            "updated_at",
+        ]
+    )
+    return document
 
 
 def _effective_invoice_net_amount(invoice: BillingInvoice) -> Decimal:
@@ -365,9 +499,26 @@ def issue_amendment_credit_note(
     )
     try:
         with transaction.atomic():
+            base_ref = locked_invoice.number or locked_invoice.pk.hex[:8]
+            credit_ref = f"AV-{base_ref}-R{application.revision_number}"
+            if DocumentInstance.objects.filter(document_reference=credit_ref).exists():
+                credit_ref = f"{credit_ref}-{application.pk.hex[:6]}"
+            credit_doc = _emit_amendment_fiscal_document(
+                scope=scope,
+                draft=draft,
+                application=application,
+                actor=actor,
+                document_type="credit_note",
+                document_reference=credit_ref,
+                title="Avoir de régularisation",
+                amount=credit_amount,
+                reason=credit_reason,
+                notes=notes or "",
+            )
             credit_note = BillingCreditNote.objects.create(
                 invoice=locked_invoice,
                 contract_revision_application=application,
+                document_instance=credit_doc,
                 amount=credit_amount,
                 reason=credit_reason,
                 status=BillingCreditNoteStatus.ISSUED,
@@ -395,6 +546,7 @@ def issue_amendment_credit_note(
             "dossier_id": str(draft.pk),
             "invoice_id": str(locked_invoice.pk),
             "contract_revision_application_id": str(application.pk),
+            "document_instance_id": str(credit_note.document_instance_id),
             "amount": str(credit_note.amount),
             "reason": credit_reason,
         },
@@ -523,6 +675,20 @@ def issue_amendment_invoice_correction(
                 updated_by_id=actor_id,
             )
             assign_invoice_number(invoice=correction_invoice)
+            correction_doc = _emit_amendment_fiscal_document(
+                scope=scope,
+                draft=draft,
+                application=application,
+                actor=actor,
+                document_type="invoice",
+                document_reference=correction_invoice.number,
+                title="Facture rectificative complémentaire",
+                amount=delta,
+                reason=reason or correction_notes,
+                notes=correction_notes,
+            )
+            correction_invoice.document_instance = correction_doc
+            correction_invoice.save(update_fields=["document_instance", "updated_at"])
     except IntegrityError:
         existing_invoice = (
             BillingInvoice.objects.filter(
@@ -546,6 +712,7 @@ def issue_amendment_invoice_correction(
             "dossier_id": str(draft.pk),
             "corrected_invoice_id": str(locked_invoice.pk),
             "contract_revision_application_id": str(application.pk),
+            "document_instance_id": str(correction_invoice.document_instance_id),
             "amount": str(correction_invoice.amount),
         },
     )

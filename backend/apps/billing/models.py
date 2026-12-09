@@ -626,6 +626,13 @@ class BillingCreditNote(UUIDModel, TimestampedModel, AuditableModel):
         on_delete=models.PROTECT,
         related_name="billing_credit_notes",
     )
+    document_instance = models.OneToOneField(
+        DocumentInstance,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="billing_credit_note",
+    )
     amount = models.DecimalField(max_digits=12, decimal_places=2)
     reason = models.TextField()
     status = models.CharField(

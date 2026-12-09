@@ -112,18 +112,33 @@ def project_amendment_finance(*, draft, proposed_total):
     for row in rows:
         kind, amount = row["kind"], Decimal(row["amount"])
         if kind in COMMERCIAL_PAYMENT_KINDS:
-            gross += amount
-            entries = [
+            all_entries = [
                 field
                 for field in ("settlement", "allocation")
                 if row[f"{field}_amount"] is not None
-                and row[f"{field}_status"] != BillingInvoiceStatus.CANCELLED
+            ]
+            if (
+                len(all_entries) == 1
+                and row[f"{all_entries[0]}_owner"] == str(draft.pk)
+                and row[f"{all_entries[0]}_source"]
+                == BillingInvoiceSourceKind.INVENTORY_DAMAGE_LOSS_EXCESS_RECEIVABLE
+                and Decimal(row[f"{all_entries[0]}_amount"]) == amount
+            ):
+                # Breakage/damage excess-receivable settlement/allocation (active or cancelled
+                # and refunded) belongs to the damage ledger, not the commercial contract cash.
+                continue
+            entries = [
+                field
+                for field in all_entries
+                if row[f"{field}_status"] != BillingInvoiceStatus.CANCELLED
             ]
             if len(entries) > 1:
+                gross += amount
                 requires_review = True
             elif entries:
                 field = entries[0]
                 allocated_amount = Decimal(row[f"{field}_amount"])
+                gross += amount
                 if (
                     row[f"{field}_owner"] != str(draft.pk)
                     or row[f"{field}_source"] != BillingInvoiceSourceKind.COMMERCIAL_CLOSEOUT
@@ -132,12 +147,24 @@ def project_amendment_finance(*, draft, proposed_total):
                     requires_review = True
                 else:
                     allocated += allocated_amount
+            else:
+                gross += amount
         elif kind == PaymentKind.CAUTION:
             caution += amount
         elif kind == PaymentKind.NIGHT_SECURITY:
             night_security += amount
         elif kind == PaymentKind.REFUND:
             if row["refund"] is None and row["caution_refund"]:
+                continue
+            if (
+                row["refund_application"] is None
+                and row["refund_owner"] == str(draft.pk)
+                and row["refund_source"]
+                == BillingInvoiceSourceKind.INVENTORY_DAMAGE_LOSS_EXCESS_RECEIVABLE
+                and row["refund_status"] == BillingRefundObligationStatus.EXECUTED
+                and Decimal(row["refund_amount"]) == amount
+                and row["refund_receipt"] == row["receipt"]
+            ):
                 continue
             is_amendment_refund = row["refund_application"] is not None
             valid_owner = (

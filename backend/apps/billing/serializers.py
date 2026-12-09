@@ -231,6 +231,7 @@ class BillingCreditNoteSerializer(serializers.ModelSerializer):
             "invoice",
             "invoice_detail",
             "contract_revision_application",
+            "document_instance",
             "amount",
             "reason",
             "status",

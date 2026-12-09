@@ -491,6 +491,11 @@ class LogisticsAmendmentComplementaryOutboundAPIView(APIView):
                 "correction_kind": result.correction_kind,
                 "replayed": result.replayed,
                 "event": LogisticsEventSerializer(result.logistics_event).data,
+                "delivery_note_document_id": (
+                    str(result.delivery_note_document.pk)
+                    if result.delivery_note_document is not None
+                    else None
+                ),
                 "stock_movement_ids": [str(m.pk) for m in result.stock_movements],
             },
             status=status.HTTP_200_OK,

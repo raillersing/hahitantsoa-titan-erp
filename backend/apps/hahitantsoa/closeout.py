@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass
-from decimal import Decimal
 from typing import Any
 from uuid import uuid4
 
@@ -148,7 +147,6 @@ def validate_hahitantsoa_event_closeable(
 ) -> list[str]:
     """Return closeout blockers using only facts directly owned by the event."""
     from apps.billing.models import BillingInvoiceStatus
-    from apps.billing.services import compute_hahitantsoa_financial_closeout_summary
     from apps.inventory.models import (
         InventoryCautionRefundObligationStatus,
         InventoryDamageLossExcessReceivableStatus,
@@ -246,61 +244,15 @@ def validate_hahitantsoa_event_closeable(
     if unreconciled.exists():
         blockers.append(f"external_payments_unreconciled:{unreconciled.count()}")
 
-    invoices = list(event_draft.billing_invoices.all())
     if event_draft.billing_invoices.filter(invoice_status=BillingInvoiceStatus.OPEN).exists():
         blockers.append("billing_invoices_open")
 
-    if event_draft.total_amount > Decimal("0.00"):
-        total_invoiced = sum(
-            (
-                inv.amount
-                for inv in invoices
-                if inv.invoice_status != BillingInvoiceStatus.CANCELLED
-            ),
-            Decimal("0.00"),
-        )
-        if total_invoiced < event_draft.total_amount:
-            blockers.append(
-                f"commercial_invoicing_incomplete:{event_draft.total_amount - total_invoiced}"
-            )
+    # Common net financial closeout coherence across Titan & Hahitantsoa (F05)
+    from apps.billing.services import collect_dossier_financial_closeout_blockers
 
-        total_settled = sum(
-            (
-                inv.settlement.amount
-                for inv in invoices
-                if hasattr(inv, "settlement") and inv.invoice_status == BillingInvoiceStatus.SETTLED
-            ),
-            Decimal("0.00"),
-        ) + sum(
-            (
-                sum((i.paid_amount for i in inv.installments.all()), Decimal("0.00"))
-                for inv in invoices
-                if inv.installments.exists() and inv.invoice_status == BillingInvoiceStatus.SETTLED
-            ),
-            Decimal("0.00"),
-        )
-        if total_settled < event_draft.total_amount:
-            blockers.append(
-                f"commercial_settlement_incomplete:{event_draft.total_amount - total_settled}"
-            )
-
-    pending_payments = event_draft.payments.filter(payment_status=PaymentStatus.PENDING).count()
-    if pending_payments > 0:
-        blockers.append(f"payments_pending_resolution:{pending_payments}")
-
-    from apps.billing.models import BillingRefundObligation, BillingRefundObligationStatus
-
-    pending_amendment_refunds = BillingRefundObligation.objects.filter(
-        hahitantsoa_event_draft=event_draft,
-        contract_revision_application__isnull=False,
-        status=BillingRefundObligationStatus.PENDING,
-    ).count()
-    if pending_amendment_refunds > 0:
-        blockers.append(f"pending_amendment_refund_obligation:{pending_amendment_refunds}")
-
-    financial = compute_hahitantsoa_financial_closeout_summary(event_draft)
-    if financial.coherence_status != "coherent":
-        blockers.append(f"financial_closeout_incoherent:{financial.coherence_detail}")
+    blockers.extend(
+        collect_dossier_financial_closeout_blockers(scope="hahitantsoa", draft=event_draft)
+    )
     return blockers
 
 
@@ -314,7 +266,7 @@ def closeout_hahitantsoa_event_draft(
 ) -> HahitantsoaCloseoutSummary:
     """Validate and persist one immutable Hahitantsoa closeout proof."""
     from apps.audit.services import record_audit_event_on_commit
-    from apps.billing.models import BillingInvoice
+    from apps.billing.models import BillingCreditNote, BillingInvoice, BillingRefundObligation
     from apps.inventory.models import (
         InventoryCautionRefundObligation,
         InventoryDamageLossExcessReceivable,
@@ -367,8 +319,31 @@ def closeout_hahitantsoa_event_draft(
     InventoryDamageLossExcessReceivable.objects.select_for_update().filter(
         settlement_execution__settlement__return_operation__hahitantsoa_event_draft=locked_event
     ).exists()
-    BillingInvoice.objects.select_for_update().filter(hahitantsoa_event_draft=locked_event).exists()
-    Payment.objects.select_for_update().filter(hahitantsoa_event_draft=locked_event).exists()
+    locked_invoice_ids = list(
+        BillingInvoice.objects.select_for_update()
+        .filter(hahitantsoa_event_draft=locked_event)
+        .order_by("pk")
+        .values_list("pk", flat=True)
+    )
+    if locked_invoice_ids:
+        list(
+            BillingCreditNote.objects.select_for_update()
+            .filter(invoice_id__in=locked_invoice_ids)
+            .order_by("pk")
+            .values_list("pk", flat=True)
+        )
+    list(
+        BillingRefundObligation.objects.select_for_update()
+        .filter(hahitantsoa_event_draft=locked_event)
+        .order_by("pk")
+        .values_list("pk", flat=True)
+    )
+    list(
+        Payment.objects.select_for_update()
+        .filter(hahitantsoa_event_draft=locked_event)
+        .order_by("pk")
+        .values_list("pk", flat=True)
+    )
 
     normalized_signature_exception = signature_exception_reason.strip()
     blockers = validate_hahitantsoa_event_closeable(

@@ -28,7 +28,11 @@ from django.utils import timezone
 
 from apps.audit.models import AuditEvent
 from apps.billing.amendment_projection import project_amendment_finance
-from apps.billing.amendment_settlement import issue_amendment_invoice_correction
+from apps.billing.amendment_settlement import (
+    AMENDMENT_DOCUMENT_GENERATION_FAILED,
+    issue_amendment_credit_note,
+    issue_amendment_invoice_correction,
+)
 from apps.billing.models import (
     BillingCreditNote,
     BillingInvoice,
@@ -42,6 +46,7 @@ from apps.billing.services import (
     BillingLifecycleError,
     cancel_credit_note,
     execute_billing_refund_obligation,
+    issue_billing_invoice_for_excess_receivable,
     settle_billing_invoice,
 )
 from apps.customers.models import Customer
@@ -58,15 +63,19 @@ from apps.documents.contract_titan_amendment import (
     prepare_titan_corrective_amendment,
     prepare_titan_signed_amendment,
 )
-from apps.documents.models import ContractRevisionApplication, UploadedAttachment
-from apps.documents.pdf import DocumentPDFGenerator
+from apps.documents.models import ContractRevisionApplication, DocumentInstance, UploadedAttachment
+from apps.documents.pdf import DocumentPDFGenerationError, DocumentPDFGenerator
 from apps.documents.runtime import generate_document_instance_html
 from apps.documents.services import (
     create_document_instance_from_hahitantsoa_event_draft,
     create_document_instance_from_reservation_draft,
     generate_document_instance_pdf,
 )
-from apps.hahitantsoa.closeout import closeout_hahitantsoa_event_draft
+from apps.hahitantsoa.closeout import (
+    HahitantsoaCloseoutValidationError,
+    closeout_hahitantsoa_event_draft,
+    validate_hahitantsoa_event_closeable,
+)
 from apps.hahitantsoa.models import (
     HahitantsoaEventDraft,
     HahitantsoaEventDraftAmendmentRequestLine,
@@ -76,13 +85,25 @@ from apps.hahitantsoa.services import (
     confirm_hahitantsoa_event_draft,
     create_hahitantsoa_event_draft_amendment_request,
 )
-from apps.inventory.models import InventoryItem, InventoryStockMovement, InventoryStockMovementType
+from apps.inventory.models import (
+    InventoryDamageLossExcessReceivable,
+    InventoryDamageLossSettlement,
+    InventoryDamageLossSettlementExecution,
+    InventoryDamageLossSettlementExecutionStatus,
+    InventoryDamageLossSettlementStatus,
+    InventoryItem,
+    InventoryStockMovement,
+    InventoryStockMovementType,
+)
 from apps.inventory.services import (
     create_inventory_return_operation,
     get_current_inventory_stock,
     validate_inventory_return_operation,
 )
 from apps.logistics.amendment_corrections import (
+    AMENDMENT_LOGISTICS_DELIVERY_NOTE_FAILED,
+    AMENDMENT_LOGISTICS_DOCUMENT_PDF_MISSING,
+    AMENDMENT_LOGISTICS_DOCUMENT_REVISION_MISMATCH,
     AMENDMENT_LOGISTICS_INVOICE_REGULARIZATION_REQUIRED,
     AMENDMENT_LOGISTICS_OPEN_INVOICE_UNSETTLED,
     AMENDMENT_LOGISTICS_REQUIRES_FULL_PAYMENT,
@@ -104,8 +125,12 @@ from apps.logistics.services import (
     transition_logistics_event_status,
 )
 from apps.payments.models import Payment, PaymentKind, PaymentMethod
-from apps.payments.services import record_confirmed_deposit
-from apps.reservations.closeout import closeout_reservation_draft
+from apps.payments.services import reconcile_payment, record_confirmed_deposit
+from apps.reservations.closeout import (
+    ReservationCloseoutError,
+    closeout_reservation_draft,
+    validate_reservation_closeable,
+)
 from apps.reservations.confirmation import ReservationLifecycleStateError, confirm_reservation_draft
 from apps.reservations.models import ReservationDraft, ReservationDraftLine
 
@@ -353,6 +378,8 @@ def _setup_v1_paid_invoiced_dispatched(
         "initial_chairs": initial_chairs,
         "v1_receipt": v1_receipt,
         "v1_invoice": v1_invoice,
+        "v1_delivery_note": delivery_note,
+        "storage": storage,
     }
 
 
@@ -402,6 +429,11 @@ def test_real_integrated_sync_lifecycle_v1_v2_v3_and_closeout(
     tables = ctx["tables"]
     initial_chairs = ctx["initial_chairs"]
     v1_invoice = ctx["v1_invoice"]
+    v1_invoice_doc = v1_invoice.document_instance
+    v1_invoice_pdf_checksum = v1_invoice_doc.pdf_content_checksum
+    v1_dn = ctx["v1_delivery_note"]
+    v1_dn_pdf_checksum = v1_dn.pdf_content_checksum
+    storage = ctx["storage"]
 
     # Step 4 (F01): Standard non-corrective amendment MUST remain blocked after billing/dispatch
     v2_chairs_qty = initial_chairs - 4  # -200,000 Ar -> 800,000 Ar
@@ -515,7 +547,13 @@ def test_real_integrated_sync_lifecycle_v1_v2_v3_and_closeout(
     assert v2_corr.direction == "downward"
     assert v2_corr.credit_note is not None
     assert v2_corr.credit_note.amount == Decimal("200000.00")
+    assert v2_corr.credit_note.document_instance is not None
+    assert v2_corr.credit_note.document_instance.effective_contract_application_id == v2_receipt.pk
+    assert storage.exists(v2_corr.credit_note.document_instance.pdf_storage_path)
     assert v2_corr.refund_obligation.pk == v2_obligation.pk
+    # Historical V1 invoice PDF & checksum remain strictly untouched
+    v1_invoice_doc.refresh_from_db()
+    assert v1_invoice_doc.pdf_content_checksum == v1_invoice_pdf_checksum
 
     # Step 7 (F02 + F03): V3 restores total to 1,000,000 (+4 tables) BEFORE executing V2 refund!
     if scope == "titan":
@@ -611,17 +649,29 @@ def test_real_integrated_sync_lifecycle_v1_v2_v3_and_closeout(
     )
     assert BillingCreditNote.objects.filter(invoice=v1_invoice, status="cancelled").count() == 1
 
-    # Now complementary outbound (+4 tables) SUCCEEDS and replays idempotently
+    # Now complementary outbound (+4 tables) SUCCEEDS, emits complementary delivery note,
+    # links movements to it, preserves V1 delivery note PDF, and replays idempotently
     out_res = execute_complementary_outbound_for_amendment(
         scope=scope, dossier_id=draft.pk, application_id=v3_receipt.pk, actor=actor
     )
     assert out_res.replayed is False
+    assert out_res.delivery_note_document is not None
+    assert out_res.delivery_note_document.pk != v1_dn.pk
+    assert out_res.delivery_note_document.effective_contract_application_id == v3_receipt.pk
+    assert storage.exists(out_res.delivery_note_document.pdf_storage_path)
+    assert out_res.logistics_event.document_instance_id == out_res.delivery_note_document.pk
+    assert all(
+        m.document_instance_id == out_res.delivery_note_document.pk for m in out_res.stock_movements
+    )
+    v1_dn.refresh_from_db()
+    assert v1_dn.pdf_content_checksum == v1_dn_pdf_checksum
     assert get_current_inventory_stock(inventory_item_id=tables.id) == 26
     out_replay = execute_complementary_outbound_for_amendment(
         scope=scope, dossier_id=draft.pk, application_id=v3_receipt.pk, actor=actor
     )
     assert out_replay.replayed is True
     assert out_replay.logistics_event.pk == out_res.logistics_event.pk
+    assert out_replay.delivery_note_document.pk == out_res.delivery_note_document.pk
     assert get_current_inventory_stock(inventory_item_id=tables.id) == 26
 
     # Step 8: Return all remaining units (v2_chairs_qty chairs + 4 tables), then closeout!
@@ -785,7 +835,12 @@ def test_real_integrated_upward_amendment_f03_payment_and_supplementary_invoice_
     assert exc_inv.value.code == AMENDMENT_LOGISTICS_INVOICE_REGULARIZATION_REQUIRED
     assert InventoryStockMovement.objects.filter(**owner).count() == moves_before
 
-    # 3. Issue supplementary corrective invoice (OPEN) -> STILL blocked until settled!
+    # 3. Issue supplementary corrective invoice (OPEN) with real PDF bound to V2 ->
+    # STILL blocked until settled, while V1 invoice PDF/checksum stay intact!
+    v1_invoice_doc = v1_invoice.document_instance
+    v1_invoice_checksum = v1_invoice_doc.pdf_content_checksum
+    storage = ctx["storage"]
+
     corr = issue_amendment_invoice_correction(
         invoice_id=v1_invoice.pk, application_id=v2_receipt.pk, actor=actor
     )
@@ -793,6 +848,14 @@ def test_real_integrated_upward_amendment_f03_payment_and_supplementary_invoice_
     assert corr.correction_invoice is not None
     assert corr.correction_invoice.amount == Decimal("200000.00")
     assert corr.correction_invoice.number
+    assert corr.correction_invoice.document_instance is not None
+    assert (
+        corr.correction_invoice.document_instance.effective_contract_application_id == v2_receipt.pk
+    )
+    assert storage.exists(corr.correction_invoice.document_instance.pdf_storage_path)
+    v1_invoice_doc.refresh_from_db()
+    assert v1_invoice_doc.pdf_content_checksum == v1_invoice_checksum
+
     with pytest.raises(LogisticsServiceError) as exc_open:
         execute_complementary_outbound_for_amendment(
             scope=scope, dossier_id=draft.pk, application_id=v2_receipt.pk, actor=actor
@@ -800,13 +863,61 @@ def test_real_integrated_upward_amendment_f03_payment_and_supplementary_invoice_
     assert exc_open.value.code == AMENDMENT_LOGISTICS_OPEN_INVOICE_UNSETTLED
     assert InventoryStockMovement.objects.filter(**owner).count() == moves_before
 
-    # 4. Settle supplementary corrective invoice (200,000 Ar) -> outbound now succeeds!
+    # 4. Settle supplementary corrective invoice (200,000 Ar)
     settle_billing_invoice(invoice=corr.correction_invoice, payment=extra_pay, actor=actor)
 
+    # 5. F03-R: Missing supplementary PDF on storage MUST reject outbound (0 movements)
+    supp_doc = corr.correction_invoice.document_instance
+    orig_pdf_path = supp_doc.pdf_storage_path
+    supp_doc.pdf_storage_path = f"documents/{scope}/missing-artifact.pdf"
+    supp_doc.save(update_fields=["pdf_storage_path"])
+    with pytest.raises(LogisticsServiceError) as exc_missing_pdf:
+        execute_complementary_outbound_for_amendment(
+            scope=scope, dossier_id=draft.pk, application_id=v2_receipt.pk, actor=actor
+        )
+    assert exc_missing_pdf.value.code == AMENDMENT_LOGISTICS_DOCUMENT_PDF_MISSING
+    assert InventoryStockMovement.objects.filter(**owner).count() == moves_before
+    supp_doc.pdf_storage_path = orig_pdf_path
+    supp_doc.save(update_fields=["pdf_storage_path"])
+
+    # 6. F03-R: V1 PDF revision mismatch (binding supp doc to V1 instead of V2) MUST reject
+    supp_doc.effective_contract_application = ctx["v1_receipt"]
+    supp_doc.save(update_fields=["effective_contract_application"])
+    with pytest.raises(LogisticsServiceError) as exc_rev_mismatch:
+        execute_complementary_outbound_for_amendment(
+            scope=scope, dossier_id=draft.pk, application_id=v2_receipt.pk, actor=actor
+        )
+    assert exc_rev_mismatch.value.code == AMENDMENT_LOGISTICS_DOCUMENT_REVISION_MISMATCH
+    assert InventoryStockMovement.objects.filter(**owner).count() == moves_before
+    supp_doc.effective_contract_application = v2_receipt
+    supp_doc.save(update_fields=["effective_contract_application"])
+
+    # 7. F03-R: Complementary delivery note PDF failure MUST roll back with ZERO movements/events
+    events_before = LogisticsEvent.objects.filter(**owner).count()
+    docs_before = DocumentInstance.objects.filter(**owner).count()
+
+    def _boom_pdf(*args, **kwargs):
+        raise DocumentPDFGenerationError("Simulated PDF outage", code="pdf_failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("apps.documents.services.generate_document_instance_pdf", _boom_pdf)
+        with pytest.raises(LogisticsServiceError) as exc_dn_fail:
+            execute_complementary_outbound_for_amendment(
+                scope=scope, dossier_id=draft.pk, application_id=v2_receipt.pk, actor=actor
+            )
+    assert exc_dn_fail.value.code == AMENDMENT_LOGISTICS_DELIVERY_NOTE_FAILED
+    assert InventoryStockMovement.objects.filter(**owner).count() == moves_before
+    assert LogisticsEvent.objects.filter(**owner).count() == events_before
+    assert DocumentInstance.objects.filter(**owner).count() == docs_before
+
+    # 8. With all documentary prerequisites intact, complementary outbound succeeds and attaches BL
     out_res = execute_complementary_outbound_for_amendment(
         scope=scope, dossier_id=draft.pk, application_id=v2_receipt.pk, actor=actor
     )
     assert out_res.replayed is False
+    assert out_res.delivery_note_document is not None
+    assert out_res.delivery_note_document.effective_contract_application_id == v2_receipt.pk
+    assert storage.exists(out_res.delivery_note_document.pdf_storage_path)
     assert get_current_inventory_stock(inventory_item_id=tables.id) == 26
     assert (
         InventoryStockMovement.objects.filter(
@@ -814,6 +925,72 @@ def test_real_integrated_upward_amendment_f03_payment_and_supplementary_invoice_
         ).count()
         == 2
     )
+
+    # 9. V3 zero-delta item swap (1.2M -> 1.2M: -2 chairs, +2 tables) MUST NOT deadlock
+    # on anti-V1 revision checks because V2 already holds post-V1 regularization for 1.2M.
+    if scope == "titan":
+        v3_swap_prop = prepare_titan_corrective_amendment(
+            dossier_id=draft.pk,
+            request={
+                "reason": "Échange 2 chaises contre 2 tables sans impact financier",
+                "notes": "Correctif neutre V3",
+                "lines": [
+                    {
+                        "inventory_item_id": str(chairs.pk),
+                        "quantity": initial_chairs - 2,
+                        "notes": "",
+                    },
+                    {"inventory_item_id": str(tables.pk), "quantity": 6, "notes": ""},
+                ],
+            },
+            actor=actor,
+        )
+    else:
+        v3_swap_req = _prepare_hahitantsoa_request(
+            draft=draft,
+            actor=actor,
+            reason="Échange 2 chaises contre 2 tables sans impact financier",
+            lines=[(chairs, initial_chairs - 2), (tables, 6)],
+            corrective=True,
+        )
+        v3_swap_prop = prepare_hahitantsoa_corrective_amendment(
+            dossier_id=draft.pk, request_id=v3_swap_req.pk, actor=actor
+        )
+    v3_swap_rev = _upload_and_approve_scan(
+        scope=scope,
+        draft=draft,
+        owner=owner,
+        proposal=v3_swap_prop,
+        actor=actor,
+        reviewer=reviewer,
+        label="v3-zero-delta-swap",
+    )
+    if scope == "titan":
+        v3_swap_rec = apply_titan_approved_amendment(
+            dossier_id=draft.pk,
+            proposal_id=v3_swap_prop.pk,
+            review_id=v3_swap_rev.pk,
+            operation_id=uuid4(),
+            actor=actor,
+        )
+    else:
+        v3_swap_rec = apply_hahitantsoa_approved_amendment(
+            dossier_id=draft.pk,
+            proposal_id=v3_swap_prop.pk,
+            review_id=v3_swap_rev.pk,
+            operation_id=uuid4(),
+            actor=actor,
+        )
+    draft.refresh_from_db()
+    assert draft.total_amount == Decimal("1200000.00")
+    out_v3 = execute_complementary_outbound_for_amendment(
+        scope=scope, dossier_id=draft.pk, application_id=v3_swap_rec.pk, actor=actor
+    )
+    assert out_v3.replayed is False
+    assert out_v3.delivery_note_document is not None
+    assert out_v3.delivery_note_document.effective_contract_application_id == v3_swap_rec.pk
+    assert storage.exists(out_v3.delivery_note_document.pdf_storage_path)
+    assert get_current_inventory_stock(inventory_item_id=tables.id) == 24
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1000,3 +1177,228 @@ def test_concurrent_v3_amendment_versus_v2_refund_execution_is_strictly_serializ
         assert proj["commercial_net"] == Decimal("800000.00")
         assert proj["projected_remaining_due"] == Decimal("200000.00")
     assert ContractRevisionApplication.objects.filter(**owner).count() == 3
+
+
+@pytest.mark.parametrize("scope", ["titan", "hahitantsoa"])
+def test_real_integrated_f05_closeout_coherence_rejects_divergences_then_closes(
+    scope, tmp_path, monkeypatch, settings, django_user_model
+):
+    """F05 end-to-end: closeout blocks over-invoicing, uncredited refunds, and PDF failures."""
+    actor = django_user_model.objects.create_user(
+        username=f"e2e-f05-{scope}-{uuid4().hex[:5]}", is_staff=True
+    )
+    reviewer = django_user_model.objects.create_user(
+        username=f"e2e-f05-rev-{scope}-{uuid4().hex[:5]}", is_staff=True
+    )
+    ctx = _setup_v1_paid_invoiced_dispatched(
+        scope=scope,
+        actor=actor,
+        reviewer=reviewer,
+        tmp_path=tmp_path,
+        monkeypatch=monkeypatch,
+        settings=settings,
+    )
+    draft = ctx["draft"]
+    owner = ctx["owner"]
+    chairs = ctx["chairs"]
+    initial_chairs = ctx["initial_chairs"]
+    v1_invoice = ctx["v1_invoice"]
+    v2_chairs_qty = initial_chairs - 4  # 1,000,000 -> 800,000 Ar
+
+    # Apply real corrective V2 (1,000,000 -> 800,000 Ar)
+    if scope == "titan":
+        v2_prop = prepare_titan_corrective_amendment(
+            dossier_id=draft.pk,
+            request={
+                "reason": "Baisse 4 chaises F05",
+                "notes": "",
+                "lines": [
+                    {"inventory_item_id": str(chairs.pk), "quantity": v2_chairs_qty, "notes": ""}
+                ],
+            },
+            actor=actor,
+        )
+    else:
+        v2_req = _prepare_hahitantsoa_request(
+            draft=draft,
+            actor=actor,
+            reason="Baisse 4 chaises F05",
+            lines=[(chairs, v2_chairs_qty)],
+            corrective=True,
+        )
+        v2_prop = prepare_hahitantsoa_corrective_amendment(
+            dossier_id=draft.pk, request_id=v2_req.pk, actor=actor
+        )
+    v2_rev = _upload_and_approve_scan(
+        scope=scope,
+        draft=draft,
+        owner=owner,
+        proposal=v2_prop,
+        actor=actor,
+        reviewer=reviewer,
+        label="f05-v2",
+    )
+    if scope == "titan":
+        v2_rec = apply_titan_approved_amendment(
+            dossier_id=draft.pk,
+            proposal_id=v2_prop.pk,
+            review_id=v2_rev.pk,
+            operation_id=uuid4(),
+            actor=actor,
+        )
+    else:
+        v2_rec = apply_hahitantsoa_approved_amendment(
+            dossier_id=draft.pk,
+            proposal_id=v2_prop.pk,
+            review_id=v2_rev.pk,
+            operation_id=uuid4(),
+            actor=actor,
+        )
+    draft.refresh_from_db()
+    assert draft.total_amount == Decimal("800000.00")
+
+    # Return all stock cleanly (4 corrective + remaining final) so ONLY financial blockers remain
+    execute_corrective_return_for_amendment(
+        scope=scope,
+        dossier_id=draft.pk,
+        application_id=v2_rec.pk,
+        actor=actor,
+        lines=[{"inventory_item_id": chairs.id, "conforming_quantity": 4, "breakage_quantity": 0}],
+    )
+    final_ret = create_inventory_return_operation(
+        actor=actor,
+        notes="Retour final F05",
+        idempotency_key=f"f05-final-ret-{draft.pk}",
+        lines=[
+            {
+                "inventory_item_id": chairs.id,
+                "expected_quantity": v2_chairs_qty,
+                "conforming_quantity": v2_chairs_qty,
+                "breakage_quantity": 0,
+            }
+        ],
+        **owner,
+    )
+    validate_inventory_return_operation(return_operation=final_ret, actor=actor)
+
+    def _get_blockers():
+        if scope == "titan":
+            return validate_reservation_closeable(reservation_draft=draft)
+        return validate_hahitantsoa_event_closeable(event_draft=draft)
+
+    # 1. Before refund & credit note: over-invoiced, over-settled, overpaid, pending refund
+    b1 = _get_blockers()
+    assert "commercial_over_invoiced:200000.00" in b1
+    assert "commercial_over_settled:200000.00" in b1
+    assert "commercial_net_overpaid:200000.00" in b1
+    assert "pending_amendment_refund_obligation:1" in b1
+
+    # 2. Execute 200k refund (and reconcile bank transfer) WITHOUT credit note:
+    # STILL blocked (over-invoiced + requires_review)
+    v2_ob = BillingRefundObligation.objects.get(contract_revision_application=v2_rec)
+    refund_res = execute_billing_refund_obligation(obligation=v2_ob, actor=actor)
+    reconcile_payment(payment=refund_res.payment, actor=actor)
+    b2 = _get_blockers()
+    assert "commercial_over_invoiced:200000.00" in b2
+    assert "financial_projection_requires_review" in b2
+    if scope == "titan":
+        with pytest.raises(ReservationCloseoutError):
+            closeout_reservation_draft(reservation_draft=draft, actor=actor)
+    else:
+        with pytest.raises(HahitantsoaCloseoutValidationError):
+            closeout_hahitantsoa_event_draft(event_draft=draft, actor=actor)
+
+    # 3. Credit note PDF generation failure MUST roll back atomically (0 credit notes created)
+    class _BrokenPDFGenerator(DocumentPDFGenerator):
+        def generate_pdf(self, html_content: str) -> bytes:
+            raise DocumentPDFGenerationError("Simulated credit note PDF failure", code="pdf_fail")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "apps.billing.amendment_settlement.get_pdf_generator",
+            lambda: _BrokenPDFGenerator(),
+        )
+        with pytest.raises(BillingLifecycleError) as exc_cn_pdf:
+            issue_amendment_credit_note(
+                invoice_id=v1_invoice.pk, application_id=v2_rec.pk, actor=actor
+            )
+    assert exc_cn_pdf.value.code == AMENDMENT_DOCUMENT_GENERATION_FAILED
+    assert BillingCreditNote.objects.filter(invoice=v1_invoice).count() == 0
+
+    # 4. Issue real V2 200k credit note (with PDF bound to V2)
+    cn = issue_amendment_credit_note(
+        invoice_id=v1_invoice.pk, application_id=v2_rec.pk, actor=actor
+    )
+    assert cn.amount == Decimal("200000.00")
+    assert cn.document_instance is not None
+    assert cn.document_instance.effective_contract_application_id == v2_rec.pk
+    assert ctx["storage"].exists(cn.document_instance.pdf_storage_path)
+
+    # 5. Active credit note attached to a CANCELLED invoice MUST block closeout (P1 #5)
+    cancelled_inv = BillingInvoice.objects.create(
+        **owner,
+        source_kind=BillingInvoiceSourceKind.COMMERCIAL_CLOSEOUT,
+        invoice_status=BillingInvoiceStatus.CANCELLED,
+        amount=Decimal("50000.00"),
+        issued_at=timezone.now(),
+        created_by=actor,
+        updated_by=actor,
+    )
+    orphan_cn = BillingCreditNote.objects.create(
+        invoice=cancelled_inv,
+        amount=Decimal("50000.00"),
+        reason="Avoir orphelin sur facture annulée",
+        issued_at=timezone.now(),
+        created_by=actor,
+        updated_by=actor,
+    )
+    assert "orphaned_credit_note_on_cancelled_invoice:1" in _get_blockers()
+    cancel_credit_note(credit_note=orphan_cn, actor=actor, notes="Nettoyage test")
+
+    # 6. A settled breakage excess-receivable invoice alongside the commercial invoice MUST NOT
+    # trigger false financial_projection_requires_review and allows clean closeout (P0)
+    dmg_settlement = InventoryDamageLossSettlement.objects.create(
+        return_operation=final_ret,
+        damage_loss_total=Decimal("25000.00"),
+        excess_due=Decimal("25000.00"),
+        refund_due=Decimal("0.00"),
+        settlement_status=InventoryDamageLossSettlementStatus.VALIDATED,
+        validated_at=timezone.now(),
+        validated_by=actor,
+        created_by=actor,
+        updated_by=actor,
+    )
+    dmg_execution = InventoryDamageLossSettlementExecution.objects.create(
+        settlement=dmg_settlement,
+        status=InventoryDamageLossSettlementExecutionStatus.EXECUTED,
+        executed_at=timezone.now(),
+        executed_by=actor,
+        created_by=actor,
+        updated_by=actor,
+    )
+    excess_rec = InventoryDamageLossExcessReceivable.objects.create(
+        settlement_execution=dmg_execution,
+        amount=Decimal("25000.00"),
+        created_by=actor,
+        updated_by=actor,
+    )
+    excess_inv = issue_billing_invoice_for_excess_receivable(
+        excess_receivable=excess_rec,
+        actor=actor,
+    )
+    excess_pay = record_confirmed_deposit(
+        actor=actor,
+        payment_method=PaymentMethod.CASH,
+        amount=Decimal("25000.00"),
+        idempotency_key=f"f05-excess-{draft.pk}",
+        payment_kind=PaymentKind.BALANCE,
+        **owner,
+    ).payment
+    settle_billing_invoice(invoice=excess_inv, payment=excess_pay, actor=actor)
+
+    assert _get_blockers() == []
+    if scope == "titan":
+        res = closeout_reservation_draft(reservation_draft=draft, actor=actor)
+    else:
+        res = closeout_hahitantsoa_event_draft(event_draft=draft, actor=actor)
+    assert res.closeout_status == "closed"

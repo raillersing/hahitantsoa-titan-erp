@@ -119,6 +119,13 @@ class LogisticsEvent(UUIDModel, TimestampedModel, AuditableModel):
         on_delete=models.PROTECT,
         related_name="corrective_logistics_events",
     )
+    document_instance = models.ForeignKey(
+        "documents.DocumentInstance",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="logistics_events",
+    )
     correction_kind = models.CharField(
         max_length=32,
         choices=LogisticsAmendmentCorrectionKind.choices,

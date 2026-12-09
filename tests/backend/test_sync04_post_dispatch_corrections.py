@@ -7,6 +7,8 @@ from threading import Barrier
 from uuid import uuid4
 
 import pytest
+from django.core.files.base import ContentFile
+from django.core.files.storage import FileSystemStorage
 from django.db import close_old_connections, connections, transaction
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -64,6 +66,14 @@ from apps.reservations.models import (
 )
 
 pytestmark = pytest.mark.django_db
+
+
+@pytest.fixture(autouse=True)
+def _isolate_document_storage(tmp_path, monkeypatch):
+    storage = FileSystemStorage(location=str(tmp_path))
+    monkeypatch.setattr("django.core.files.storage.default_storage", storage)
+    monkeypatch.setattr("apps.documents.runtime.default_storage", storage)
+    return storage
 
 
 def _make_user(django_user_model, username: str, *, is_staff: bool = True):
@@ -140,7 +150,9 @@ def _make_dossier(scope: str, *, actor):
 
 
 def _regularize_commercial_and_invoice(scope: str, draft, owner: dict, actor, amount: Decimal):
-    """Ensure confirmed commercial payment, issued invoice PDF, and billing invoice cover amount."""
+    """Ensure confirmed commercial payment, stored invoice PDF, and billing invoice cover amount."""
+    from django.core.files.storage import default_storage
+
     now = timezone.now()
     receipt = DocumentInstance.objects.create(**owner)
     Payment.objects.create(
@@ -152,6 +164,8 @@ def _regularize_commercial_and_invoice(scope: str, draft, owner: dict, actor, am
         receipt_document=receipt,
         paid_at=now,
     )
+    pdf_path = f"documents/{scope}/inv-{uuid4().hex[:8]}.pdf"
+    default_storage.save(pdf_path, ContentFile(b"%PDF-1.4\nsynthetic invoice\n%%EOF\n"))
     invoice_doc = DocumentInstance.objects.create(
         **owner,
         customer=draft.customer,
@@ -162,7 +176,7 @@ def _regularize_commercial_and_invoice(scope: str, draft, owner: dict, actor, am
         document_type="invoice",
         status="generated",
         pdf_generated_at=now,
-        pdf_storage_path=f"documents/{scope}/inv-{uuid4().hex[:8]}.pdf",
+        pdf_storage_path=pdf_path,
         pdf_content_checksum="a" * 64,
         invoice_amount_snapshot=amount,
     )
