@@ -158,7 +158,8 @@ try:
             employee_ref, employee_ref, timezone.now(), True,
         )
         facts = dict(
-            actor=actor, body=body, expected_scope=scope, expected_policy_sha256=request.policy_sha256,
+            actor=actor, body=body, expected_scope=scope,
+            expected_policy_sha256=request.policy_sha256,
             token=issued.token, idempotency_key=uuid4(), frozen_policy=args['frozen_policy'],
             page_count=1, acceptance=consent, consent_text_sha256='e' * 64,
             consent_locale='fr', key_provider=Keys(), schema=schema, using=alias,
@@ -176,11 +177,12 @@ try:
         record = SignatureRecord.objects.using(alias).get(pk=scope.session_id)
         assert record.evidence_id == reference.evidence_id
         envelope = SignatureEvidenceEnvelope.objects.using(alias).get(pk=scope.session_id)
-        assert bytes(envelope.ciphertext) != parse_visual_submission(body, scope=scope).canonical_bytes
+        canonical = parse_visual_submission(body, scope=scope).canonical_bytes
+        assert bytes(envelope.ciphertext) != canonical
         assert SignatureSession.objects.using(alias).get(pk=scope.session_id).state == 'consumed'
         with db.cursor() as cursor:
             cursor.execute('RESET ROLE')
-        transaction.set_rollback(True)
+        transaction.set_rollback(True, using=alias)
     assert SignatureRequest.objects.using(alias).count() == 0
     assert SignatureRecord.objects.using(alias).count() == 0
 finally:
