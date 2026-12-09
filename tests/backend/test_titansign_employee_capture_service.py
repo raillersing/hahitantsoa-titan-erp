@@ -190,6 +190,7 @@ try:
             ({'body': json.dumps(changed).encode()}, 'signature_idempotency_conflict'),
             ({'idempotency_key': uuid4()}, 'signature_idempotency_conflict'),
             ({'token': '0' * 64}, 'signature_challenge_invalid'),
+            ({'acceptance': replace(consent, accepted=False)}, 'signature_consent_required'),
         ):
             try:
                 stage_employee_visual_record(**(facts | changes))
@@ -201,6 +202,15 @@ try:
         User.objects.filter(pk=actor.pk).update(is_staff=False)
         denied(stage_employee_visual_record, facts)
         User.objects.filter(pk=actor.pk).update(is_staff=True)
+        with transaction.atomic(using=alias):
+            SignatureRequest.objects.using(alias).filter(pk=request.pk).update(state='cancelled')
+            try:
+                stage_employee_visual_record(**facts)
+            except SignatureLifecycleError as exc:
+                assert exc.code == 'signature_idempotency_conflict'
+            else:
+                raise AssertionError('Closed request replay accepted')
+            transaction.set_rollback(True, using=alias)
         assert SignatureRecord.objects.using(alias).count() == 1
         with db.cursor() as cursor:
             cursor.execute('RESET ROLE')

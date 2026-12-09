@@ -23,7 +23,7 @@ from apps.signatures.evidence_storage import read_staged_evidence
 from apps.signatures.finalization_transaction import require_finalization_vault_ready
 from apps.signatures.frozen_policy_binding import require_frozen_policy, require_native_role
 from apps.signatures.idempotency import completion_fingerprint
-from apps.signatures.lifecycle import SessionState, SignatureLifecycleError
+from apps.signatures.lifecycle import RequestState, SessionState, SignatureLifecycleError
 from apps.signatures.models import (
     SignatureEvidenceEnvelope,
     SignatureParticipant,
@@ -156,7 +156,9 @@ def _read_matching_employee_receipt(
         )
     except SignatureSession.DoesNotExist:
         raise SignatureLifecycleError("signature_challenge_invalid") from None
-    if scope.provider != "native_web" or not verify_challenge(scope, token, session.challenge_digest):
+    if scope.provider != "native_web" or not verify_challenge(
+        scope, token, session.challenge_digest
+    ):
         raise SignatureLifecycleError("signature_challenge_invalid")
     if session.state != SessionState.CONSUMED.value:
         return None
@@ -165,7 +167,12 @@ def _read_matching_employee_receipt(
     if session.consumed_at is None:
         raise SignatureLifecycleError(conflict)
     request = SignatureRequest.objects.using(using).get(pk=scope.request_id)
-    if request.policy_sha256 != expected_policy_sha256:
+    if request.policy_sha256 != expected_policy_sha256 or request.state not in (
+        RequestState.IN_PROGRESS.value,
+        RequestState.PARTIALLY_SIGNED.value,
+        RequestState.FINALIZING.value,
+        RequestState.COMPLETED.value,
+    ):
         raise SignatureLifecycleError(conflict)
     require_frozen_policy(
         frozen_policy, page_count=page_count, expected_sha256=expected_policy_sha256
