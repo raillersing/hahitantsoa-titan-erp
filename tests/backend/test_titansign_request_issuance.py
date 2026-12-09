@@ -8,14 +8,19 @@ import pytest
 
 
 def test_request_issuer_postgresql():
+    port = os.environ.get("TITANSIGN_TEST_POSTGRES_PORT", "5432")
     if (
         os.environ.get("POSTGRES_DB") != "titansign_ci_schema"
         or os.environ.get("POSTGRES_USER") != "titansign_ci"
         or os.environ.get("POSTGRES_HOST") != "localhost"
-        or os.environ.get("POSTGRES_PORT") != "5432"
+        or not port.isascii()
+        or not port.isdecimal()
+        or not 1 <= int(port) <= 65535
+        or os.environ.get("POSTGRES_PORT") != port
     ):
         pytest.skip("Requires dedicated TitanSign CI PostgreSQL")
     script = r"""
+import os
 import sys
 from dataclasses import replace
 from datetime import timedelta
@@ -29,13 +34,14 @@ settings.configure(
     DATABASES={'default': {
         'ENGINE': 'django.db.backends.postgresql',
         'NAME': 'titansign_ci_schema', 'USER': 'titansign_ci',
-        'PASSWORD': 'titansign_ci', 'HOST': 'localhost', 'PORT': '5432',
+        'PASSWORD': 'titansign_ci', 'HOST': 'localhost', 'PORT': os.environ['POSTGRES_PORT'],
     }},
     USE_TZ=True,
 )
 import django
 django.setup()
 from django.db import IntegrityError, connection, connections, transaction
+from apps.signatures.erp_issuance import AuthorizedRevision, ERPDocumentRevision, issue_erp_request
 from apps.signatures.fields import SignatureField
 from apps.signatures.frozen_policy_binding import frozen_policy_digest
 from apps.signatures.lifecycle import SignatureLifecycleError
@@ -106,8 +112,40 @@ try:
         transaction.set_rollback(True)
     assert SignatureRequest.objects.count() == 0
     assert SignatureParticipant.objects.count() == 0
-    with transaction.atomic():
-        request = issue_signature_request(**args)
+    target = ERPDocumentRevision(args['tenant_id'], 'titan', uuid4(), args['revision_id'])
+    actor_id = uuid4()
+
+    def resolve(actor, revision, alias):
+        assert (actor, revision, alias) == (actor_id, target, 'default')
+        assert connection.in_atomic_block
+        return AuthorizedRevision(
+            target, 'contract', 'a' * 64, 1, identities, frozenset({'native'})
+        )
+
+    def save_snapshot(request, snapshot, alias):
+        assert (snapshot, alias) == (policy, 'default')
+        assert connection.in_atomic_block
+        assert request.policy_sha256 == frozen_policy_digest(snapshot, page_count=1)
+        assert SignatureParticipant.objects.filter(request=request).count() == 2
+
+    def fail_snapshot(*params):
+        save_snapshot(*params)
+        raise RuntimeError('synthetic snapshot writer failure')
+
+    envelope = dict(
+        actor_id=actor_id, target=target,
+        resolve_authorized_revision=resolve,
+        policies={(target.tenant_id, target.activity, 'contract'): policy},
+    )
+    try:
+        issue_erp_request(**envelope, save_frozen_snapshot=fail_snapshot)
+    except RuntimeError as error:
+        assert str(error) == 'synthetic snapshot writer failure'
+    else:
+        raise AssertionError('Failed snapshot write did not abort issuance')
+    assert SignatureRequest.objects.count() == 0
+    assert SignatureParticipant.objects.count() == 0
+    request = issue_erp_request(**envelope, save_frozen_snapshot=save_snapshot)
     assert SignatureRequest.objects.get(pk=request.pk).state == 'ready'
     assert SignatureParticipant.objects.count() == 2
     with transaction.atomic():
