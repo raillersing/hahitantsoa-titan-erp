@@ -741,7 +741,12 @@ def test_replace_unsigned_initial_proposal(
     if expired:
         frozen_now = document.valid_until + timedelta(seconds=1)
         monkeypatch.setattr("django.utils.timezone.now", lambda: frozen_now)
-    assert api.post(url, {}, format="json").status_code == 409
+    unchanged = api.post(url, {}, format="json")
+    if expired:
+        assert unchanged.status_code == 409
+    else:
+        assert unchanged.status_code == 201
+        assert unchanged.data["proposal_id"] == str(original.pk)
     if approved_old:
         assert api.post(url, body, format="json").status_code == 409
         targets = api.get(f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/targets/")
