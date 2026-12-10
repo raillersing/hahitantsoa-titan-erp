@@ -13,7 +13,10 @@ from django.utils import timezone
 
 from apps.audit.models import AuditEvent
 from apps.billing.amendment_projection import project_amendment_finance
-from apps.documents.contract_revision_binding import get_bound_signature_target
+from apps.documents.contract_revision_binding import (
+    can_replace_unsigned_initial,
+    get_bound_signature_target,
+)
 from apps.documents.contract_revision_proposals import _scope_model, read_proposal_chain
 from apps.documents.contract_revision_render import (
     read_contract_artifact,
@@ -286,7 +289,8 @@ def list_paper_scan_targets(*, scope, dossier_id, actor):
     draft = model.objects.select_for_update().get(pk=dossier_id)
     if draft.is_deleted or draft.status not in {"draft", "confirmed"}:
         return []
-    proposals = ContractRevisionProposal.objects.filter(**{owner_field: draft.pk})
+    owner = {owner_field: draft.pk}
+    proposals = ContractRevisionProposal.objects.filter(**owner)
     items = []
     for proposal in proposals.order_by("-revision_number", "-created_at")[:50]:
         try:
@@ -303,11 +307,16 @@ def list_paper_scan_targets(*, scope, dossier_id, actor):
                 continue
         except KeyError, TypeError, ValueError:
             continue
-        items.append(
-            {
-                "proposal_id": str(proposal.pk),
-                "revision": proposal.revision_number,
-                "document_reference": reference,
-            }
-        )
+        item = {
+            "proposal_id": str(proposal.pk),
+            "revision": proposal.revision_number,
+            "document_reference": reference,
+        }
+        if (
+            getattr(settings, "CONTRACT_INITIAL_APPLICATION_API_ENABLED", False) is True
+            and proposal.revision_number == 1
+            and can_replace_unsigned_initial(draft=draft, owner=owner, proposal=proposal)
+        ):
+            item["can_request_initial_replacement"] = True
+        items.append(item)
     return items

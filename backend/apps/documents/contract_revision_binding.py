@@ -279,17 +279,28 @@ def prepare_initial_contract_proposal(
     )
 
 
+def can_replace_unsigned_initial(*, draft, owner, proposal):
+    return (
+        draft.status == "draft"
+        and not draft.is_deleted
+        and draft.contract_signed_at is None
+        and draft.contract_signed_by_id is None
+        and draft.required_deposit_received_at is None
+        and draft.required_deposit_received_by_id is None
+        and not draft.payments.exists()
+        and not draft.contract_revision_proposals.exclude(revision_number=1).exists()
+        and not ContractRevisionApplication.objects.filter(**owner).exists()
+        and not proposal.scan_reviews.filter(approved=True).exists()
+    )
+
+
 def _replace_unsigned_initial(
     *, scope, draft, owner, proposal, document, replacement_id, reason, actor
 ):
     now = timezone.now()
     if document.valid_until is None:
         raise ValueError("Replacement requires an existing contract with explicit validity.")
-    if (
-        draft.contract_revision_proposals.exclude(revision_number=1).exists()
-        or ContractRevisionApplication.objects.filter(**owner).exists()
-        or proposal.scan_reviews.filter(approved=True).exists()
-    ):
+    if not can_replace_unsigned_initial(draft=draft, owner=owner, proposal=proposal):
         raise ValueError("Existing signature evidence or amendments require separate review.")
     current_documents = list(
         draft.document_instances.select_for_update()

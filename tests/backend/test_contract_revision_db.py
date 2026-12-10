@@ -744,6 +744,8 @@ def test_replace_unsigned_initial_proposal(
     assert api.post(url, {}, format="json").status_code == 409
     if approved_old:
         assert api.post(url, body, format="json").status_code == 409
+        targets = api.get(f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/targets/")
+        assert all("can_request_initial_replacement" not in row for row in targets.data)
         document.refresh_from_db()
         assert document.status in ("generated", "issued")
         assert ContractRevisionProposal.objects.count() == 1

@@ -141,10 +141,6 @@ class ContractScanTargetsAPIView(APIView):
             raise Http404() from error
         except PermissionError:
             return Response(status=status.HTTP_403_FORBIDDEN)
-        if getattr(settings, "CONTRACT_INITIAL_APPLICATION_API_ENABLED", False) is True:
-            for item in items:
-                if item["revision"] == 1:
-                    item["can_request_initial_replacement"] = True
         response = Response(items)
         response["Cache-Control"] = "private, no-store"
         return response
