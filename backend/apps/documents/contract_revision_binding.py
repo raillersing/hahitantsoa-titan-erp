@@ -298,9 +298,11 @@ def _replace_unsigned_initial(
     )
     if [row.pk for row in current_documents] != [document.pk]:
         raise ValueError("Conflicting contract documents require review.")
-    if replacement_id is None:
-        if scope == "titan":
-            raise ValueError("Titan replacement needs a prepared contract with explicit validity.")
+    if replacement_id is None and scope == "titan":
+        replacement = create_document_instance_from_reservation_draft(
+            reservation_draft=draft, template_key=INITIAL_KEYS[scope], actor=actor
+        )
+    elif replacement_id is None:
         replacement = create_document_instance_from_hahitantsoa_event_draft(
             event_draft=draft, template_key=INITIAL_KEYS[scope], actor=actor
         )

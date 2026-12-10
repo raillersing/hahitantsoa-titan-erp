@@ -809,17 +809,16 @@ def test_replace_unsigned_initial_proposal(
     assert b"".join(historical.streaming_content) == old_pdf
     assert historical["Cache-Control"] == "private, no-store, no-transform"
     assert historical["Content-Disposition"].startswith("attachment;")
-    third_document = prepared("TEST-THIRD", timezone.now() + timedelta(days=17))
     third_body = {
         "replace_proposal_id": str(new.pk),
         "replacement_reason": "Second voluntary replacement",
-        "document_id": str(third_document.pk),
     }
     third_response = api.post(url, third_body, format="json")
     assert third_response.status_code == 201, third_response.data
     assert api.post(url, third_body, format="json").data == third_response.data
     assert api.post(url, body, format="json").status_code == 409
     third = ContractRevisionProposal.objects.get(pk=third_response.data["proposal_id"])
+    third_document_id = get_bound_signature_target(**args, proposal_id=third.pk)["document_id"]
     replacement.refresh_from_db()
     assert replacement.status == "voided"
     assert [
@@ -843,7 +842,7 @@ def test_replace_unsigned_initial_proposal(
     projection = project_contract_documents(scope=scope, dossier_id=draft.pk)
     assert projection[str(document.pk)]["state"] == "obsolete"
     assert projection[str(replacement.pk)]["state"] == "obsolete"
-    assert projection[str(third_document.pk)]["state"] == "effective"
+    assert projection[third_document_id]["state"] == "effective"
     api.force_authenticate(user=None)
     assert api.get(pdf_url, {"history": "1"}).status_code in (401, 403)
     api.force_authenticate(user=actor)
