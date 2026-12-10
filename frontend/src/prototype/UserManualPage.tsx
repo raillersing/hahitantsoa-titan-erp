@@ -1,14 +1,24 @@
 import React, { useMemo, useState } from "react";
 import type { AppScope } from "../App";
+import {
+  formatAriary,
+  formatBareRentalCompositionItem,
+  useTutorial,
+} from "../tutorial";
 
 type UserManualPageProps = { onNavigate: (scope: AppScope, param?: string) => void };
 type ManualSection = { id: string; title: string; icon: string; content: React.ReactNode };
 
 const available = "Disponible dans l’application";
-const validated2026 = "Conforme Barèmes & Processus 2026";
 
 export default function UserManualPage({ onNavigate }: UserManualPageProps) {
   const [activeSection, setActiveSection] = useState("start");
+  const { liveValues } = useTutorial();
+  const { terms } = liveValues;
+  const syncBadgeLabel =
+    liveValues.source === "live" || liveValues.source === "partial"
+      ? "Paramètres synchronisés en direct"
+      : "Barèmes de référence";
 
   const sections = useMemo<ManualSection[]>(() => [
     {
@@ -21,9 +31,9 @@ export default function UserManualPage({ onNavigate }: UserManualPageProps) {
             Bienvenue sur <strong>Ergon ERP</strong>, la plateforme unifiée de gestion opérationnelle pour <strong>Hahitantsoa</strong> (domaine événementiel & salle) et <strong>Titan Rental</strong> (location de matériel).
           </p>
           <ol className="mt-4 list-decimal space-y-2 pl-5 text-slate-700">
-            <li><strong>Authentification</strong> : Connectez-vous avec votre identifiant et votre mot de passe attribué.</li>
-            <li><strong>Menu latéral</strong> : Naviguez facilement entre les espaces commerciaux (Réservations, Clients, Sets, Services), opérationnels (Planning, Préparation, Livraison, Retours, Casse & Caution) et financiers (Caisse, Facturation).</li>
-            <li><strong>Rôles & Habilitations</strong> : Selon votre rôle (Super-Admin, Commercial, Caissier, Logisticien), certaines actions sensibles (confirmation, encaissement, clôture) sont automatiquement filtrées et protégées.</li>
+            <li><strong>Authentification</strong> : Connectez-vous avec votre identifiant et votre mot de passe nominatif attribué.</li>
+            <li><strong>Menu latéral</strong> : Naviguez entre les espaces commerciaux (Réservations, Clients, Sets, Services), opérationnels (Planning, Préparation, Livraison, Retours, Casse & Caution) et financiers (Caisse, Opérations commerciales, Rapports). Les références métier utilisent actuellement <code>{liveValues.titanPrefix}</code> pour Titan et <code>{liveValues.hahitantsoaPrefix}</code> pour Hahitantsoa.</li>
+            <li><strong>Rôles & Habilitations</strong> : L'ERP distingue les rôles métier (Gérant, Commercial, Comptable, Caissier, Magasinier, Livreur…), la gestion des collaborateurs (<code>identity_admin</code>), le statut technique (<code>is_staff</code>) et les capacités de plateforme. Votre session active : <strong>{liveValues.userRolesSummary}</strong>.</li>
             <li><strong>Indicateur d'état</strong> : Le badge en haut à droite indique l'état de la connexion en direct avec le serveur d'agence.</li>
           </ol>
           <Info title="Recommandation de sécurité" tone="amber">
@@ -42,10 +52,10 @@ export default function UserManualPage({ onNavigate }: UserManualPageProps) {
             L'espace <strong>Clients & Prospects</strong> (<code>#customers</code>) centralise la gestion de vos contacts particuliers et entreprises.
           </p>
           <ol className="mt-4 list-decimal space-y-2 pl-5 text-slate-700">
-            <li><strong>Création d'un client</strong> : Choisissez le type <em>Particulier</em> (Nom, Prénom, CIN, Téléphones) ou <em>Entreprise / Association</em> (Raison sociale, NIF, STAT, RCS, Représentant légal).</li>
-            <li><strong>Pièces jointes & Identité</strong> : Téléversez les copies de cartes d'identité (CIN) ou passeports du signataire directement sur la fiche.</li>
+            <li><strong>Création guidée en 5 étapes</strong> : Sélectionnez <em>Particulier</em> (Nom, Prénom, CIN, Téléphones) ou <em>Entreprise / Association</em> (Raison sociale, NIF, STAT, RCS, Représentant légal), vérifiez l'absence de doublon et validez le récapitulatif.</li>
+            <li><strong>Pièces jointes & KYC</strong> : L'usage des pièces d'identité (CIN, passeport) est expliqué avant collecte et leur consultation reste réservée aux collaborateurs habilités.</li>
             <li><strong>Points de contact multiples</strong> : Enregistrez plusieurs numéros de téléphone et emails avec leurs libellés (ex : Conjoint, Organisateur, Assistant).</li>
-            <li><strong>Liste d'attente & Visites</strong> : Enregistrez les dates souhaitées (<code>#desired-dates</code>) et planifiez les rendez-vous de visite de salle dans l'agenda des visiteurs (<code>#agenda-visitors</code>).</li>
+            <li><strong>Dates souhaitées & Visites</strong> : Enregistrez les dates souhaitées (<code>#desired-dates</code>) et planifiez les visites dans l'agenda des visiteurs (<code>#agenda-visitors</code>) ; la conversion prépare le suivi sans créer automatiquement de brouillon ni de proforma.</li>
           </ol>
           <Info title="Continuité contractuelle" tone="blue">
             Les coordonnées et identifiants fiscaux saisis sur la fiche client sont automatiquement réinjectés dans les factures proformas et les contrats officiels.
@@ -60,40 +70,38 @@ export default function UserManualPage({ onNavigate }: UserManualPageProps) {
       content: (
         <>
           <p className="text-slate-700 leading-relaxed">
-            Le parcours <strong>Hahitantsoa</strong> (<code>#hahitantsoa</code>) gère l'organisation complète des réceptions au domaine selon le barème officiel 2026.
+            Le parcours <strong>Hahitantsoa</strong> (<code>#hahitantsoa</code>) gère l'organisation complète des réceptions au domaine selon les conditions commerciales actuellement configurées dans l'ERP (<code>#hahitantsoa-settings</code>).
           </p>
           <div className="mt-4 rounded-xl border border-indigo-100 bg-indigo-50/50 p-4 space-y-2 text-xs sm:text-sm text-slate-800">
-            <p className="font-bold text-indigo-900">Règles Tarifaires Officielles 2026 :</p>
+            <p className="font-bold text-indigo-900">Barèmes et Conditions Hahitantsoa en vigueur :</p>
             <ul className="list-disc pl-5 space-y-1">
-              <li><strong>Forfait Location Nue de base</strong> : <strong>6 500 000 Ar TTC</strong> incluant jusqu'à 250 invités.</li>
-              <li><strong>Dépassement d'invités</strong> : <strong>+5 000 Ar TTC</strong> par personne supplémentaire au-delà de 250.</li>
-              <li><strong>Horaires de jour</strong> : Accès préparatifs J-1 (15h30 ou 23h30) ou Jour J (07h00) — Libération impérative à <strong>20h00</strong>.</li>
-              <li><strong>Option Nuit 1</strong> : <strong>+300 000 Ar</strong> (Fin de réception 21h00, libération 22h30).</li>
-              <li><strong>Option Nuit 2</strong> : <strong>+500 000 Ar</strong> (Fin de réception 00h00, libération 03h30).</li>
-              <li><strong>Sécurité de Nuit</strong> : <strong>+120 000 Ar</strong> (Automatiquement ajoutée dès qu'une option nuit est cochée).</li>
-              <li><strong>Caution de garantie</strong> : <strong>500 000 Ar</strong> (Obligatoire, restituée après état des lieux de retour).</li>
+              <li><strong>Forfait Location Nue de base</strong> : <strong>{formatAriary(terms.base_space_rental_amount)}</strong> incluant jusqu'à <strong>{terms.included_guest_count} convives</strong>.</li>
+              <li><strong>Dépassement d'invités</strong> : <strong>+{formatAriary(terms.excess_guest_amount)}</strong> par convive supplémentaire au-delà de {terms.included_guest_count}.</li>
+              <li><strong>Accès préparatifs (Article 3)</strong> : <strong>15h30</strong> (aucun événement la veille), <strong>23h30</strong> (événement en journée la veille) ou <strong>07h00 le Jour J</strong> (option nuit 1 ou 2 la veille) — Libération de jour à <strong>20h00</strong>.</li>
+              <li><strong>Option Nuit 1</strong> : <strong>+{formatAriary(terms.night_option_1_amount)}</strong> (Fin de réception 21h00, libération 22h30).</li>
+              <li><strong>Option Nuit 2</strong> : <strong>+{formatAriary(terms.night_option_2_amount)}</strong> (Fin de réception 00h00, libération 03h30).</li>
+              <li><strong>Sécurité de Nuit (Option Nuit 2 uniquement)</strong> : <strong>{formatAriary(terms.night_security_amount)}</strong> — s'applique exclusivement à l'Option Nuit 2 et reste hors total proforma/facture.</li>
+              <li><strong>Versement contractuel (Article 5)</strong> : <strong>{formatAriary(terms.bare_deposit_amount)}</strong> (location nue) ou <strong>{formatAriary(terms.logistics_deposit_amount)}</strong> (avec logistique), puis 50% du solde à M-1 (J-30) et solde restant + caution à J-10.</li>
+              <li><strong>Validité du contrat</strong> : <strong>{terms.contract_validity_days} jours</strong> à compter de l'émission.</li>
+              <li><strong>Caution de garantie</strong> : <strong>{formatAriary(terms.caution_amount)}</strong> (Obligatoire, restituée après contrôle contradictoire de retour).</li>
             </ul>
 
             <div className="mt-3 rounded-lg border border-slate-200 bg-white p-3 text-xs text-slate-700">
-              <p className="font-bold text-slate-900 mb-1"><i className="fa-solid fa-clipboard-list text-indigo-600 mr-1"></i> Composition obligatoire de la Salle Nue (Inventaire contractuel) :</p>
-              <p>Toute réservation de salle nue Hahitantsoa comprend obligatoirement dans son inventaire contractuel les 7 éléments suivants :</p>
+              <p className="font-bold text-slate-900 mb-1"><i className="fa-solid fa-clipboard-list text-indigo-600 mr-1"></i> Composition de la Location Nue (Inventaire contractuel) :</p>
+              <p>Selon les paramètres actifs, toute réservation de salle nue Hahitantsoa comprend les <strong>{terms.bare_rental_composition.length}</strong> éléments suivants :</p>
               <ul className="list-disc pl-5 mt-1 space-y-0.5 text-slate-600">
-                <li>Salle</li>
-                <li>Espace vert</li>
-                <li>Estrade mariés</li>
-                <li>Estrade animation</li>
-                <li>Table mariés</li>
-                <li>Table DJ</li>
-                <li>10 Chaises pliables</li>
+                {terms.bare_rental_composition.map((item, idx) => (
+                  <li key={`${item.label}-${idx}`}>{formatBareRentalCompositionItem(item)}</li>
+                ))}
               </ul>
-              <p className="mt-1.5 text-slate-500 italic">Ces articles doivent être impérativement tracés dans la passation d'entrée et de sortie.</p>
+              <p className="mt-1.5 text-slate-500 italic">Cette liste est paramétrable dans « Conditions Hahitantsoa » et suivie lors des passations.</p>
             </div>
           </div>
           <ol className="mt-4 list-decimal space-y-2 pl-5 text-slate-700">
             <li>Ouvrez l'assistant de nouvelle réservation (<code>#reservation-new</code>) et sélectionnez <strong>Hahitantsoa</strong>.</li>
             <li>Renseignez le client, la date, le type d'événement (Mariage, Fiançailles, Anniversaire, Banquet d'entreprise) et le nombre d'invités.</li>
-            <li>Sélectionnez les prestations de scénographie 2026 souhaitées (Draperie, Voilage, Ciel étoilé, etc.).</li>
-            <li>Le calculateur dynamique affiche en temps réel le total TTC, le montant de l'acompte requis et la caution.</li>
+            <li>Sélectionnez les prestations de scénographie souhaitées (tarifées au forfait fixe, par ligne, à l'unité ou sur devis).</li>
+            <li>Le calculateur affiche en temps réel le total, le versement contractuel requis et la caution.</li>
           </ol>
         </>
       ),
@@ -116,7 +124,7 @@ export default function UserManualPage({ onNavigate }: UserManualPageProps) {
             <li>Définissez les dates de mise à disposition et de restitution du matériel.</li>
             <li>Sélectionnez les articles du catalogue ou choisissez un <strong>Pack de matériel prêt à l'emploi</strong>.</li>
             <li>Spécifiez le mode logistique (Livraison par Titan ou Retrait client au dépôt).</li>
-            <li>Générez la facture proforma et planifiez les opérations de sortie de stock.</li>
+            <li>Émettez le proforma puis le contrat officiel : selon DEC-009, la signature d'un contrat non expiré précède le versement de l'acompte Titan (<strong>{liveValues.titanDepositPercent}%</strong>) et la confirmation.</li>
           </ol>
         </>
       ),
@@ -146,15 +154,15 @@ export default function UserManualPage({ onNavigate }: UserManualPageProps) {
       content: (
         <>
           <p className="text-slate-700 leading-relaxed">
-            Pour garantir une sécurité juridique et financière totale, une réservation en statut <em>Option / Devis</em> ne peut être convertie en <strong>Réservation Confirmée</strong> qu'après validation stricte des <strong>5 prérequis cumulatifs</strong> :
+            Pour garantir une sécurité juridique et financière totale sur <strong>Hahitantsoa comme sur Titan (DEC-009)</strong>, une réservation en statut <em>Brouillon / Devis</em> ne peut être convertie en <strong>Réservation Confirmée</strong> qu'après validation stricte des <strong>5 prérequis cumulatifs</strong> :
           </p>
           <div className="mt-4 space-y-2">
             {[
-              ["1. Contrat Officiel Généré", "Le contrat A4 avec ses Annexes 1, 2 et 3 doit être créé depuis le dossier."],
-              ["2. Contrat Signé par le Client", "L'accord formel du client doit être enregistré et daté dans l'application."],
-              ["3. Acompte Obligatoire Encaissé", "L'acompte d'engagement doit être validé par la caisse ou le compte bancaire."],
-              ["4. Disponibilité Revalidée", "Le système revérifie automatiquement en temps réel l'absence de conflit sur la salle et les matériels."],
-              ["5. Autorisation & Audit Backend", "Un opérateur habilité valide la confirmation finale avec enregistrement d'une trace d'audit inviolable."],
+              ["1. Contrat Officiel Valide Généré", `Le contrat officiel A4 doit être émis et non expiré (validité Hahitantsoa actuelle : ${terms.contract_validity_days} jours). Un contrat expiré bloque paiements et confirmation.`],
+              ["2. Contrat Signé par le Client", "L'accord formel du client doit être enregistré et daté dans l'application avant tout encaissement d'acompte."],
+              ["3. Acompte Obligatoire Encaissé", `Versement contractuel validé (${formatAriary(terms.bare_deposit_amount)} nue / ${formatAriary(terms.logistics_deposit_amount)} logistique pour Hahitantsoa ; ${liveValues.titanDepositPercent}% pour Titan).`],
+              ["4. Disponibilité Revalidée", "Le système revérifie automatiquement sous verrou transactionnel l'absence de conflit sur la salle et les matériels."],
+              ["5. Autorisation & Audit Backend", "Un opérateur habilité valide la confirmation finale avec trace d'audit inviolable. Le guidage distingue blocage métier réel, attente d'un collègue habilité ou état neutre « Confirmation en attente — vérification nécessaire »."],
             ].map(([title, desc], index) => (
               <div key={index} className="flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs sm:text-sm">
                 <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-700 font-bold text-xs">{index + 1}</div>
@@ -175,12 +183,12 @@ export default function UserManualPage({ onNavigate }: UserManualPageProps) {
       content: (
         <>
           <p className="text-slate-700 leading-relaxed">
-            La gestion opérationnelle du matériel s'effectue via les écrans de logistique :
+            La gestion opérationnelle du matériel s'effectue via les écrans d'inventaire (statuts <strong>OK</strong>, <strong>Bas</strong>, <strong>Rupture</strong>, <strong>Inactif</strong>) et de logistique :
           </p>
           <ol className="mt-4 list-decimal space-y-2 pl-5 text-slate-700">
-            <li><strong>Préparation de Stock (<code>#stock-preparation</code>)</strong> : L'équipe dépôt prépare et rassemble les articles selon le bon de préparation.</li>
+            <li><strong>Préparation de Stock (<code>#stock-preparation</code>)</strong> : L'équipe dépôt prépare les articles et valide le statut « Prêt » (le bouton d'impression affiche « Bon de préparation indisponible » tant que le document dédié n'est pas raccordé).</li>
             <li><strong>Bon de Livraison (BL) (<code>#logistics-dispatch</code>)</strong> : Dès le départ du camion ou la mise à disposition au client, le BL est émis et signé contradictoirement.</li>
-            <li><strong>Mouvement de stock effectif</strong> : La sortie de stock comptable et physique s'opère formellement à l'émission du BL.</li>
+            <li><strong>Mouvement de stock effectif</strong> : La sortie de stock comptable et physique s'opère formellement à la passation validée.</li>
           </ol>
         </>
       ),
@@ -195,16 +203,16 @@ export default function UserManualPage({ onNavigate }: UserManualPageProps) {
             À la fin de l'événement ou de la période de location, la clôture matérielle et financière se déroule en 3 étapes :
           </p>
           <ol className="mt-4 list-decimal space-y-2 pl-5 text-slate-700">
-            <li><strong>Pointage des Retours (<code>#logistics-returns</code>)</strong> : L'agent de réception pointe chaque article retourné et ventile les quantités : <em>Intact</em>, <em>Cassé / Détérioré</em>, ou <em>Manquant</em>.</li>
-            <li><strong>Règlement de Casse (<code>#breakage-loss</code>)</strong> : En cas de détérioration, la facture de casse est automatiquement valorisée selon la grille tarifaire officielle (Annexe 3 du contrat).</li>
-            <li><strong>Restitution de Caution (<code>#caution</code>)</strong> : La caution de 500 000 Ar est débloquée : le montant de la casse éventuelle est déduit, et le reliquat est remboursé au client avec émission du reçu justificatif.</li>
+            <li><strong>Pointage des Retours (<code>#logistics-returns</code>)</strong> : L'agent de réception pointe chaque article retourné et qualifie les quantités : <em>Bon état</em>, <em>Cassé / Détérioré</em>, <em>Manquant</em> ou <em>Mixte</em>.</li>
+            <li><strong>Règlement de Casse (<code>#breakage-loss</code>)</strong> : En cas de détérioration ou perte, la valorisation suit la grille tarifaire officielle (Annexe 3 du contrat).</li>
+            <li><strong>Restitution de Caution (<code>#caution</code>) & Clôture</strong> : La caution déposée (montant forfaitaire Hahitantsoa actuel : <strong>{formatAriary(terms.caution_amount)}</strong>) sert à couvrir la casse éventuelle avant restitution du reliquat ; la clôture définitive vérifie ensuite la cohérence nette entre contrat, factures rectificatives, avoirs, paiements et remboursements.</li>
           </ol>
         </>
       ),
     },
     {
       id: "cashbox",
-      title: "9. Caisse, Facturation & Tickets 80 mm",
+      title: "9. Caisse, Opérations Commerciales & Tickets 80 mm",
       icon: "fa-cash-register",
       content: (
         <>
@@ -212,9 +220,9 @@ export default function UserManualPage({ onNavigate }: UserManualPageProps) {
             L'espace financier garantit une gestion étanche de la trésorerie et des justificatifs comptables :
           </p>
           <ul className="mt-4 list-disc space-y-2 pl-5 text-slate-700">
-            <li><strong>Sessions de Caisse (<code>#cashbox</code>)</strong> : Ouverture de session chaque matin avec fond de caisse, encaissements au fil de l'eau, et clôture de caisse avec contrôle d'écart en fin de journée.</li>
-            <li><strong>Reçus Thermiques 80 mm (XPrinter)</strong> : Pour chaque acompte ou règlement en espèces/chèque/virement, imprimez instantanément le reçu thermique conforme 80 mm.</li>
-            <li><strong>Facturation Légale (<code>#billing</code>)</strong> : Suivi des factures proformas, factures d'acomptes intermédiaires et facture finale de solde.</li>
+            <li><strong>Sessions de Caisse (<code>#cashbox</code>)</strong> : Ouverture de session avec fond de caisse, encaissements, comptage physique contradictoire, édition du <strong>Journal Z (80 mm ou A4)</strong> et réouverture tracée réservée au superviseur habilité.</li>
+            <li><strong>Reçus Thermiques 80 × 104 mm</strong> : Pour chaque acompte ou règlement (Espèces / Caisse, Virement bancaire, Versement, Chèque, MVola, Orange Money, Mobile Money, Taptap Send), imprimez le reçu thermique conforme.</li>
+            <li><strong>Opérations Commerciales (<code>#commercial-ops</code>)</strong> : Suivi des factures et règlements, avec l'indicateur <em>« Écart entre facturation et encaissements »</em> (<code>max(0, total facturé − encaissements confirmés)</code>, incluant les encaissements de dossiers sans facture) et le lien <em>« Voir les factures ouvertes »</em> pour consulter chaque solde individuel.</li>
           </ul>
         </>
       ),
@@ -226,13 +234,13 @@ export default function UserManualPage({ onNavigate }: UserManualPageProps) {
       content: (
         <>
           <p className="text-slate-700 leading-relaxed">
-            Toute modification convenue avec le client avant le jour J (changement d'horaire, ajout d'invités, options de nuit, articles supplémentaires) doit faire l'objet d'un <strong>Avenant Contractuel</strong> :
+            Toute modification convenue après signature (changement d'horaire, ajout d'invités, options de nuit, articles supplémentaires ou avenant correctif après facturation/sortie dans les cas autorisés) fait l'objet d'un <strong>Avenant Contractuel</strong> sans jamais écraser les pièces historiques ni les dossiers clôturés :
           </p>
           <ol className="mt-4 list-decimal space-y-2 pl-5 text-slate-700">
             <li>Ouvrez le dossier de réservation concerné.</li>
-            <li>Cliquez sur <strong>« Créer un avenant »</strong>.</li>
-            <li>Saisissez les ajustements souhaités. Le système exécute un <em>préflight de disponibilité</em> pour vérifier que les ressources supplémentaires sont bien libres.</li>
-            <li>Générez l'avenant A4 à faire signer au client et recalculez l'échéancier financier.</li>
+            <li>Accédez à la section <strong>Avenants</strong> pour préparer la révision.</li>
+            <li>Le système exécute un <em>contrôle de disponibilité</em> et prépare la régularisation documentaire (facture rectificative ou avoir) ainsi que l'impact sur les obligations de règlement ou remboursement.</li>
+            <li>Faites signer l'avenant officiel avant application et mise à jour de l'échéancier.</li>
           </ol>
         </>
       ),
@@ -244,14 +252,14 @@ export default function UserManualPage({ onNavigate }: UserManualPageProps) {
       content: (
         <>
           <p className="text-slate-700 leading-relaxed">
-            Outils de pilotage et de contrôle pour la direction et les managers :
+            Outils de pilotage et de contrôle pour la direction et les équipes habilitées :
           </p>
           <div className="mt-4 grid gap-3 sm:grid-cols-2">
             {[
               ["Planning Général (#planning)", "Visualisation globale du calendrier des événements, des disponibilités de la salle et des réservations de matériel."],
-              ["Rapports & KPI (#reporting)", "Suivi du chiffre d'affaires mensuel, du taux d'occupation de la salle, du volume de matériel loué et des encaissements."],
-              ["Journal d'Audit (#audit)", "Historique exhaustif et horodaté de toutes les modifications, suppressions et confirmations sensibles avec nom de l'opérateur."],
-              ["Ressources Humaines & Paie (#hr)", "Suivi du personnel d'agence et des fiches d'activité selon les règles paramétrées."],
+              ["Rapports & Exports CSV (#reports)", "7 catégories filtrées selon vos droits (Réservations, Ventes & Facturation, Paiements, Prospects, Logistique, Inventaire, Documents) + 4 exports comptables CSV PCG 2005 (Facturier TVA 20%, Journal des Règlements, Balance des Cautions, Registre de la Casse)."],
+              ["Administration & Habilitations (#admin)", "5 onglets (Utilisateurs, Rôles, Numérotation, Paramètres, Sessions), rôles du catalogue et personnalisés, aperçu des droits avant validation, diff de modification et vérification après rechargement."],
+              ["Journal d'Audit (#audit) & RH (#hr)", "Historique exhaustif et horodaté des actions sensibles, plus suivi du personnel et des règles de paie selon vos droits."],
             ].map(([title, desc], i) => (
               <div key={i} className="rounded-xl border border-slate-200 bg-slate-50 p-4">
                 <h4 className="font-bold text-slate-900 text-sm">{title}</h4>
@@ -272,8 +280,8 @@ export default function UserManualPage({ onNavigate }: UserManualPageProps) {
             En cas de difficulté ou de comportement inattendu lors de votre utilisation :
           </p>
           <ol className="mt-4 list-decimal space-y-2 pl-5 text-slate-700">
-            <li>Consultez la rubrique correspondante de ce manuel utilisateur.</li>
-            <li>Ouvrez l'écran <strong>Aide & Support (<code>#help</code>)</strong> pour transmettre un signalement détaillé à l'administrateur technique.</li>
+            <li>Consultez la rubrique correspondante de ce manuel utilisateur ou relancez un guide interactif depuis <strong>Aide & Support</strong>.</li>
+            <li>Ouvrez l'écran <strong>Aide & Support (<code>#help</code>)</strong> pour transmettre un signalement détaillé (sans données sensibles ni mots de passe) à l'administrateur technique.</li>
             <li>En cas de coupure réseau temporaire, l'application vous avertit par un bandeau d'alerte et reprend automatiquement dès la reconnexion au serveur d'agence.</li>
           </ol>
           <button
@@ -286,7 +294,7 @@ export default function UserManualPage({ onNavigate }: UserManualPageProps) {
         </>
       ),
     },
-  ], [onNavigate]);
+  ], [liveValues, terms, onNavigate]);
 
   const current = sections.find((section) => section.id === activeSection) ?? sections[0];
 
@@ -303,7 +311,7 @@ export default function UserManualPage({ onNavigate }: UserManualPageProps) {
           </div>
           <div className="flex flex-wrap gap-2">
             <span className="rounded-full bg-emerald-500/20 border border-emerald-500/30 px-3 py-1 text-xs font-bold text-emerald-300">{available}</span>
-            <span className="rounded-full bg-indigo-500/20 border border-indigo-500/30 px-3 py-1 text-xs font-bold text-indigo-300">{validated2026}</span>
+            <span className="rounded-full bg-indigo-500/20 border border-indigo-500/30 px-3 py-1 text-xs font-bold text-indigo-300">{syncBadgeLabel}</span>
           </div>
         </div>
       </header>

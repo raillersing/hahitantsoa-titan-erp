@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
-import { TUTORIAL_CATALOG } from "./catalog";
+import { RAW_TUTORIAL_CATALOG } from "./catalog";
+import { resolveTutorialDefinition } from "./liveValues";
 import { useTutorial } from "./TutorialContext";
 import type { TutorialDefinition } from "./types";
 
@@ -11,14 +12,26 @@ function normalizeString(str: string): string {
 }
 
 export function TutorialCenter() {
-  const { startTutorial, getModuleProgress, resetAllProgress, canAccessTutorial, storageUnavailable } = useTutorial();
+  const {
+    startTutorial,
+    getModuleProgress,
+    resetAllProgress,
+    canAccessTutorial,
+    storageUnavailable,
+    liveValues,
+  } = useTutorial();
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<string>("all");
   const [showResetConfirm, setShowResetConfirm] = useState(false);
 
+  const resolvedCatalog = useMemo(
+    () => RAW_TUTORIAL_CATALOG.map((t) => resolveTutorialDefinition(t, liveValues)),
+    [liveValues],
+  );
+
   const filteredTutorials = useMemo(() => {
     const query = normalizeString(searchTerm.trim());
-    return TUTORIAL_CATALOG.filter((t) => {
+    return resolvedCatalog.filter((t) => {
       if (!canAccessTutorial(t.id)) return false;
       // Category filter
       if (selectedCategory !== "all" && t.category !== selectedCategory) {
@@ -31,7 +44,7 @@ export function TutorialCenter() {
       const scopeMatch = normalizeString(t.scope).includes(query);
       return titleMatch || descMatch || scopeMatch;
     });
-  }, [searchTerm, selectedCategory, canAccessTutorial]);
+  }, [resolvedCatalog, searchTerm, selectedCategory, canAccessTutorial]);
 
   const handleStart = (t: TutorialDefinition) => {
     const prog = getModuleProgress(t.id);
@@ -85,6 +98,20 @@ export function TutorialCenter() {
             Choisissez une tâche ou un parcours guidé. Avancez à votre propre rythme.
             La progression est conservée sur cet appareil lorsque le stockage est disponible.
           </p>
+          {(liveValues.source === "live" || liveValues.source === "partial") && (
+            <p className="mt-1 inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+              <i className="fa-solid fa-arrows-rotate text-[10px]" aria-hidden="true" />
+              {liveValues.source === "live"
+                ? "Tarifs, délais et paramètres synchronisés avec l'application"
+                : "Tarifs et délais principaux synchronisés avec l'application"}
+            </p>
+          )}
+          {liveValues.source === "unavailable" && (
+            <p className="mt-1 inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+              <i className="fa-solid fa-circle-info text-[10px]" aria-hidden="true" />
+              Valeurs de référence affichées (paramètres serveur temporairement indisponibles)
+            </p>
+          )}
         </div>
         <div>
           <button
