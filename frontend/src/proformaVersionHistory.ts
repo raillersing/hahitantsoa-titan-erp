@@ -119,6 +119,7 @@ export function buildProformaVersionHistory({
   const sourceId = initialContracts.length === 1
     ? /^Converted from proforma ([^\s]+)$/.exec(initialContracts[0].notes ?? "")?.[1]
     : undefined;
+  const hasBoundInitialContract = initialContracts.some((doc) => Boolean(doc.contract_revision));
   let initialContractProformaIndex = -1;
   if (isConfirmed) {
     const confirmTime = confirmedAt ? new Date(confirmedAt).getTime() : requireKnownConfirmationTime ? Number.NaN : Infinity;
@@ -130,7 +131,7 @@ export function buildProformaVersionHistory({
         // Explicitly linked to an amendment, not the initial contract
         continue;
       }
-      if (sourceId ? doc.id === sourceId : docTime <= confirmTime) {
+      if (sourceId ? doc.id === sourceId : !hasBoundInitialContract && docTime <= confirmTime) {
         initialContractProformaIndex = idx;
       }
     }
