@@ -525,8 +525,9 @@ describe('ReservationDetailPage', () => {
       {
         id: "doc-cont-1",
         reservation_draft: "draft-loc-089",
-        document_type: "contrat",
+        document_type: "material_contract",
         template_key: "titan.material_contract.v1",
+        notes: "Converted from proforma doc-prof-1",
         status: "generated",
         prepared_at: "2026-06-02T10:00:00Z",
       } as any,
@@ -721,6 +722,8 @@ describe('ReservationDetailPage', () => {
     mockGetReservationDraftDocumentInstances.mockResolvedValue([
       {
         id: "doc-fa-1",
+        business_scope: "titan",
+        reservation_draft: "draft-loc-089",
         template_key: "titan.invoice.v1",
         document_type: "invoice",
         document_reference: "2026/0010-FA",
@@ -729,6 +732,8 @@ describe('ReservationDetailPage', () => {
       },
       {
         id: "doc-bl-1",
+        business_scope: "titan",
+        reservation_draft: "draft-loc-089",
         template_key: "titan.delivery_note.v1",
         document_type: "delivery_note",
         document_reference: "2026/0005-BL",
@@ -742,8 +747,8 @@ describe('ReservationDetailPage', () => {
     render(<ReservationDetailPage param="draft-loc-089" onNavigate={vi.fn()} />);
     await waitForDraftLoad();
 
-    expect(screen.getByText(/2026\/0010-FA/)).toBeInTheDocument();
-    expect(screen.getByText(/2026\/0005-BL/)).toBeInTheDocument();
+    expect(screen.getAllByText(/2026\/0010-FA/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/2026\/0005-BL/).length).toBeGreaterThan(0);
   });
 
   it("permet d'émettre la facture et le bon de livraison sur un dossier confirmé", async () => {
@@ -787,7 +792,7 @@ describe('ReservationDetailPage', () => {
     expect(screen.queryByRole("button", { name: /Générer le bon/i })).not.toBeInTheDocument();
     mockGetReservationDraftDocumentInstances.mockResolvedValue([{
       id: "new-doc-1", template_key: "titan.invoice.v1", document_type: "invoice", status: "issued",
-      document_reference: "FA-2026-1",
+      document_reference: "FA-2026-1", business_scope: "titan", reservation_draft: "draft-loc-089",
     }]);
     fireEvent.click(emitInvoiceBtn);
 
