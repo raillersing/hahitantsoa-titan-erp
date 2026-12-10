@@ -511,6 +511,7 @@ describe('ReservationDetailPage', () => {
       contract_signed_at: "2026-06-02T10:00:00Z",
       confirmed_at: "2026-06-02T10:00:00Z",
     };
+    mockGetReservationDraft.mockReset();
     mockGetReservationDraft.mockResolvedValue(confirmedDraft);
     mockGetCustomer.mockResolvedValue(MOCK_CUSTOMER);
     mockGetReservationDraftDocumentInstances.mockResolvedValue([
