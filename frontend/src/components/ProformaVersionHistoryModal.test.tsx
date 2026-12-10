@@ -27,6 +27,7 @@ describe("ProformaVersionHistoryModal", () => {
       versions: [],
       currentOfficialVersion: null,
       latestVersion: null,
+      latestUsableVersion: null,
       hasPendingAmendment: false,
       totalVersionsCount: 0,
     };
@@ -67,6 +68,7 @@ describe("ProformaVersionHistoryModal", () => {
       versions: [v1, v2],
       currentOfficialVersion: v2,
       latestVersion: v2,
+      latestUsableVersion: v2,
       hasPendingAmendment: false,
       totalVersionsCount: 2,
     };

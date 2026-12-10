@@ -121,8 +121,8 @@ describe("Lot 1 — Financial indicators (UX-01, UX-08)", () => {
     expect(await screen.findByText("0%")).toBeInTheDocument();
     u1();
 
-    // 50% partially paid
-    vi.spyOn(api, "getBillingInvoices").mockResolvedValue([inv]);
+    // 50% partially allocated to this invoice (not merely collected elsewhere)
+    vi.spyOn(api, "getBillingInvoices").mockResolvedValue([{ ...inv, remaining_balance: "1000000.00" }]);
     vi.spyOn(api, "getPayments").mockResolvedValue([makePayment("1000000.00")]);
     const { unmount: u2 } = render(<CommercialOpsPage onNavigate={vi.fn()} />);
     expect(await screen.findByText("50%")).toBeInTheDocument();

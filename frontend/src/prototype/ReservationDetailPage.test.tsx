@@ -784,6 +784,11 @@ describe('ReservationDetailPage', () => {
     const emitInvoiceBtn = screen.getByRole("button", { name: /Émettre la facture/i });
     expect(emitInvoiceBtn).toBeInTheDocument();
     expect(emitInvoiceBtn).not.toBeDisabled();
+    expect(screen.queryByRole("button", { name: /Générer le bon/i })).not.toBeInTheDocument();
+    mockGetReservationDraftDocumentInstances.mockResolvedValue([{
+      id: "new-doc-1", template_key: "titan.invoice.v1", document_type: "invoice", status: "issued",
+      document_reference: "FA-2026-1",
+    }]);
     fireEvent.click(emitInvoiceBtn);
 
     await waitFor(() => {
@@ -795,7 +800,7 @@ describe('ReservationDetailPage', () => {
       expect(mockGenerateReservationDraftDocumentInstancePdf).toHaveBeenCalledWith("draft-loc-089", "new-doc-1");
     });
 
-    const emitBlBtn = screen.getByRole("button", { name: /Générer le bon/i });
+    const emitBlBtn = await screen.findByRole("button", { name: /Générer le bon/i });
     expect(emitBlBtn).toBeInTheDocument();
     fireEvent.click(emitBlBtn);
 

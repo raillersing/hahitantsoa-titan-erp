@@ -23,6 +23,7 @@ import { LoadingSpinner } from "../components";
 import { PaymentRegistrationModal } from "./PaymentRegistrationModal";
 import { useOptionalAuth } from "../AuthContext";
 import { capabilitiesForUser } from "../capabilities";
+import { whatsappLink } from "../whatsapp";
 
 interface CommercialOpsPageProps {
   onNavigate: (scope: any, param?: string) => void;
@@ -104,9 +105,19 @@ function paymentMethodLabel(method: string): string {
     case "mobile_money":
       return "Mobile Money";
     case "bank_transfer":
+    case "virement":
       return "Virement bancaire";
     case "check":
+    case "cheque":
       return "Chèque";
+    case "mvola":
+      return "MVola";
+    case "orange_money":
+      return "Orange Money";
+    case "taptap_send":
+      return "TapTap Send";
+    case "versement":
+      return "Versement";
     case "card":
       return "Carte Bancaire";
     default:
@@ -171,6 +182,19 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
     remainingAmount: number;
     domainLabel: string;
   } | null>(null);
+
+  const relanceMessage = relanceTarget ? `Bonjour ${relanceTarget.clientName},
+
+Nous vous rappelons que le solde restant dû de ${formatAmount(relanceTarget.remainingAmount)} Ar pour votre dossier ${relanceTarget.dossierRef} (Événement prévu le ${relanceTarget.eventDate}) est à régler prochainement.
+
+Modes de paiement acceptés :
+• Espèces à notre bureau
+• MVola / Mobile Money
+• Virement bancaire
+
+Merci pour votre confiance,
+L'équipe ${relanceTarget.domainLabel}.` : "";
+  const relanceWhatsApp = whatsappLink(relanceTarget?.clientPhone, relanceMessage);
 
   const [creditNoteInvoice, setCreditNoteInvoice] = useState<BillingInvoice | null>(null);
   const [creditNoteAmount, setCreditNoteAmount] = useState("");
@@ -247,66 +271,39 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
   /* -------------------------------------------------------------------------- */
 
   const kpis = useMemo(() => {
-    const totalInvoiced = invoices.reduce(
+    const activeInvoices = invoices.filter((invoice) => invoice.invoice_status !== "cancelled");
+    const totalInvoiced = activeInvoices.reduce(
       (acc, inv) => acc + (Number.parseFloat(String(inv.amount)) || 0),
       0,
     );
 
-    const totalCollected = payments
-      .filter((p) => p.payment_status === "confirmed")
+    const validatedPayments = payments.filter((p) => p.payment_status === "confirmed" || p.payment_status === "reconciled");
+    const totalCollected = validatedPayments.filter((p) => p.payment_kind !== "refund")
+      .reduce((acc, p) => acc + (Number.parseFloat(String(p.amount)) || 0), 0);
+    const totalRefunded = validatedPayments.filter((p) => p.payment_kind === "refund")
       .reduce((acc, p) => acc + (Number.parseFloat(String(p.amount)) || 0), 0);
 
     const settledInvoicesCount = invoices.filter((i) => i.invoice_status === "settled").length;
     const openInvoicesCount = invoices.filter((i) => i.invoice_status === "open").length;
 
-    // Calculate total pending from reservations
-    let totalDossiersValue = 0;
-    let totalDossiersPaid = 0;
-    let urgentScheduleCount = 0;
-
-    const now = new Date();
-    const allDossiers = [
-      ...titanReservations.map((r) => ({ ...r, domain: "titan" as const })),
-      ...hahitantsoaReservations.map((r) => ({ ...r, domain: "hahitantsoa" as const })),
-    ];
-
-    allDossiers.forEach((d) => {
-      const tot = Number.parseFloat(String((d as any).total_amount || (d as any).space_rental_amount || "0"));
-      totalDossiersValue += tot;
-
-      // Find payments matching this draft
-      const pays = payments.filter((p) =>
-        d.domain === "titan"
-          ? p.reservation_draft === d.id
-          : p.hahitantsoa_event_draft === d.id,
-      );
-      const paid = pays.reduce((sum, p) => sum + (Number.parseFloat(String(p.amount)) || 0), 0);
-      totalDossiersPaid += paid;
-
-      const remaining = Math.max(0, tot - paid);
-      if (remaining > 0 && d.start_at) {
-        const eventDate = new Date(d.start_at);
-        const diffDays = (eventDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24);
-        if (diffDays <= 7) {
-          urgentScheduleCount++;
-        }
-      }
-    });
-
-    const totalOutstanding = Math.max(0, totalInvoiced - totalCollected);
+    const totalOutstanding = activeInvoices.reduce((sum, invoice) => {
+      if (invoice.invoice_status === "settled") return sum;
+      return sum + Math.max(0, Number(invoice.remaining_balance ?? invoice.amount) || 0);
+    }, 0);
     const recoveryRate: number | null =
-      totalInvoiced > 0 ? Math.min(100, Math.round((totalCollected / totalInvoiced) * 100)) : null;
+      totalInvoiced > 0 ? Math.max(0, Math.min(100, Math.round(((totalInvoiced - totalOutstanding) / totalInvoiced) * 100))) : null;
 
     return {
       totalInvoiced,
+      activeInvoiceCount: activeInvoices.length,
       totalCollected,
+      totalRefunded,
       totalOutstanding,
       settledInvoicesCount,
       openInvoicesCount,
-      urgentScheduleCount,
       recoveryRate,
     };
-  }, [invoices, payments, titanReservations, hahitantsoaReservations]);
+  }, [invoices, payments]);
 
   /* -------------------------------------------------------------------------- */
   /* Filtered Invoices                                                          */
@@ -379,17 +376,18 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
     const now = new Date();
 
     const processDossier = (d: any, domain: "titan" | "hahitantsoa") => {
+      if (!["confirmed", "contract_signed", "confirmation_pending"].includes(d.commercial_status ?? d.status)) return;
       const tot = Number.parseFloat(String(d.total_amount || d.space_rental_amount || "0"));
       if (tot <= 0) return;
 
       const pays = payments.filter((p) =>
         domain === "titan" ? p.reservation_draft === d.id : p.hahitantsoa_event_draft === d.id,
       );
-      const paid = pays.reduce((sum, p) => sum + (Number.parseFloat(String(p.amount)) || 0), 0);
+      const paid = pays.filter((p) => (p.payment_status === "confirmed" || p.payment_status === "reconciled") && ["deposit", "date_reservation", "balance", "night_security"].includes(p.payment_kind)).reduce((sum, p) => sum + (Number.parseFloat(String(p.amount)) || 0), 0);
       const remaining = Math.max(0, tot - paid);
 
       const requiredDep =
-        Number.parseFloat(String(d.required_deposit_amount || "0")) || Math.round(tot * 0.5);
+        Number.parseFloat(String(d.required_deposit_amount ?? "0")) || 0;
 
       const eventDate = d.start_at ? new Date(d.start_at) : null;
       const daysRemaining = eventDate
@@ -438,6 +436,9 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
     });
   }, [titanReservations, hahitantsoaReservations, payments]);
 
+  // The badge and KPI must use the same eligible dossiers and urgency rules as the schedule.
+  const urgentScheduleCount = scheduleItems.filter((item) => item.status === "urgent" || item.status === "overdue").length;
+
   const filteredScheduleItems = useMemo(() => {
     return scheduleItems.filter((item) => {
       if (domainFilter !== "all" && item.domain !== domainFilter) return false;
@@ -460,7 +461,12 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
 
   const filteredPayments = useMemo(() => {
     return payments.filter((p) => {
-      if (paymentMethodFilter !== "all" && p.payment_method !== paymentMethodFilter) {
+      const methodGroup: Record<string, string[]> = {
+        mobile_money: ["mobile_money", "mvola", "orange_money"],
+        bank_transfer: ["bank_transfer", "virement"],
+        cheque: ["cheque", "check"],
+      };
+      if (paymentMethodFilter !== "all" && !(methodGroup[paymentMethodFilter] ?? [paymentMethodFilter]).includes(p.payment_method)) {
         return false;
       }
       const q = searchQuery.toLowerCase().trim();
@@ -679,7 +685,7 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
               <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
                 {invoicesUnavailable
                   ? "Données de facturation indisponibles"
-                  : `${invoices.length} document(s) émis · toutes périodes`}
+                  : `${kpis.activeInvoiceCount} facture(s) non annulée(s) · toutes périodes`}
               </p>
             </div>
           </div>
@@ -727,11 +733,12 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
                   </span>
                 ) : (
                   <span>
-                    Taux de recouvrement : <strong>{kpis.recoveryRate}%</strong> (paiements confirmés / factures émises · toutes périodes)
+                    Taux de recouvrement : <strong>{kpis.recoveryRate}%</strong> (montants imputés aux factures non annulées · toutes périodes)
                   </span>
                 )}
               </p>
             </div>
+            {!paymentsUnavailable && <p className="mt-2 text-xs text-slate-600 dark:text-slate-400">Remboursements : {formatAmount(kpis.totalRefunded)} Ar · Net : {formatAmount(kpis.totalCollected - kpis.totalRefunded)} Ar</p>}
           </div>
           <button
             type="button"
@@ -800,11 +807,11 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
             </div>
             <div className="mt-3">
               <p className="text-2xl font-black text-rose-600 dark:text-rose-400 tracking-tight">
-                {kpis.urgentScheduleCount}{" "}
+                {urgentScheduleCount}{" "}
                 <span className="text-sm font-semibold text-slate-500 dark:text-slate-400">dossier(s)</span>
               </p>
               <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-                Dossiers Titan &amp; Hahitantsoa à ≤ 7 j avec solde dû
+                Dossiers Titan &amp; Hahitantsoa à ≤ 7 j ou en retard, avec solde dû
               </p>
             </div>
           </div>
@@ -848,9 +855,9 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
             >
               <i className="fa-solid fa-calendar-check" aria-hidden="true"></i>
               Échéancier & Relances
-              {kpis.urgentScheduleCount > 0 && (
+              {urgentScheduleCount > 0 && (
                 <span className="w-5 h-5 rounded-full bg-rose-600 text-white text-[10px] flex items-center justify-center font-bold">
-                  {kpis.urgentScheduleCount}
+                  {urgentScheduleCount}
                 </span>
               )}
             </button>
@@ -1311,7 +1318,10 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
                 { id: "cash", label: "Espèces (Caisse)" },
                 { id: "mobile_money", label: "Mobile Money" },
                 { id: "bank_transfer", label: "Virement" },
-                { id: "check", label: "Chèque" },
+                { id: "cheque", label: "Chèque" },
+                { id: "taptap_send", label: "TapTap Send" },
+                { id: "versement", label: "Versement" },
+                { id: "other", label: "Autre" },
               ].map((m) => (
                 <button
                   key={m.id}
@@ -1398,12 +1408,12 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
                           <td className="py-3.5 px-4 text-center">
                             <span
                               className={`px-2.5 py-0.5 rounded-full font-bold text-[10px] ${
-                                p.payment_status === "confirmed"
+                                (p.payment_status === "confirmed" || p.payment_status === "reconciled")
                                   ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
                                   : "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
                               }`}
                             >
-                              {p.payment_status === "confirmed" ? "Confirmé" : "En cours"}
+                              {({ confirmed: "Confirmé", reconciled: "Rapproché", pending: "En cours", failed: "Échoué", cancelled: "Annulé" } as Record<string, string>)[p.payment_status] ?? p.payment_status}
                             </span>
                           </td>
                         </tr>
@@ -1520,17 +1530,7 @@ export default function CommercialOpsPage({ onNavigate }: CommercialOpsPageProps
                 <textarea
                   readOnly
                   rows={5}
-                  value={`Bonjour ${relanceTarget.clientName},
-
-Nous vous rappelons que le solde restant dû de ${formatAmount(relanceTarget.remainingAmount)} Ar pour votre dossier ${relanceTarget.dossierRef} (Événement prévu le ${relanceTarget.eventDate}) est à régler prochainement.
-
-Modes de paiement acceptés :
-• Espèces à notre bureau
-• MVola / Mobile Money
-• Virement bancaire
-
-Merci pour votre confiance,
-L'équipe ${relanceTarget.domainLabel}.`}
+                  value={relanceMessage}
                   className="w-full p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 font-sans text-xs focus:outline-hidden"
                 />
               </div>
@@ -1545,16 +1545,21 @@ L'équipe ${relanceTarget.domainLabel}.`}
                     Appeler {relanceTarget.clientPhone}
                   </a>
                 ) : <span />}
+                {relanceWhatsApp && (
+                  <a href={relanceWhatsApp} target="_blank" rel="noopener noreferrer" className="px-4 py-2.5 rounded-xl bg-emerald-600 text-white font-bold text-xs">
+                    Ouvrir WhatsApp
+                  </a>
+                )}
 
                 <button
                   type="button"
-                  onClick={() => {
-                    const text = `Bonjour ${relanceTarget.clientName},\n\nNous vous rappelons que le solde restant dû de ${formatAmount(relanceTarget.remainingAmount)} Ar pour votre dossier ${relanceTarget.dossierRef} est à régler.\n\nMerci,\nL'équipe ${relanceTarget.domainLabel}.`;
-                    if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-                      navigator.clipboard.writeText(text).catch(() => {});
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(relanceMessage);
+                      setSuccessToast("Message de relance copié dans le presse-papier !");
+                    } catch {
+                      setError("Copie impossible. Sélectionnez et copiez le message manuellement.");
                     }
-                    setSuccessToast("Message de relance copié dans le presse-papier !");
-                    setRelanceTarget(null);
                   }}
                   className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold flex items-center gap-2 text-xs shadow-xs cursor-pointer"
                 >

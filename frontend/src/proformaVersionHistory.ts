@@ -28,6 +28,7 @@ export type ProformaHistorySummary = {
   versions: ProformaVersionItem[]; // chronological: v1, v2, v3...
   currentOfficialVersion: ProformaVersionItem | null;
   latestVersion: ProformaVersionItem | null;
+  latestUsableVersion: ProformaVersionItem | null;
   hasPendingAmendment: boolean;
   totalVersionsCount: number;
 };
@@ -86,6 +87,7 @@ export function buildProformaVersionHistory({
       versions: [],
       currentOfficialVersion: null,
       latestVersion: null,
+      latestUsableVersion: null,
       hasPendingAmendment: false,
       totalVersionsCount: 0,
     };
@@ -112,7 +114,7 @@ export function buildProformaVersionHistory({
     const confirmTime = confirmedAt ? new Date(confirmedAt).getTime() : Infinity;
     for (let idx = 0; idx < proformaDocs.length; idx++) {
       const doc = proformaDocs[idx];
-      if (doc.status === "voided") continue;
+      if (doc.status !== "generated" && doc.status !== "issued") continue;
       const docTime = new Date(doc.created_at || doc.prepared_at || 0).getTime();
       if (doc.amendment_sequence) {
         // Explicitly linked to an amendment, not the initial contract
@@ -179,7 +181,7 @@ export function buildProformaVersionHistory({
     const docAmendmentSeq = doc.amendment_sequence ?? null;
 
     if (docAmendmentSeq !== null && docAmendmentSeq > 0) {
-      if (docAmendmentSeq <= maxConfirmedAmendmentSequence) {
+      if (docAmendmentSeq <= maxConfirmedAmendmentSequence && (doc.status === "issued" || doc.status === "generated")) {
         // Confirmed via amendment
         items.push({
           id: doc.id,
@@ -293,6 +295,7 @@ export function buildProformaVersionHistory({
   }
 
   const latest = items.length > 0 ? items[items.length - 1] : null;
+  const latestUsable = [...items].reverse().find((item) => item.instance.status === "issued" || item.instance.status === "generated") ?? null;
   const hasPending = items.some((item) => item.statusCode === "pending_amendment");
 
   return {
@@ -300,6 +303,7 @@ export function buildProformaVersionHistory({
     versions: items,
     currentOfficialVersion: currentOfficial,
     latestVersion: latest,
+    latestUsableVersion: latestUsable,
     hasPendingAmendment: hasPending,
     totalVersionsCount: items.length,
   };
