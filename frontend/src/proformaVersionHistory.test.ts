@@ -44,6 +44,23 @@ function makeProformaDoc(overrides: Partial<DocumentInstance> = {}): DocumentIns
 }
 
 describe("proformaVersionHistory", () => {
+  it("conserve le proforma source exact même si un proforma plus récent précède la signature", () => {
+    const first = makeProformaDoc({ id: "source" });
+    const later = makeProformaDoc({ id: "later", created_at: "2026-06-02T10:00:00Z" });
+    const contract = makeProformaDoc({
+      id: "contract",
+      template_key: "titan.material_contract.v1",
+      document_type: "material_contract",
+      notes: "Converted from proforma source",
+    });
+    const history = buildProformaVersionHistory({
+      documentInstances: [first, later, contract],
+      isConfirmed: true,
+      confirmedAt: "2026-06-03T10:00:00Z",
+    });
+    expect(history.currentOfficialVersion?.id).toBe("source");
+  });
+
   it("gère une liste vide de proformas sans erreur", () => {
     const history = buildProformaVersionHistory({
       documentInstances: [],

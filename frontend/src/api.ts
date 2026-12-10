@@ -3123,3 +3123,151 @@ export function createWizardDischarge(id: string, version: number, payload: Docu
 export function prepareWizardProforma(id: string, version: number, validity: number, options?: { proforma_id?: string; revision_key?: string }): Promise<{ document: DocumentInstance; version: number }> {
   return postAuthenticatedJson(`${wizardSessionsUrl}${id}/proforma/`, { expected_version: version, proforma_validity_days: validity, ...options }, AbortSignal.timeout(10_000));
 }
+
+export type ContractScanTarget = {
+  proposal_id: string;
+  revision: number;
+  document_reference: string;
+};
+
+export type ContractScanComparison = {
+  proposal_id: string;
+  revision: number;
+  proposal_sha256: string;
+  unsigned_document_id: string;
+  unsigned_pdf_sha256: string;
+  attachment_id: string;
+  scan_sha256: string;
+  scan_size_bytes: number;
+  can_review: boolean;
+  review_id: string | null;
+  review_status: "pending" | "approved" | "rejected";
+  can_apply_initial: boolean;
+  can_apply_amendment: boolean;
+  application_receipt_id: string | null;
+  // Backend role-gated projection. Validate the wire shape before display.
+  financial_projection?: unknown;
+};
+
+export type ContractScanScope = "titan" | "hahitantsoa";
+
+function contractScanPath(scope: ContractScanScope, dossierId: string) {
+  return `/api/v1/documents/contract-scans/${scope}/${encodeURIComponent(dossierId)}/`;
+}
+
+export function getContractScanTargets(scope: ContractScanScope, dossierId: string, signal?: AbortSignal) {
+  return getAuthenticatedJson<ContractScanTarget[]>(`${contractScanPath(scope, dossierId)}targets/`, signal);
+}
+
+function contractScanReviewPath(scope: ContractScanScope, dossierId: string, proposalId: string, attachmentId: string) {
+  return `${contractScanPath(scope, dossierId)}${encodeURIComponent(proposalId)}/${encodeURIComponent(attachmentId)}/`;
+}
+
+export function getContractScanComparison(scope: ContractScanScope, dossierId: string, proposalId: string, attachmentId: string, signal?: AbortSignal) {
+  return getAuthenticatedJson<ContractScanComparison>(contractScanReviewPath(scope, dossierId, proposalId, attachmentId), signal);
+}
+
+export function submitContractScanReview(
+  scope: ContractScanScope, dossierId: string, comparison: ContractScanComparison,
+  decision: { approved: boolean; compared_all_pages: boolean; signer_identity_checked: boolean; review_note: string },
+  signal?: AbortSignal,
+) {
+  return postAuthenticatedJson<ContractScanComparison>(
+    contractScanReviewPath(scope, dossierId, comparison.proposal_id, comparison.attachment_id),
+    { ...decision, expected_scan_sha256: comparison.scan_sha256, expected_proposal_sha256: comparison.proposal_sha256 },
+    signal,
+  );
+}
+
+export function applyInitialPaperContract(
+  scope: ContractScanScope, dossierId: string, proposalId: string, reviewId: string, signal?: AbortSignal,
+) {
+  return postAuthenticatedJson<{ receipt_id: string; proposal_id: string; revision: number; status: "contract_applied" }>(
+    `${contractScanPath(scope, dossierId)}${encodeURIComponent(proposalId)}/apply-initial/`,
+    // The immutable review UUID is also the stable operation ID across retries and tabs.
+    { review_id: reviewId, operation_id: reviewId },
+    signal,
+  );
+}
+
+export function applyPaperAmendment(
+  scope: ContractScanScope, dossierId: string, proposalId: string, reviewId: string, signal?: AbortSignal,
+) {
+  return postAuthenticatedJson<{ receipt_id: string; proposal_id: string; revision: number; status: "contract_applied" }>(
+    `${contractScanPath(scope, dossierId)}${encodeURIComponent(proposalId)}/apply-amendment/`,
+    { review_id: reviewId, operation_id: reviewId }, signal,
+  );
+}
+
+export function prepareInitialContractProposal(
+  scope: ContractScanScope, dossierId: string, source: string | { proforma_id?: string; document_id?: string } = {}, signal?: AbortSignal,
+) {
+  return postAuthenticatedJson<{ proposal_id: string; revision: number; proposal_sha256: string }>(
+    `${contractScanPath(scope, dossierId)}prepare-initial/`, typeof source === "string" ? { document_id: source } : source, signal,
+  );
+}
+
+export function prepareContractAmendment(
+  scope: ContractScanScope, dossierId: string,
+  candidate: { reason: string; notes: string; lines: { inventory_item_id: string; quantity: number; notes: string }[] }
+    | { request_id: string }
+    | { request: HahitantsoaEventDraftAmendmentRequestCreatePayload; lines: { inventory_item_id: string; quantity: number; notes: string }[] },
+  signal?: AbortSignal,
+) {
+  return postAuthenticatedJson<{ proposal_id: string; revision: number; proposal_sha256: string }>(
+    `${contractScanPath(scope, dossierId)}prepare-amendment/`, candidate, signal,
+  );
+}
+
+export type ContractWorkflow = {
+  amendment_mode: "legacy" | "versioned" | "blocked";
+  initial_proposal_enabled: boolean;
+  has_bound_contract: boolean;
+  effective_revision: number | null;
+};
+
+export type CommercialLedgerEntry = {
+  id: string;
+  status: string;
+  amount: string;
+  document_id: string | null;
+  application_id: string | null;
+};
+
+export type CommercialLedgerInvoice = CommercialLedgerEntry & {
+  corrected_invoice_id: string | null;
+  credit_notes: CommercialLedgerEntry[];
+};
+
+export type CommercialLedger = {
+  requires_review: boolean;
+  invoices: CommercialLedgerInvoice[];
+};
+
+export type CurrentContractFinance = {
+  scope: ContractScanScope;
+  dossier_id: string;
+  application_id: string | null;
+  revision: number | null;
+  state: "available" | "unversioned" | "requires_review";
+  effective_contract_total: string | null;
+  commercial_received: string | null;
+  executed_commercial_refunds: string | null;
+  pending_billing_refunds: string | null;
+  commercial_net: string | null;
+  remaining_due: string | null;
+  overpayment: string | null;
+  caution_received: string | null;
+  night_security_received: string | null;
+  accounting_ledger?: CommercialLedger;
+};
+
+export function getCurrentContractFinance(scope: ContractScanScope, dossierId: string, signal?: AbortSignal) {
+  return getAuthenticatedJson<CurrentContractFinance>(
+    `/api/v1/billing/contract-finance/${scope}/${encodeURIComponent(dossierId)}/`, signal,
+  );
+}
+
+export function getContractWorkflow(scope: ContractScanScope, dossierId: string, signal?: AbortSignal) {
+  return getAuthenticatedJson<ContractWorkflow>(`${contractScanPath(scope, dossierId)}workflow/`, signal);
+}

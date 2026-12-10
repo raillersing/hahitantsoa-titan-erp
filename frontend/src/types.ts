@@ -813,6 +813,8 @@ export type DocumentInstance = {
   customer_representative_role?: string;
   customer_contact_points_snapshot?: DocumentInstanceCustomerContactPointSnapshot[];
   contract_warnings?: DocumentInstanceContractWarning[];
+  contract_revision?: { proposal_id: string; revision: number; state: "proposed" | "effective" | "superseded" | "obsolete"; request_id: string | null; applied_at: string | null } | null;
+  operational_contract_binding?: { application_id: string; revision: number } | null;
   amendment_sequence?: number | null;
   proforma_validity_days?: number | null;
   document_date?: string | null;
