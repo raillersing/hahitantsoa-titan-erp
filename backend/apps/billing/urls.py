@@ -1,7 +1,6 @@
 from django.urls import path
 
 from .current_contract_finance_views import CurrentContractFinanceAPIView
-
 from .views import (
     BillingAmendmentRefundObligationCreateAPIView,
     BillingCreditNoteCancelAPIView,

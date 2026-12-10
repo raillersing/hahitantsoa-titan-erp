@@ -61,6 +61,12 @@ def project_contract_documents(*, scope, dossier_id):
     proposals = ContractRevisionProposal.objects.filter(**owner).select_related("predecessor")
     receipts = {row.proposal_id: row for row in ContractRevisionApplication.objects.filter(**owner)}
     latest = max(receipts.values(), key=lambda row: row.revision_number, default=None)
+    voided_documents = {
+        str(pk)
+        for pk in DocumentInstance.objects.filter(**owner, status="voided").values_list(
+            "pk", flat=True
+        )
+    }
     now = timezone.now()
     result = {}
     for proposal in proposals:
@@ -77,8 +83,10 @@ def project_contract_documents(*, scope, dossier_id):
         receipt = receipts.get(proposal.pk)
         if receipt is not None:
             state = "effective" if receipt.pk == latest.pk else "superseded"
-        elif (latest and latest.proposal_id != proposal.predecessor_id) or (
-            latest is None and proposal.predecessor_id is not None
+        elif (
+            document_id in voided_documents
+            or (latest and latest.proposal_id != proposal.predecessor_id)
+            or (latest is None and proposal.predecessor_id is not None)
         ):
             state = "obsolete"
         else:

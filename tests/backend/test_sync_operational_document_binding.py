@@ -56,7 +56,8 @@ def test_binding_and_cache(scope, document_type, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "case", ["unbound", "wrong_type", "wrong_scope", "missing_owner", "dual_owner", "opposite_owner"]
+    "case",
+    ["unbound", "wrong_type", "wrong_scope", "missing_owner", "dual_owner", "opposite_owner"],
 )
 def test_invalid_binding_skips_query(case, monkeypatch):
     manager = Mock()

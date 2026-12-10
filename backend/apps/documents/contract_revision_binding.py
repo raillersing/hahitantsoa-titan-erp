@@ -114,7 +114,7 @@ def _current_initial_proposal(*, scope, draft, owner):
             or previous[1].voided_at is None
             or previous[1].voided_by_id is None
             or previous[1].valid_until is None
-            or previous[1].valid_until > previous[1].voided_at
+            or previous[1].void_reason != link["reason"]
         ):
             raise ValueError("Invalid initial proposal replacement lineage.")
         seen.add(link["proposal_id"])
@@ -168,7 +168,7 @@ def prepare_initial_contract_proposal(
     replace_proposal_id=None,
     replacement_reason=None,
 ):
-    """Prepare V1 or explicitly replace an expired unsigned V1 under the dossier lock."""
+    """Prepare V1 or explicitly replace an unsigned V1 under the dossier lock."""
     require_reservation_sensitive_actor(actor=actor)
     if document_id is not None and proforma_id is not None:
         raise ValueError("Choose a prepared contract or a source proforma.")
@@ -230,7 +230,7 @@ def prepare_initial_contract_proposal(
                 return proposal
             if proposal.pk != replace_proposal_id:
                 raise ValueError("Only the current initial proposal can be replaced.")
-            return _replace_expired_initial(
+            return _replace_unsigned_initial(
                 scope=scope,
                 draft=draft,
                 owner=owner,
@@ -279,12 +279,12 @@ def prepare_initial_contract_proposal(
     )
 
 
-def _replace_expired_initial(
+def _replace_unsigned_initial(
     *, scope, draft, owner, proposal, document, replacement_id, reason, actor
 ):
     now = timezone.now()
-    if document.valid_until is None or document.valid_until > now:
-        raise ValueError("Only an explicitly expired proposal can be replaced.")
+    if document.valid_until is None:
+        raise ValueError("Replacement requires an existing contract with explicit validity.")
     if (
         draft.contract_revision_proposals.exclude(revision_number=1).exists()
         or ContractRevisionApplication.objects.filter(**owner).exists()

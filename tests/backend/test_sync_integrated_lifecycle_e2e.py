@@ -666,10 +666,9 @@ def test_real_integrated_sync_lifecycle_v1_v2_v3_and_closeout(
     assert tables.name in complementary_html
     assert chairs.name not in complementary_html
     assert "<td>004</td>" in complementary_html
-    assert (
-        list(out_res.logistics_event.item_lines.values_list("inventory_item_id", "quantity"))
-        == [(tables.pk, 4)]
-    )
+    assert list(
+        out_res.logistics_event.item_lines.values_list("inventory_item_id", "quantity")
+    ) == [(tables.pk, 4)]
 
     assert all(
         m.document_instance_id == out_res.delivery_note_document.pk for m in out_res.stock_movements
@@ -951,9 +950,9 @@ def test_real_integrated_upward_amendment_f03_payment_and_supplementary_invoice_
         html = artifact.read().decode("utf-8")
     assert tables.name in html and chairs.name not in html
     assert "<td>004</td>" in html
-    assert list(out_res.logistics_event.item_lines.values_list("inventory_item_id", "quantity")) == [
-        (tables.pk, 4)
-    ]
+    assert list(
+        out_res.logistics_event.item_lines.values_list("inventory_item_id", "quantity")
+    ) == [(tables.pk, 4)]
     with storage.open(out_res.delivery_note_document.pdf_storage_path, "rb") as artifact:
         assert (
             sha256(artifact.read()).hexdigest()

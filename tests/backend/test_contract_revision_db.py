@@ -636,8 +636,9 @@ def test_initial_contract_binding_persists_immutable_evidence(
 @pytest.mark.django_db
 @pytest.mark.parametrize("scope", ["titan", "hahitantsoa"])
 @pytest.mark.parametrize("approved_old", [False, True])
-def test_replace_expired_initial_proposal(
-    scope, approved_old, tmp_path, monkeypatch, settings, django_user_model
+@pytest.mark.parametrize("expired", [False, True])
+def test_replace_unsigned_initial_proposal(
+    scope, approved_old, expired, tmp_path, monkeypatch, settings, django_user_model
 ):
     storage = FileSystemStorage(location=str(tmp_path))
     monkeypatch.setattr("apps.documents.runtime.default_storage", storage)
@@ -700,13 +701,12 @@ def test_replace_expired_initial_proposal(
     replacement = prepared("TEST-NEW", timezone.now() + timedelta(days=15))
     body = {
         "replace_proposal_id": str(original.pk),
-        "replacement_reason": "Expired unsigned proposal",
+        "replacement_reason": "Voluntary replacement of unsigned proposal",
         "document_id": str(replacement.pk),
     }
     api = APIClient()
     api.force_authenticate(user=actor)
     url = f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/prepare-initial/"
-    assert api.post(url, body, format="json").status_code == 409
     reviewer = django_user_model.objects.create_user(username="replacement-reviewer", is_staff=True)
 
     def approve(proposal, label):
@@ -738,8 +738,9 @@ def test_replace_expired_initial_proposal(
 
     if approved_old:
         approve(original, "old")
-    frozen_now = document.valid_until + timedelta(seconds=1)
-    monkeypatch.setattr("django.utils.timezone.now", lambda: frozen_now)
+    if expired:
+        frozen_now = document.valid_until + timedelta(seconds=1)
+        monkeypatch.setattr("django.utils.timezone.now", lambda: frozen_now)
     assert api.post(url, {}, format="json").status_code == 409
     if approved_old:
         assert api.post(url, body, format="json").status_code == 409
@@ -808,8 +809,26 @@ def test_replace_expired_initial_proposal(
     assert b"".join(historical.streaming_content) == old_pdf
     assert historical["Cache-Control"] == "private, no-store, no-transform"
     assert historical["Content-Disposition"].startswith("attachment;")
-    review = approve(new, "new")
-    apply_url = f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/{new.pk}/apply-initial/"
+    third_document = prepared("TEST-THIRD", timezone.now() + timedelta(days=17))
+    third_body = {
+        "replace_proposal_id": str(new.pk),
+        "replacement_reason": "Second voluntary replacement",
+        "document_id": str(third_document.pk),
+    }
+    third_response = api.post(url, third_body, format="json")
+    assert third_response.status_code == 201, third_response.data
+    assert api.post(url, third_body, format="json").data == third_response.data
+    assert api.post(url, body, format="json").status_code == 409
+    third = ContractRevisionProposal.objects.get(pk=third_response.data["proposal_id"])
+    replacement.refresh_from_db()
+    assert replacement.status == "voided"
+    assert [
+        row["proposal_id"]
+        for row in api.get(f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/targets/").data
+    ] == [str(third.pk)]
+    assert ContractRevisionProposal.objects.count() == 3
+    review = approve(third, "third")
+    apply_url = f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/{third.pk}/apply-initial/"
     applied = api.post(
         apply_url,
         {"review_id": str(review.pk), "operation_id": str(uuid4())},
@@ -817,13 +836,14 @@ def test_replace_expired_initial_proposal(
     )
     assert applied.status_code == 200, applied.data
     receipt = ContractRevisionApplication.objects.get(pk=applied.data["receipt_id"])
-    assert receipt.proposal_id == new.pk
+    assert receipt.proposal_id == third.pk
     draft.refresh_from_db()
     assert draft.contract_signed_at is not None
     assert not draft.payments.exists()
     projection = project_contract_documents(scope=scope, dossier_id=draft.pk)
     assert projection[str(document.pk)]["state"] == "obsolete"
-    assert projection[str(replacement.pk)]["state"] == "effective"
+    assert projection[str(replacement.pk)]["state"] == "obsolete"
+    assert projection[str(third_document.pk)]["state"] == "effective"
     api.force_authenticate(user=None)
     assert api.get(pdf_url, {"history": "1"}).status_code in (401, 403)
     api.force_authenticate(user=actor)

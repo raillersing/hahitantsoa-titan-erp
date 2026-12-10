@@ -63,10 +63,9 @@ class CurrentContractFinanceAPIView(APIView):
 
     @extend_schema(responses=CurrentContractFinanceSerializer)
     def get(self, request, scope, dossier_id):
-        if (
-            getattr(settings, "CONTRACT_SCAN_REVIEW_API_ENABLED", False) is not True
-            or scope not in {"titan", "hahitantsoa"}
-        ):
+        if getattr(
+            settings, "CONTRACT_SCAN_REVIEW_API_ENABLED", False
+        ) is not True or scope not in {"titan", "hahitantsoa"}:
             raise Http404()
         try:
             payload = get_current_contract_finance(
@@ -81,7 +80,7 @@ class CurrentContractFinanceAPIView(APIView):
                 {"detail": "Lecture financière cohérente indisponible."},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
-        except (ValueError, ArithmeticError, KeyError, IndexError, TypeError):
+        except ValueError, ArithmeticError, KeyError, IndexError, TypeError:
             return Response(
                 {"detail": "Position commerciale non vérifiable."},
                 status=status.HTTP_409_CONFLICT,

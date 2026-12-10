@@ -638,10 +638,7 @@ def _emit_complementary_delivery_note(
             code=AMENDMENT_LOGISTICS_DELIVERY_NOTE_FAILED,
         ) from error
 
-    if (
-        doc.effective_contract_application_id != application.pk
-        or not _document_has_stored_pdf(doc)
-    ):
+    if doc.effective_contract_application_id != application.pk or not _document_has_stored_pdf(doc):
         raise LogisticsServiceError(
             "Le bon de livraison complémentaire généré est incomplet, altéré ou mal rattaché.",
             code=AMENDMENT_LOGISTICS_DELIVERY_NOTE_FAILED,

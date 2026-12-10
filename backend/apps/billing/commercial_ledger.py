@@ -60,21 +60,36 @@ def read_commercial_ledger(*, scope, dossier_id):
     else:
         raise ValueError("Unsupported commercial scope.")
     fields = [
-        "pk", "invoice_status", "amount", "corrected_invoice_id",
-        "credit_notes__pk", "credit_notes__status", "credit_notes__amount",
+        "pk",
+        "invoice_status",
+        "amount",
+        "corrected_invoice_id",
+        "credit_notes__pk",
+        "credit_notes__status",
+        "credit_notes__amount",
     ]
     for prefix in ("document_instance", "credit_notes__document_instance"):
         fields.extend(
-            prefix + suffix for suffix in ("_id", "__" + owner, "__" + opposite,
-                                           "__business_scope", "__document_type",
-                                           "__effective_contract_application_id")
+            prefix + suffix
+            for suffix in (
+                "_id",
+                "__" + owner,
+                "__" + opposite,
+                "__business_scope",
+                "__document_type",
+                "__effective_contract_application_id",
+            )
         )
     for prefix in ("contract_revision_application", "credit_notes__contract_revision_application"):
         fields.extend(prefix + suffix for suffix in ("_id", "__" + owner, "__" + opposite))
-    rows = BillingInvoice.objects.filter(
-        **{owner: dossier_id, opposite + "__isnull": True},
-        source_kind=BillingInvoiceSourceKind.COMMERCIAL_CLOSEOUT,
-    ).order_by("issued_at", "pk", "credit_notes__issued_at", "credit_notes__pk").values(*fields)
+    rows = (
+        BillingInvoice.objects.filter(
+            **{owner: dossier_id, opposite + "__isnull": True},
+            source_kind=BillingInvoiceSourceKind.COMMERCIAL_CLOSEOUT,
+        )
+        .order_by("issued_at", "pk", "credit_notes__issued_at", "credit_notes__pk")
+        .values(*fields)
+    )
     invoices = {}
     notes = set()
     requires_review = False
@@ -88,14 +103,19 @@ def read_commercial_ledger(*, scope, dossier_id):
             app_id, bad_app = _linked_id(
                 row, "contract_revision_application", owner, opposite, dossier_id
             )
-            if document_binding_conflicts(row, "document_instance", "contract_revision_application"):
+            if document_binding_conflicts(
+                row, "document_instance", "contract_revision_application"
+            ):
                 bad_doc = True
                 doc_id = None
             status = row["invoice_status"]
             requires_review |= bad_doc or bad_app or status not in {"open", "settled", "cancelled"}
             invoice = {
-                "id": invoice_id, "status": status, "amount": str(row["amount"]),
-                "document_id": doc_id, "application_id": app_id,
+                "id": invoice_id,
+                "status": status,
+                "amount": str(row["amount"]),
+                "document_id": doc_id,
+                "application_id": app_id,
                 "corrected_invoice_id": _id(row["corrected_invoice_id"]),
                 "credit_notes": [],
             }
@@ -108,7 +128,13 @@ def read_commercial_ledger(*, scope, dossier_id):
             continue
         notes.add(note_id)
         doc_id, bad_doc = _linked_id(
-            row, "credit_notes__document_instance", owner, opposite, dossier_id, scope, "credit_note"
+            row,
+            "credit_notes__document_instance",
+            owner,
+            opposite,
+            dossier_id,
+            scope,
+            "credit_note",
         )
         app_id, bad_app = _linked_id(
             row, "credit_notes__contract_revision_application", owner, opposite, dossier_id
@@ -120,13 +146,20 @@ def read_commercial_ledger(*, scope, dossier_id):
             doc_id = None
         status = row["credit_notes__status"]
         requires_review |= (
-            bad_doc or bad_app or status not in {"issued", "applied", "cancelled"}
+            bad_doc
+            or bad_app
+            or status not in {"issued", "applied", "cancelled"}
             or (invoice["status"] == "cancelled" and status != "cancelled")
         )
-        invoice["credit_notes"].append({
-            "id": note_id, "status": status, "amount": str(row["credit_notes__amount"]),
-            "document_id": doc_id, "application_id": app_id,
-        })
+        invoice["credit_notes"].append(
+            {
+                "id": note_id,
+                "status": status,
+                "amount": str(row["credit_notes__amount"]),
+                "document_id": doc_id,
+                "application_id": app_id,
+            }
+        )
     invalid_links = invalid_correction_links(invoices)
     if invalid_links:
         requires_review = True

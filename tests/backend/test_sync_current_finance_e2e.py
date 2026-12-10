@@ -31,11 +31,17 @@ from apps.payments.models import Payment
 def test_current_finance_api_real_v1_v2(scope, tmp_path, monkeypatch, settings, django_user_model):
     settings.CONTRACT_SCAN_REVIEW_API_ENABLED = True
     actor = django_user_model.objects.create_user(username=f"finance-{uuid4().hex}", is_staff=True)
-    reviewer = django_user_model.objects.create_user(username=f"review-{uuid4().hex}", is_staff=True)
+    reviewer = django_user_model.objects.create_user(
+        username=f"review-{uuid4().hex}", is_staff=True
+    )
     outsider = django_user_model.objects.create_user(username=f"outsider-{uuid4().hex}")
     ctx = _setup_v1_paid_invoiced_dispatched(
-        scope=scope, actor=actor, reviewer=reviewer, tmp_path=tmp_path,
-        monkeypatch=monkeypatch, settings=settings,
+        scope=scope,
+        actor=actor,
+        reviewer=reviewer,
+        tmp_path=tmp_path,
+        monkeypatch=monkeypatch,
+        settings=settings,
     )
     draft = ctx["draft"]
     owner = ctx["owner"]
@@ -63,10 +69,17 @@ def test_current_finance_api_real_v1_v2(scope, tmp_path, monkeypatch, settings, 
         return response.data
 
     def counts():
-        return tuple(model.objects.count() for model in (
-            Payment, BillingInvoice, BillingCreditNote, BillingRefundObligation,
-            DocumentInstance, ContractRevisionApplication,
-        ))
+        return tuple(
+            model.objects.count()
+            for model in (
+                Payment,
+                BillingInvoice,
+                BillingCreditNote,
+                BillingRefundObligation,
+                DocumentInstance,
+                ContractRevisionApplication,
+            )
+        )
 
     before = counts()
     v1 = read_position()
@@ -86,31 +99,51 @@ def test_current_finance_api_real_v1_v2(scope, tmp_path, monkeypatch, settings, 
     quantity = ctx["initial_chairs"] - 4
     if scope == "titan":
         proposal = prepare_titan_corrective_amendment(
-            dossier_id=draft.pk, actor=actor,
-            request={"reason": "Réduction de quatre chaises", "notes": "SYNC API V2", "lines": [
-                {"inventory_item_id": str(chairs.pk), "quantity": quantity, "notes": ""},
-            ]},
+            dossier_id=draft.pk,
+            actor=actor,
+            request={
+                "reason": "Réduction de quatre chaises",
+                "notes": "SYNC API V2",
+                "lines": [
+                    {"inventory_item_id": str(chairs.pk), "quantity": quantity, "notes": ""},
+                ],
+            },
         )
         apply = apply_titan_approved_amendment
     else:
         req = _prepare_hahitantsoa_request(
-            draft=draft, actor=actor, reason="Réduction de quatre chaises",
-            lines=[(chairs, quantity)], corrective=True,
+            draft=draft,
+            actor=actor,
+            reason="Réduction de quatre chaises",
+            lines=[(chairs, quantity)],
+            corrective=True,
         )
         proposal = prepare_hahitantsoa_corrective_amendment(
-            dossier_id=draft.pk, request_id=req.pk, actor=actor,
+            dossier_id=draft.pk,
+            request_id=req.pk,
+            actor=actor,
         )
         apply = apply_hahitantsoa_approved_amendment
     review = _upload_and_approve_scan(
-        scope=scope, draft=draft, owner=owner, proposal=proposal,
-        actor=actor, reviewer=reviewer, label="finance-api-v2",
+        scope=scope,
+        draft=draft,
+        owner=owner,
+        proposal=proposal,
+        actor=actor,
+        reviewer=reviewer,
+        label="finance-api-v2",
     )
     receipt = apply(
-        dossier_id=draft.pk, proposal_id=proposal.pk, review_id=review.pk,
-        operation_id=uuid4(), actor=actor,
+        dossier_id=draft.pk,
+        proposal_id=proposal.pk,
+        review_id=review.pk,
+        operation_id=uuid4(),
+        actor=actor,
     )
     correction = issue_amendment_invoice_correction(
-        invoice_id=ctx["v1_invoice"].pk, application_id=receipt.pk, actor=actor,
+        invoice_id=ctx["v1_invoice"].pk,
+        application_id=receipt.pk,
+        actor=actor,
     )
     assert correction.credit_note is not None
     before = counts()
