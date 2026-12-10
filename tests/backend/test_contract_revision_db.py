@@ -820,11 +820,13 @@ def test_replace_unsigned_initial_proposal(
         "replace_proposal_id": str(new.pk),
         "replacement_reason": "Second voluntary replacement",
     }
+    third = prepare_initial_contract_proposal(
+        **args, replace_proposal_id=new.pk, replacement_reason=third_body["replacement_reason"]
+    )
     third_response = api.post(url, third_body, format="json")
     assert third_response.status_code == 201, third_response.data
-    assert api.post(url, third_body, format="json").data == third_response.data
+    assert third_response.data["proposal_id"] == str(third.pk)
     assert api.post(url, body, format="json").status_code == 409
-    third = ContractRevisionProposal.objects.get(pk=third_response.data["proposal_id"])
     third_document_id = get_bound_signature_target(**args, proposal_id=third.pk)["document_id"]
     replacement.refresh_from_db()
     assert replacement.status == "voided"

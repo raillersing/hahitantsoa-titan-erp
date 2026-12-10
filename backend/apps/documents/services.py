@@ -478,7 +478,7 @@ def commercial_document_context_to_document_instance_kwargs(
         ),
         "valid_until": (
             timezone.now() + timedelta(days=15)
-            if context.template.document_type == "contract"
+            if context.template.document_type in {"contract", "material_contract"}
             else None
         ),
         "document_date": document_date,
