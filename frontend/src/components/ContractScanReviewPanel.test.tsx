@@ -116,7 +116,7 @@ describe("ContractScanReviewPanel", () => {
     expect(screen.getByText(/Avenant appliqué/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Appliquer l'avenant signé" })).not.toBeInTheDocument();
     expect(apply).toHaveBeenCalledTimes(1);
-    expect(refresh).toHaveBeenCalledWith(expect.any(AbortSignal));
+    expect(refresh).toHaveBeenCalledWith(expect.any(AbortSignal), { proposal_id: "p1", revision: 2 });
   });
 
   it("uses only a coherent backend projection and does not deduct pending refunds", () => {
