@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from decimal import Decimal
+from hashlib import sha256
 from threading import Barrier
 from uuid import uuid4
 
@@ -165,7 +166,8 @@ def _regularize_commercial_and_invoice(scope: str, draft, owner: dict, actor, am
         paid_at=now,
     )
     pdf_path = f"documents/{scope}/inv-{uuid4().hex[:8]}.pdf"
-    default_storage.save(pdf_path, ContentFile(b"%PDF-1.4\nsynthetic invoice\n%%EOF\n"))
+    pdf_bytes = b"%PDF-1.4\nsynthetic invoice\n%%EOF\n"
+    pdf_path = default_storage.save(pdf_path, ContentFile(pdf_bytes))
     invoice_doc = DocumentInstance.objects.create(
         **owner,
         customer=draft.customer,
@@ -177,7 +179,7 @@ def _regularize_commercial_and_invoice(scope: str, draft, owner: dict, actor, am
         status="generated",
         pdf_generated_at=now,
         pdf_storage_path=pdf_path,
-        pdf_content_checksum="a" * 64,
+        pdf_content_checksum=sha256(pdf_bytes).hexdigest(),
         invoice_amount_snapshot=amount,
     )
     BillingInvoice.objects.create(
