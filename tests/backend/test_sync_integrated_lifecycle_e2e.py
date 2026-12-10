@@ -660,6 +660,17 @@ def test_real_integrated_sync_lifecycle_v1_v2_v3_and_closeout(
     assert out_res.delivery_note_document.effective_contract_application_id == v3_receipt.pk
     assert storage.exists(out_res.delivery_note_document.pdf_storage_path)
     assert out_res.logistics_event.document_instance_id == out_res.delivery_note_document.pk
+    # The complementary BL must describe only this dispatch, not the entire contract.
+    with storage.open(out_res.delivery_note_document.storage_path, "rb") as artifact:
+        complementary_html = artifact.read().decode("utf-8")
+    assert tables.name in complementary_html
+    assert chairs.name not in complementary_html
+    assert "<td>004</td>" in complementary_html
+    assert (
+        list(out_res.logistics_event.item_lines.values_list("inventory_item_id", "quantity"))
+        == [(tables.pk, 4)]
+    )
+
     assert all(
         m.document_instance_id == out_res.delivery_note_document.pk for m in out_res.stock_movements
     )
@@ -880,6 +891,24 @@ def test_real_integrated_upward_amendment_f03_payment_and_supplementary_invoice_
     supp_doc.pdf_storage_path = orig_pdf_path
     supp_doc.save(update_fields=["pdf_storage_path"])
 
+    # A file that exists but differs from the recorded checksum must also block dispatch.
+    altered_path = storage.save(
+        f"documents/{scope}/altered-artifact.pdf", ContentFile(b"%PDF-1.4 altered")
+    )
+    try:
+        supp_doc.pdf_storage_path = altered_path
+        supp_doc.save(update_fields=["pdf_storage_path"])
+        with pytest.raises(LogisticsServiceError) as exc_altered_pdf:
+            execute_complementary_outbound_for_amendment(
+                scope=scope, dossier_id=draft.pk, application_id=v2_receipt.pk, actor=actor
+            )
+        assert exc_altered_pdf.value.code == AMENDMENT_LOGISTICS_DOCUMENT_PDF_MISSING
+        assert InventoryStockMovement.objects.filter(**owner).count() == moves_before
+    finally:
+        supp_doc.pdf_storage_path = orig_pdf_path
+        supp_doc.save(update_fields=["pdf_storage_path"])
+        storage.delete(altered_path)
+
     # 6. F03-R: V1 PDF revision mismatch (binding supp doc to V1 instead of V2) MUST reject
     supp_doc.effective_contract_application = ctx["v1_receipt"]
     supp_doc.save(update_fields=["effective_contract_application"])
@@ -918,6 +947,19 @@ def test_real_integrated_upward_amendment_f03_payment_and_supplementary_invoice_
     assert out_res.delivery_note_document is not None
     assert out_res.delivery_note_document.effective_contract_application_id == v2_receipt.pk
     assert storage.exists(out_res.delivery_note_document.pdf_storage_path)
+    with storage.open(out_res.delivery_note_document.storage_path, "rb") as artifact:
+        html = artifact.read().decode("utf-8")
+    assert tables.name in html and chairs.name not in html
+    assert "<td>004</td>" in html
+    assert list(out_res.logistics_event.item_lines.values_list("inventory_item_id", "quantity")) == [
+        (tables.pk, 4)
+    ]
+    with storage.open(out_res.delivery_note_document.pdf_storage_path, "rb") as artifact:
+        assert (
+            sha256(artifact.read()).hexdigest()
+            == out_res.delivery_note_document.pdf_content_checksum
+        )
+
     assert get_current_inventory_stock(inventory_item_id=tables.id) == 26
     assert (
         InventoryStockMovement.objects.filter(
@@ -990,6 +1032,19 @@ def test_real_integrated_upward_amendment_f03_payment_and_supplementary_invoice_
     assert out_v3.delivery_note_document is not None
     assert out_v3.delivery_note_document.effective_contract_application_id == v3_swap_rec.pk
     assert storage.exists(out_v3.delivery_note_document.pdf_storage_path)
+    with storage.open(out_v3.delivery_note_document.storage_path, "rb") as artifact:
+        html = artifact.read().decode("utf-8")
+    assert tables.name in html and chairs.name not in html
+    assert "<td>002</td>" in html and "<td>006</td>" not in html
+    assert list(out_v3.logistics_event.item_lines.values_list("inventory_item_id", "quantity")) == [
+        (tables.pk, 2)
+    ]
+    with storage.open(out_v3.delivery_note_document.pdf_storage_path, "rb") as artifact:
+        assert (
+            sha256(artifact.read()).hexdigest()
+            == out_v3.delivery_note_document.pdf_content_checksum
+        )
+
     assert get_current_inventory_stock(inventory_item_id=tables.id) == 24
 
 

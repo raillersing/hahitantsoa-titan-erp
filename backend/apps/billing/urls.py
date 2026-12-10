@@ -1,5 +1,7 @@
 from django.urls import path
 
+from .current_contract_finance_views import CurrentContractFinanceAPIView
+
 from .views import (
     BillingAmendmentRefundObligationCreateAPIView,
     BillingCreditNoteCancelAPIView,
@@ -18,6 +20,11 @@ from .views import (
 )
 
 urlpatterns = [
+    path(
+        "contract-finance/<str:scope>/<uuid:dossier_id>/",
+        CurrentContractFinanceAPIView.as_view(),
+        name="billing-current-contract-finance",
+    ),
     path("invoices/", BillingInvoiceListAPIView.as_view(), name="billing-invoice-list"),
     path(
         "invoices/<uuid:id>/",

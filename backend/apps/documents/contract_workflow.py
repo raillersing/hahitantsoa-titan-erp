@@ -113,6 +113,41 @@ def contract_document_projection(instance, cache):
     return cache[key].get(str(instance.pk))
 
 
+def operational_document_binding(instance, cache):
+    """Expose the recorded revision binding, not current fiscal or signature validity."""
+    application_id = instance.effective_contract_application_id
+    if application_id is None or instance.document_type not in {
+        "invoice",
+        "credit_note",
+        "delivery_note",
+    }:
+        return None
+    scope = instance.business_scope
+    if scope == "titan" and instance.hahitantsoa_event_draft_id is None:
+        dossier_id = instance.reservation_draft_id
+        owner_field = "reservation_draft_id"
+        other_field = "hahitantsoa_event_draft_id"
+    elif scope == "hahitantsoa" and instance.reservation_draft_id is None:
+        dossier_id = instance.hahitantsoa_event_draft_id
+        owner_field = "hahitantsoa_event_draft_id"
+        other_field = "reservation_draft_id"
+    else:
+        return None
+    if dossier_id is None:
+        return None
+    key = (scope, dossier_id)
+    if key not in cache:
+        cache[key] = dict(
+            ContractRevisionApplication.objects.filter(
+                **{owner_field: dossier_id, f"{other_field}__isnull": True}
+            ).values_list("pk", "revision_number")
+        )
+    revision = cache[key].get(application_id)
+    if revision is None or revision < 1:
+        return None
+    return {"application_id": str(application_id), "revision": revision}
+
+
 def lock_contract_generation_owner(instance):
     """Lock dossier before document; all versioned rendering paths use this order."""
     if instance.template_key not in CONTRACT_KEYS:

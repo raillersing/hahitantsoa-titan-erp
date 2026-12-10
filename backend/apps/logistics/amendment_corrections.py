@@ -323,16 +323,27 @@ def _replayed_return_result(*, event: LogisticsEvent) -> AmendmentLogisticsCorre
 
 
 def _document_has_stored_pdf(document) -> bool:
+    from hashlib import sha256
+
     from django.core.files.storage import default_storage
 
-    return (
+    if not (
         document is not None
         and document.status in ("generated", "issued")
         and document.pdf_generated_at is not None
-        and bool(document.pdf_storage_path)
-        and bool(document.pdf_content_checksum)
-        and default_storage.exists(document.pdf_storage_path)
-    )
+        and document.pdf_storage_path
+        and document.pdf_content_checksum
+    ):
+        return False
+
+    digest = sha256()
+    try:
+        with default_storage.open(document.pdf_storage_path, "rb") as artifact:
+            for chunk in iter(lambda: artifact.read(64 * 1024), b""):
+                digest.update(chunk)
+    except OSError:
+        return False
+    return digest.hexdigest() == document.pdf_content_checksum
 
 
 def _assert_complementary_outbound_commercial_prerequisites(
@@ -438,7 +449,7 @@ def _assert_complementary_outbound_commercial_prerequisites(
         if not _document_has_stored_pdf(inv.document_instance):
             raise LogisticsServiceError(
                 "Chaque facture commerciale active (initiale et rectificative) doit disposer "
-                "d'un PDF émis et présent sur le stockage avant toute sortie complémentaire.",
+                "d'un PDF émis, présent et intègre avant toute sortie complémentaire.",
                 code=AMENDMENT_LOGISTICS_DOCUMENT_PDF_MISSING,
             )
         if inv.corrected_invoice_id is not None:
@@ -457,8 +468,8 @@ def _assert_complementary_outbound_commercial_prerequisites(
     for credit_note in active_credit_notes:
         if not _document_has_stored_pdf(credit_note.document_instance):
             raise LogisticsServiceError(
-                "Chaque avoir commercial actif doit disposer d'un PDF émis et présent sur le "
-                "stockage avant toute sortie complémentaire.",
+                "Chaque avoir commercial actif doit disposer d'un PDF émis, présent et intègre "
+                "avant toute sortie complémentaire.",
                 code=AMENDMENT_LOGISTICS_DOCUMENT_PDF_MISSING,
             )
         if credit_note.contract_revision_application_id is not None:
@@ -560,8 +571,6 @@ def _emit_complementary_delivery_note(
     *, scope: str, draft, application: ContractRevisionApplication, event: LogisticsEvent, actor
 ):
     """Emit and store the complementary delivery note PDF bound to the effective revision."""
-    from django.core.files.storage import default_storage
-
     from apps.documents.pdf import DocumentPDFGenerationError
     from apps.documents.runtime import DocumentRuntimeGenerationError
     from apps.documents.services import (
@@ -590,6 +599,8 @@ def _emit_complementary_delivery_note(
             )
             doc.document_reference = f"{doc.document_reference}-R{application.revision_number}"
             doc.save(update_fields=["document_reference", "updated_at"])
+            event.document_instance = doc
+            event.save(update_fields=["document_instance", "updated_at"])
             doc = generate_reservation_draft_document_instance_html(
                 reservation_draft=draft,
                 document_instance_id=doc.id,
@@ -606,6 +617,8 @@ def _emit_complementary_delivery_note(
             )
             doc.document_reference = f"{doc.document_reference}-R{application.revision_number}"
             doc.save(update_fields=["document_reference", "updated_at"])
+            event.document_instance = doc
+            event.save(update_fields=["document_instance", "updated_at"])
             doc = generate_hahitantsoa_event_draft_document_instance_html(
                 event_draft=draft,
                 document_instance_id=doc.id,
@@ -627,12 +640,10 @@ def _emit_complementary_delivery_note(
 
     if (
         doc.effective_contract_application_id != application.pk
-        or not doc.pdf_storage_path
-        or not doc.pdf_content_checksum
-        or not default_storage.exists(doc.pdf_storage_path)
+        or not _document_has_stored_pdf(doc)
     ):
         raise LogisticsServiceError(
-            "Le bon de livraison complémentaire généré est incomplet ou mal rattaché.",
+            "Le bon de livraison complémentaire généré est incomplet, altéré ou mal rattaché.",
             code=AMENDMENT_LOGISTICS_DELIVERY_NOTE_FAILED,
         )
     return doc
@@ -727,6 +738,17 @@ def execute_complementary_outbound_for_amendment(
         )
         return _replayed_outbound_result(event=concurrent_event, application=application)
 
+    # Freeze the exact delta on the event before rendering the delivery note.
+    for line in outbound_lines:
+        LogisticsEventItemLine.objects.create(
+            logistics_event=event,
+            inventory_item=locked_items[line["inventory_item_id"]],
+            quantity=line["quantity"],
+            notes=event_notes,
+            created_by=actor,
+            updated_by=actor,
+        )
+
     # Emit complementary delivery note PDF BEFORE creating stock movements;
     # any document/PDF failure rolls back the entire transaction with ZERO stock movements.
     delivery_note = _emit_complementary_delivery_note(
@@ -736,21 +758,10 @@ def execute_complementary_outbound_for_amendment(
         event=event,
         actor=actor,
     )
-    event.document_instance = delivery_note
-    event.save(update_fields=["document_instance", "updated_at"])
-
     source_label = f"amendment_complementary_outbound:{application.pk}"
     movements: list[InventoryStockMovement] = []
     for line in outbound_lines:
         item = locked_items[line["inventory_item_id"]]
-        LogisticsEventItemLine.objects.create(
-            logistics_event=event,
-            inventory_item=item,
-            quantity=line["quantity"],
-            notes=event_notes,
-            created_by=actor,
-            updated_by=actor,
-        )
         try:
             movement = create_inventory_stock_movement(
                 actor=actor,

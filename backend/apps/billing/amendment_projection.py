@@ -52,6 +52,7 @@ def project_amendment_finance(*, draft, proposed_total):
                 refund_direct_owner=f"billing_refund_obligation__{owner}",
                 refund_application="billing_refund_obligation__contract_revision_application_id",
                 refund_source="billing_refund_obligation__invoice__source_kind",
+                refund_invoice_status="billing_refund_obligation__invoice__invoice_status",
                 settlement_amount=Cast("billing_invoice_settlement__amount", TextField()),
                 settlement_owner=f"billing_invoice_settlement__invoice__{owner}",
                 settlement_status="billing_invoice_settlement__invoice__invoice_status",
@@ -107,6 +108,7 @@ def project_amendment_finance(*, draft, proposed_total):
         .get()
     )
     gross = executed = allocated = caution = night_security = ZERO
+    executed_cancelled_invoice_refunds = ZERO
     refund_ids = set()
     requires_review = False
     for row in rows:
@@ -186,6 +188,11 @@ def project_amendment_finance(*, draft, proposed_total):
                 requires_review = True
             else:
                 executed += amount
+                if (
+                    not is_amendment_refund
+                    and row["refund_invoice_status"] == BillingInvoiceStatus.CANCELLED
+                ):
+                    executed_cancelled_invoice_refunds += amount
                 refund_ids.add(row["refund"])
         else:
             requires_review = True
@@ -197,6 +204,7 @@ def project_amendment_finance(*, draft, proposed_total):
         "proposed_total": proposed_total,
         "commercial_received": gross,
         "executed_commercial_refunds": executed,
+        "executed_cancelled_invoice_refunds": executed_cancelled_invoice_refunds,
         "pending_billing_refunds": pending_amount,
         "commercial_net": None if requires_review else net,
         "caution_received": caution,

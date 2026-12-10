@@ -469,7 +469,13 @@ def collect_dossier_financial_closeout_blockers(*, scope: str, draft) -> list[st
             )
 
     net_commercial_invoiced = gross_commercial_invoiced - active_credit_notes_total
-    net_commercial_settled = gross_commercial_settled - projection["executed_commercial_refunds"]
+    # Cancelled invoice allocations were already excluded above. Their refunds
+    # reduce cash, but must not also reduce active invoice settlements.
+    refunds_against_active_settlements = (
+        projection["executed_commercial_refunds"]
+        - projection["executed_cancelled_invoice_refunds"]
+    )
+    net_commercial_settled = gross_commercial_settled - refunds_against_active_settlements
 
     if effective_total > Decimal("0.00"):
         if net_commercial_invoiced < effective_total:

@@ -307,6 +307,7 @@ def _build_hahitantsoa_contract_runtime_context(
     )
     material_lines = tuple(
         {
+            "inventory_item_id": str(line.inventory_item.pk),
             "inventory_item_name": line.inventory_item.name,
             "inventory_item_kind": line.inventory_item.kind,
             "quantity": line.quantity,
@@ -751,6 +752,102 @@ def store_document_html_artifact(
     return path
 
 
+def _complementary_delivery_context(document_instance, context):
+    """Render only the item lines of an explicitly linked complementary dispatch."""
+    if document_instance.template_key not in {
+        "titan.delivery_note.v1",
+        "hahitantsoa.delivery_note.v1",
+    }:
+        return context
+
+    from apps.logistics.models import LogisticsAmendmentCorrectionKind
+
+    events = list(
+        document_instance.logistics_events.filter(
+            correction_kind=LogisticsAmendmentCorrectionKind.COMPLEMENTARY_OUTBOUND
+        )[:2]
+    )
+    if not events:
+        return context
+    if len(events) != 1:
+        raise DocumentRuntimeGenerationError(
+            "Ambiguous complementary delivery document.",
+            code="invalid_complementary_delivery_context",
+        )
+    event = events[0]
+    if (
+        event.reservation_draft_id != document_instance.reservation_draft_id
+        or event.hahitantsoa_event_draft_id != document_instance.hahitantsoa_event_draft_id
+        or event.contract_revision_application_id is None
+        or event.contract_revision_application_id
+        != document_instance.effective_contract_application_id
+        or event.operation != "outbound"
+        or event.status != "completed"
+        or document_instance.status != DocumentInstanceStatus.PREPARED
+    ):
+        raise DocumentRuntimeGenerationError(
+            "Invalid or previously generated complementary delivery document.",
+            code="invalid_complementary_delivery_context",
+        )
+    rows = list(event.item_lines.select_related("inventory_item").order_by("pk"))
+    if (
+        not rows
+        or any(row.quantity <= 0 for row in rows)
+        or len({row.inventory_item_id for row in rows}) != len(rows)
+    ):
+        raise DocumentRuntimeGenerationError(
+            "Complementary delivery requires distinct items with positive quantities.",
+            code="invalid_complementary_delivery_context",
+        )
+    if document_instance.template_key == "titan.delivery_note.v1":
+        draft_context = context.reservation_draft
+        by_item = {line.inventory_item_id: line for line in draft_context.lines}
+        if any(
+            row.inventory_item_id not in by_item
+            or row.quantity > by_item[row.inventory_item_id].quantity
+            for row in rows
+        ):
+            raise DocumentRuntimeGenerationError(
+                "Complementary delivery exceeds the effective contract item scope.",
+                code="invalid_complementary_delivery_context",
+            )
+        lines = tuple(
+            replace(
+                by_item[row.inventory_item_id],
+                quantity=row.quantity,
+                total_amount=by_item[row.inventory_item_id].unit_rental_price * row.quantity,
+                notes="",
+            )
+            for row in rows
+        )
+        return replace(context, reservation_draft=replace(draft_context, lines=lines))
+
+    by_item = {
+        line["inventory_item_id"]: line
+        for line in context["event_draft"]["lines"]
+        if "inventory_item_id" in line
+    }
+    if any(
+        str(row.inventory_item_id) not in by_item
+        or row.quantity > by_item[str(row.inventory_item_id)]["quantity"]
+        for row in rows
+    ):
+        raise DocumentRuntimeGenerationError(
+            "Complementary delivery exceeds the effective contract item scope.",
+            code="invalid_complementary_delivery_context",
+        )
+    lines = tuple(
+        {
+            "inventory_item_name": by_item[str(row.inventory_item_id)]["inventory_item_name"],
+            "quantity": row.quantity,
+            "notes": "",
+            "sub_items": (),
+        }
+        for row in rows
+    )
+    return {**context, "event_draft": {**context["event_draft"], "lines": lines}}
+
+
 @transaction.atomic
 def generate_document_instance_html(
     *,
@@ -1060,6 +1157,8 @@ def generate_document_instance_html(
             document_instance=document_instance, candidate=contract_candidate
         )
         template_path = context.template.template_path
+
+    context = _complementary_delivery_context(document_instance, context)
 
     canonical_template_path = resolve_document_template_path(document_instance.template_key)
     if canonical_template_path is not None:
