@@ -1,20 +1,22 @@
 import { useEffect, useRef, useState } from "react";
 import type { AppliedRevisionExpectation } from "../syncAppliedRevision";
-import { downloadAttachment, getContractScanTargets, getDossierAttachments, uploadAttachment, type ContractScanTarget } from "../api";
+import { downloadAttachment, getContractScanTargets, getDossierAttachments, prepareInitialContractProposal, uploadAttachment, type ContractScanTarget } from "../api";
 import { ContractScanReviewPanel } from "./ContractScanReviewPanel";
 import type { UploadedAttachment } from "../types";
 
 const categories = ["CIN", "Passeport", "Justificatif domicile", "NIF", "STAT", "RCS", "Logo", "Pièce jointe email", "Justificatif paiement", "Reçu", "Capture Mobile Money", "Copie chèque", "Bordereau virement", "Preuve carte bancaire", "Autre"];
 
-type Props = { domain: "titan" | "hahitantsoa"; dossierId: string; customerId?: string; canWrite: boolean; onApplied?: (signal: AbortSignal, expected: AppliedRevisionExpectation) => void | Promise<void> };
+type Props = { domain: "titan" | "hahitantsoa"; dossierId: string; customerId?: string; canWrite: boolean; canReplaceInitial?: boolean; onReplaced?: (signal: AbortSignal) => Promise<void>; onApplied?: (signal: AbortSignal, expected: AppliedRevisionExpectation) => void | Promise<void> };
 
 export function DossierAttachmentsPanel(props: Props) {
   return <DossierAttachmentsContent key={`${props.domain}:${props.dossierId}:${props.customerId ?? ""}`} {...props} />;
 }
 
-function DossierAttachmentsContent({ domain, dossierId, customerId, canWrite, onApplied }: Props) {
+function DossierAttachmentsContent({ domain, dossierId, customerId, canWrite, canReplaceInitial, onReplaced, onApplied }: Props) {
   const [open, setOpen] = useState(false);
   const [scanTargets, setScanTargets] = useState<ContractScanTarget[]>([]);
+  const [replacementReason, setReplacementReason] = useState("");
+  const [replacementStatus, setReplacementStatus] = useState("");
   const [reviewAttachmentId, setReviewAttachmentId] = useState<string | null>(null);
   const [files, setFiles] = useState<UploadedAttachment[]>([]);
   const [category, setCategory] = useState("Autre");
@@ -87,6 +89,39 @@ function DossierAttachmentsContent({ domain, dossierId, customerId, canWrite, on
     }
   }
 
+  async function replaceInitial(proposal: ContractScanTarget) {
+    const signal = operations.current?.signal;
+    if (!signal || signal.aborted || saving || !replacementReason.trim()) return;
+    setSaving(true);
+    setError("");
+    setReplacementStatus("");
+    try {
+      await prepareInitialContractProposal(domain, dossierId, {
+        replace_proposal_id: proposal.proposal_id,
+        replacement_reason: replacementReason.trim(),
+      }, signal);
+      if (signal.aborted) return;
+      setReplacementReason("");
+      setScanTargets([]);
+      setReviewAttachmentId(null);
+      setReplacementStatus("Contrat remplacé. Le document antérieur reste dans l’historique.");
+      try {
+        const targets = await getContractScanTargets(domain, dossierId, signal);
+        if (!signal.aborted) setScanTargets(targets);
+        await onReplaced?.(signal);
+      } catch {
+        if (!signal.aborted) setError("Contrat remplacé. Rechargez le dossier pour actualiser l’affichage.");
+      }
+    } catch (e) {
+      if (!signal.aborted) setError(e instanceof Error ? e.message : "Remplacement du contrat impossible.");
+    } finally {
+      if (!signal.aborted) setSaving(false);
+    }
+  }
+
+  const initialTarget = canWrite && canReplaceInitial && scanTargets.length === 1
+    && scanTargets[0].can_request_initial_replacement === true ? scanTargets[0] : null;
+
   async function access(file: UploadedAttachment, view: boolean) {
     const signal = operations.current?.signal;
     if (!signal || signal.aborted) return;
@@ -122,6 +157,16 @@ function DossierAttachmentsContent({ domain, dossierId, customerId, canWrite, on
           </select>
           <input ref={input} aria-label="Fichier du dossier" type="file" accept=".pdf,.jpg,.jpeg,.png,.webp" disabled={saving || loading} onChange={(event) => { const file = event.target.files?.[0]; if (file) void add(file); }} className="text-xs" />
         </div>}
+        {initialTarget && <div className="space-y-2 rounded border p-3">
+          <label className="block text-sm">
+            Motif de remplacement du contrat {initialTarget.document_reference}
+            <input className="block w-full rounded border p-2" value={replacementReason}
+              maxLength={2000} disabled={saving} onChange={(event) => setReplacementReason(event.target.value)} />
+          </label>
+          <button type="button" className="underline text-sm" disabled={saving || !replacementReason.trim()}
+            onClick={() => void replaceInitial(initialTarget)}>Remplacer le contrat non signé</button>
+        </div>}
+        {replacementStatus && <p role="status" className="text-sm">{replacementStatus}</p>}
         {saving && <p role="status" className="text-xs">Enregistrement en cours…</p>}
         {error && <p role="alert" className="text-sm text-red-700">{error} <button type="button" onClick={() => setRetry((n) => n + 1)} className="underline">Réessayer</button></p>}
         {loading ? <p role="status" className="text-xs">Chargement…</p> : !files.length ? <p className="text-xs text-slate-500">Aucune pièce jointe enregistrée pour ce dossier.</p> : <>

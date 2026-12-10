@@ -55,3 +55,32 @@ describe("DossierAttachmentsPanel", () => {
     }
   });
 });
+
+it.each(["titan", "hahitantsoa"] as const)("replaces the exact unsigned %s proposal with an explicit reason", async (domain) => {
+  const list = vi.spyOn(api, "getDossierAttachments").mockResolvedValue([]);
+  const targets = vi.spyOn(api, "getContractScanTargets")
+    .mockResolvedValueOnce([{ proposal_id: "p1", revision: 1, document_reference: "V1", can_request_initial_replacement: true }])
+    .mockResolvedValueOnce([{ proposal_id: "p2", revision: 1, document_reference: "V1-b", can_request_initial_replacement: true }]);
+  const replace = vi.spyOn(api, "prepareInitialContractProposal")
+    .mockResolvedValue({ proposal_id: "p2", revision: 1, proposal_sha256: "digest" });
+  const refresh = vi.fn().mockResolvedValue(undefined);
+  try {
+    render(<DossierAttachmentsPanel domain={domain} dossierId="draft" canWrite canReplaceInitial onReplaced={refresh} />);
+    fireEvent.click(screen.getByRole("button", { name: /Pièces jointes du dossier/ }));
+    const button = await screen.findByRole("button", { name: "Remplacer le contrat non signé" });
+    expect(button).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Motif de remplacement du contrat V1"), { target: { value: "  Modification demandée  " } });
+    fireEvent.click(button);
+    expect(await screen.findByText(/Contrat remplacé/)).toBeInTheDocument();
+    expect(replace).toHaveBeenCalledExactlyOnceWith(domain, "draft", {
+      replace_proposal_id: "p1",
+      replacement_reason: "Modification demandée",
+    }, expect.any(AbortSignal));
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    expect(await screen.findByLabelText("Motif de remplacement du contrat V1-b")).toHaveValue("");
+  } finally {
+    list.mockRestore();
+    targets.mockRestore();
+    replace.mockRestore();
+  }
+});

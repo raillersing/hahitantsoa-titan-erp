@@ -3075,7 +3075,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                 <span className="text-xs font-bold text-slate-600">{documents.length} document(s) enregistré(s)</span>
               </div>
 
-                <DossierAttachmentsPanel key={draft.id} domain="hahitantsoa" dossierId={draft.id} customerId={draft.customer_id} canWrite={canSensitiveWrite} onApplied={(signal, expected) => refreshDossierFacts(signal, true, expected)} />
+                <DossierAttachmentsPanel key={draft.id} domain="hahitantsoa" dossierId={draft.id} customerId={draft.customer_id} canWrite={canSensitiveWrite} canReplaceInitial={draft.status === "draft" && !draft.contract_signed_at && payments.length === 0} onReplaced={(signal) => refreshDossierFacts(signal)} onApplied={(signal, expected) => refreshDossierFacts(signal, true, expected)} />
                 {caps?.canSensitiveWrite && canWriteFinancials && (
                   <CurrentContractFinancePanel key={`hahitantsoa:${draft.id}:${draft.updated_at}`} scope="hahitantsoa" dossierId={draft.id} />
                 )}

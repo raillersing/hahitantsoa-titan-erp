@@ -2640,7 +2640,7 @@ export default function ReservationDetailPage({
                   <span>Documents & Pièces contractuelles</span>
                   <span className="text-xs text-slate-500 font-normal">Aperçus et documents générés</span>
                 </h4>
-                <DossierAttachmentsPanel key={draft.id} domain="titan" dossierId={draft.id} customerId={draft.customer_id} canWrite={canSensitiveWrite} onApplied={(signal, expected) => refreshDossierFacts(signal, true, expected)} />
+                <DossierAttachmentsPanel key={draft.id} domain="titan" dossierId={draft.id} customerId={draft.customer_id} canWrite={canSensitiveWrite} canReplaceInitial={draft.status === "draft" && !draft.contract_signed_at && payments.length === 0} onReplaced={(signal) => refreshDossierFacts(signal)} onApplied={(signal, expected) => refreshDossierFacts(signal, true, expected)} />
                 {caps?.canSensitiveWrite && canWriteFinancials && (
                   <CurrentContractFinancePanel key={`titan:${draft.id}:${draft.updated_at}`} scope="titan" dossierId={draft.id} />
                 )}

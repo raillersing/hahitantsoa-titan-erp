@@ -3125,6 +3125,7 @@ export function prepareWizardProforma(id: string, version: number, validity: num
 }
 
 export type ContractScanTarget = {
+  can_request_initial_replacement?: boolean;
   proposal_id: string;
   revision: number;
   document_reference: string;
@@ -3199,8 +3200,12 @@ export function applyPaperAmendment(
   );
 }
 
+type InitialContractProposalSource =
+  | { proforma_id?: string; document_id?: string }
+  | { replace_proposal_id: string; replacement_reason: string; document_id?: string };
+
 export function prepareInitialContractProposal(
-  scope: ContractScanScope, dossierId: string, source: string | { proforma_id?: string; document_id?: string } = {}, signal?: AbortSignal,
+  scope: ContractScanScope, dossierId: string, source: string | InitialContractProposalSource = {}, signal?: AbortSignal,
 ) {
   return postAuthenticatedJson<{ proposal_id: string; revision: number; proposal_sha256: string }>(
     `${contractScanPath(scope, dossierId)}prepare-initial/`, typeof source === "string" ? { document_id: source } : source, signal,
