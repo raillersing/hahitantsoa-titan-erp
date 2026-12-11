@@ -45,8 +45,12 @@ OpenCode for this repository.
   [tooling/antigravity-workflow.md](tooling/antigravity-workflow.md).
 - Antigravity treats Codex skills as reference runbooks, not native skills, unless that
   behavior is later proven and accepted.
-- Antigravity remains review/docs-only by default and may be promoted only through an
-  explicit profile plus acceptance-test evidence.
+- Antigravity remains review/docs-only by default and may be promoted only through a
+  named profile (such as `gemini-native-wsl-titansign-mutating` strictly for TitanSign)
+  following the explicit lifecycle `PROPOSED -> GOVERNANCE_INTEGRATED -> QUALIFICATION_ONLY -> QUALIFICATION_ACCEPTED -> ACTIVE`,
+  strict per-worktree TitanSign allowlist checks before commit/push, recorded operational
+  acceptance evidence, and explicit owner activation. Syntactic profile validation alone
+  is never operational acceptance.
 
 ## Promotion Gates
 
