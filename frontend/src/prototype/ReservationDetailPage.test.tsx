@@ -78,7 +78,14 @@ const mockGetDamageLossSettlementExecutions = vi.fn();
 const mockCreateDamageLossSettlement = vi.fn();
 const mockValidateDamageLossSettlement = vi.fn();
 
+const versionedAmendments = vi.hoisted(() => ({
+  mode: "legacy",
+  prepare: vi.fn(),
+}));
+
 vi.mock('../api', () => ({
+  getContractWorkflow: async () => ({ amendment_mode: versionedAmendments.mode, initial_proposal_enabled: false }),
+  prepareContractAmendment: versionedAmendments.prepare,
   getReservationDraft: (...args: any[]) => mockGetReservationDraft(...args),
   getCustomer: (...args: any[]) => mockGetCustomer(...args),
   getReservationDraftDocumentInstances: (...args: any[]) => mockGetReservationDraftDocumentInstances(...args),
@@ -128,6 +135,7 @@ async function waitForDraftLoad() {
 
 describe('ReservationDetailPage', () => {
   beforeEach(() => {
+    versionedAmendments.mode = "legacy";
     vi.resetAllMocks();
     mockGetReservationDraft
       .mockResolvedValueOnce(MOCK_DRAFT)
@@ -417,7 +425,9 @@ describe('ReservationDetailPage', () => {
     expect(await screen.findByText(/Arbitrage & Relocalisation/i)).toBeInTheDocument();
   });
 
-  it('ouvre le formulaire d avenant Titan, ajuste les articles et recharge le dossier', async () => {
+  it.each(['legacy', 'versioned'])('soumet le formulaire d’avenant Titan en mode %s', async (mode) => {
+    versionedAmendments.mode = mode;
+    versionedAmendments.prepare.mockResolvedValue({ proposal_id: "v2", revision: 2 });
     mockCreateReservationDraftAmendment.mockResolvedValue({ id: 'amend-1' });
     mockGetInventoryItems.mockResolvedValue([
       { id: 'ITEM-03', name: 'Tente Blanche 3x3m', kind: 'material', rental_price: '75000.00' },
@@ -463,6 +473,17 @@ describe('ReservationDetailPage', () => {
     expect(screen.getByText(/Vérifier l’avenant/i)).toBeInTheDocument();
     const submitBtn = screen.getByRole('button', { name: /Générer l’avenant/i });
     fireEvent.click(submitBtn);
+
+    if (mode === "versioned") {
+      await waitFor(() => expect(versionedAmendments.prepare).toHaveBeenCalledWith(
+        "titan", "draft-loc-089", expect.objectContaining({
+          reason: "Ajout chaises et tente",
+          lines: expect.arrayContaining([expect.objectContaining({ inventory_item_id: "ITEM-03", quantity: 1 })]),
+        }),
+      ));
+      expect(mockCreateReservationDraftAmendment).not.toHaveBeenCalled();
+      return;
+    }
 
     await waitFor(() => {
       expect(mockCreateReservationDraftAmendment).toHaveBeenCalledWith(
@@ -511,6 +532,7 @@ describe('ReservationDetailPage', () => {
       contract_signed_at: "2026-06-02T10:00:00Z",
       confirmed_at: "2026-06-02T10:00:00Z",
     };
+    mockGetReservationDraft.mockReset();
     mockGetReservationDraft.mockResolvedValue(confirmedDraft);
     mockGetCustomer.mockResolvedValue(MOCK_CUSTOMER);
     mockGetReservationDraftDocumentInstances.mockResolvedValue([
@@ -525,8 +547,9 @@ describe('ReservationDetailPage', () => {
       {
         id: "doc-cont-1",
         reservation_draft: "draft-loc-089",
-        document_type: "contrat",
+        document_type: "material_contract",
         template_key: "titan.material_contract.v1",
+        notes: "Converted from proforma doc-prof-1",
         status: "generated",
         prepared_at: "2026-06-02T10:00:00Z",
       } as any,
@@ -721,6 +744,8 @@ describe('ReservationDetailPage', () => {
     mockGetReservationDraftDocumentInstances.mockResolvedValue([
       {
         id: "doc-fa-1",
+        business_scope: "titan",
+        reservation_draft: "draft-loc-089",
         template_key: "titan.invoice.v1",
         document_type: "invoice",
         document_reference: "2026/0010-FA",
@@ -729,6 +754,8 @@ describe('ReservationDetailPage', () => {
       },
       {
         id: "doc-bl-1",
+        business_scope: "titan",
+        reservation_draft: "draft-loc-089",
         template_key: "titan.delivery_note.v1",
         document_type: "delivery_note",
         document_reference: "2026/0005-BL",
@@ -742,8 +769,8 @@ describe('ReservationDetailPage', () => {
     render(<ReservationDetailPage param="draft-loc-089" onNavigate={vi.fn()} />);
     await waitForDraftLoad();
 
-    expect(screen.getByText(/2026\/0010-FA/)).toBeInTheDocument();
-    expect(screen.getByText(/2026\/0005-BL/)).toBeInTheDocument();
+    expect(screen.getAllByText(/2026\/0010-FA/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/2026\/0005-BL/).length).toBeGreaterThan(0);
   });
 
   it("permet d'émettre la facture et le bon de livraison sur un dossier confirmé", async () => {
@@ -784,6 +811,11 @@ describe('ReservationDetailPage', () => {
     const emitInvoiceBtn = screen.getByRole("button", { name: /Émettre la facture/i });
     expect(emitInvoiceBtn).toBeInTheDocument();
     expect(emitInvoiceBtn).not.toBeDisabled();
+    expect(screen.queryByRole("button", { name: /Générer le bon/i })).not.toBeInTheDocument();
+    mockGetReservationDraftDocumentInstances.mockResolvedValue([{
+      id: "new-doc-1", template_key: "titan.invoice.v1", document_type: "invoice", status: "issued",
+      document_reference: "FA-2026-1", business_scope: "titan", reservation_draft: "draft-loc-089",
+    }]);
     fireEvent.click(emitInvoiceBtn);
 
     await waitFor(() => {
@@ -795,7 +827,7 @@ describe('ReservationDetailPage', () => {
       expect(mockGenerateReservationDraftDocumentInstancePdf).toHaveBeenCalledWith("draft-loc-089", "new-doc-1");
     });
 
-    const emitBlBtn = screen.getByRole("button", { name: /Générer le bon/i });
+    const emitBlBtn = await screen.findByRole("button", { name: /Générer le bon/i });
     expect(emitBlBtn).toBeInTheDocument();
     fireEvent.click(emitBlBtn);
 

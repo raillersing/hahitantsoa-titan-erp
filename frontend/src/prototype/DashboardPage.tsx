@@ -18,6 +18,7 @@ import type {
   InventoryReturnOperation,
 } from "../types";
 import UpcomingEventsPanel from "./UpcomingEventsPanel";
+import CommercialActivityCalendar from "../components/CommercialActivityCalendar";
 
 interface DashboardPageProps {
   onNavigate: (scope: any, param?: string) => void;
@@ -327,6 +328,8 @@ export default function DashboardPage({ onNavigate, canSensitiveWrite = false }:
           {partialLoadMessage}
         </div>
       )}
+
+      <CommercialActivityCalendar />
 
       {/* KPI Cards */}
       <div data-tutorial="dashboard-kpi-summary" className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">

@@ -43,14 +43,24 @@ def _format_datetime(value) -> str:
 
 def _international_whatsapp_number(phone: str) -> str | None:
     normalized = (phone or "").strip()
-    if normalized.startswith("+"):
-        normalized = normalized[1:]
-    elif normalized.startswith("00"):
-        normalized = normalized[2:]
-    else:
+    # Reject extensions, letters and multiple numbers instead of silently merging them.
+    if not re.fullmatch(r"\+?[0-9\s().-]+", normalized):
         return None
     digits = _DIGITS_ONLY.sub("", normalized)
+    if normalized.startswith("+"):
+        pass
+    elif digits.startswith("00"):
+        digits = digits[2:]
+    elif re.fullmatch(r"0[23][0-9]{8}", digits):
+        # This ERP uses Madagascar as its default domestic numbering region.
+        digits = "261" + digits[1:]
+    elif re.fullmatch(r"261[23][0-9]{8}", digits):
+        pass
+    else:
+        return None
     if len(digits) < 8 or len(digits) > 15 or digits.startswith("0"):
+        return None
+    if digits.startswith("261") and not re.fullmatch(r"261[23][0-9]{8}", digits):
         return None
     return digits
 

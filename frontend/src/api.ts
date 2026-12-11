@@ -861,6 +861,13 @@ export function getReservationDrafts(
   return getAuthenticatedJson(url, signal);
 }
 
+export function registerProformaRequest(domain: "titan", id: string): Promise<ReservationDraft>;
+export function registerProformaRequest(domain: "hahitantsoa", id: string): Promise<HahitantsoaEventDraft>;
+export function registerProformaRequest(domain: "titan" | "hahitantsoa", id: string): Promise<ReservationDraft | HahitantsoaEventDraft> {
+  const prefix = domain === "titan" ? "/api/v1/reservations/drafts/" : "/api/v1/hahitantsoa/event-drafts/";
+  return postAuthenticatedJson(`${prefix}${encodeURIComponent(id)}/proforma-request/`, {});
+}
+
 export function getReservationDraft(
   draftId: string,
   signal?: AbortSignal,
@@ -1492,6 +1499,31 @@ export function getCustomerAttachments(
     `/api/v1/documents/attachments/?customer_id=${encodeURIComponent(customerId)}`,
     signal,
   );
+}
+
+export function getDossierAttachments(
+  domain: "titan" | "hahitantsoa",
+  id: string,
+  signal?: AbortSignal,
+): Promise<UploadedAttachment[]> {
+  const key = domain === "titan" ? "reservation_draft_id" : "hahitantsoa_event_draft_id";
+  return getAuthenticatedJson(`/api/v1/documents/attachments/?${key}=${encodeURIComponent(id)}`, signal);
+}
+
+export type LibraryAttachment = UploadedAttachment & {
+  customer_name: string;
+  dossier_reference: string;
+};
+
+export function getAttachmentLibrary(
+  filters: { scope: string; search: string; category: string; offset: number },
+  signal?: AbortSignal,
+): Promise<{ count: number; results: LibraryAttachment[] }> {
+  const query = new URLSearchParams({
+    scope: filters.scope, search: filters.search, category: filters.category,
+    offset: String(filters.offset), limit: "25",
+  });
+  return getAuthenticatedJson(`/api/v1/documents/attachments/library/?${query}`, signal);
 }
 
 export async function downloadAttachment(
@@ -3090,4 +3122,196 @@ export function createWizardDischarge(id: string, version: number, payload: Docu
 }
 export function prepareWizardProforma(id: string, version: number, validity: number, options?: { proforma_id?: string; revision_key?: string }): Promise<{ document: DocumentInstance; version: number }> {
   return postAuthenticatedJson(`${wizardSessionsUrl}${id}/proforma/`, { expected_version: version, proforma_validity_days: validity, ...options }, AbortSignal.timeout(10_000));
+}
+
+export type ContractScanTarget = {
+  can_request_initial_replacement?: boolean;
+  proposal_id: string;
+  revision: number;
+  document_reference: string;
+};
+
+export type ContractScanComparison = {
+  proposal_id: string;
+  revision: number;
+  proposal_sha256: string;
+  unsigned_document_id: string;
+  unsigned_pdf_sha256: string;
+  attachment_id: string;
+  scan_sha256: string;
+  scan_size_bytes: number;
+  can_review: boolean;
+  review_id: string | null;
+  review_status: "pending" | "approved" | "rejected";
+  can_apply_initial: boolean;
+  can_apply_amendment: boolean;
+  application_receipt_id: string | null;
+  // Backend role-gated projection. Validate the wire shape before display.
+  financial_projection?: unknown;
+};
+
+export type ContractScanScope = "titan" | "hahitantsoa";
+
+function contractScanPath(scope: ContractScanScope, dossierId: string) {
+  return `/api/v1/documents/contract-scans/${scope}/${encodeURIComponent(dossierId)}/`;
+}
+
+export function getContractScanTargets(scope: ContractScanScope, dossierId: string, signal?: AbortSignal) {
+  return getAuthenticatedJson<ContractScanTarget[]>(`${contractScanPath(scope, dossierId)}targets/`, signal);
+}
+
+function contractScanReviewPath(scope: ContractScanScope, dossierId: string, proposalId: string, attachmentId: string) {
+  return `${contractScanPath(scope, dossierId)}${encodeURIComponent(proposalId)}/${encodeURIComponent(attachmentId)}/`;
+}
+
+export function getContractScanComparison(scope: ContractScanScope, dossierId: string, proposalId: string, attachmentId: string, signal?: AbortSignal) {
+  return getAuthenticatedJson<ContractScanComparison>(contractScanReviewPath(scope, dossierId, proposalId, attachmentId), signal);
+}
+
+export function submitContractScanReview(
+  scope: ContractScanScope, dossierId: string, comparison: ContractScanComparison,
+  decision: { approved: boolean; compared_all_pages: boolean; signer_identity_checked: boolean; review_note: string },
+  signal?: AbortSignal,
+) {
+  return postAuthenticatedJson<ContractScanComparison>(
+    contractScanReviewPath(scope, dossierId, comparison.proposal_id, comparison.attachment_id),
+    { ...decision, expected_scan_sha256: comparison.scan_sha256, expected_proposal_sha256: comparison.proposal_sha256 },
+    signal,
+  );
+}
+
+export function applyInitialPaperContract(
+  scope: ContractScanScope, dossierId: string, proposalId: string, reviewId: string, signal?: AbortSignal,
+) {
+  return postAuthenticatedJson<{ receipt_id: string; proposal_id: string; revision: number; status: "contract_applied" }>(
+    `${contractScanPath(scope, dossierId)}${encodeURIComponent(proposalId)}/apply-initial/`,
+    // The immutable review UUID is also the stable operation ID across retries and tabs.
+    { review_id: reviewId, operation_id: reviewId },
+    signal,
+  );
+}
+
+export function applyPaperAmendment(
+  scope: ContractScanScope, dossierId: string, proposalId: string, reviewId: string, signal?: AbortSignal,
+) {
+  return postAuthenticatedJson<{ receipt_id: string; proposal_id: string; revision: number; status: "contract_applied" }>(
+    `${contractScanPath(scope, dossierId)}${encodeURIComponent(proposalId)}/apply-amendment/`,
+    { review_id: reviewId, operation_id: reviewId }, signal,
+  );
+}
+
+type InitialContractProposalSource =
+  | { proforma_id?: string; document_id?: string }
+  | { replace_proposal_id: string; replacement_reason: string; document_id?: string };
+
+export function prepareInitialContractProposal(
+  scope: ContractScanScope, dossierId: string, source: string | InitialContractProposalSource = {}, signal?: AbortSignal,
+) {
+  return postAuthenticatedJson<{ proposal_id: string; revision: number; proposal_sha256: string }>(
+    `${contractScanPath(scope, dossierId)}prepare-initial/`, typeof source === "string" ? { document_id: source } : source, signal,
+  );
+}
+
+// Store only an operation UUID and payload fingerprint, never commercial content.
+// A tab-scoped pending operation survives reload and reauthentication in that tab.
+const pendingAmendmentPreparations = new Map<string, Promise<{ proposal_id: string; revision: number; proposal_sha256: string }>>();
+
+function canonicalAmendmentPayload(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalAmendmentPayload);
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+      .map(([key, child]) => [key, canonicalAmendmentPayload(child)]));
+  }
+  return value;
+}
+
+export async function prepareContractAmendment(
+  scope: ContractScanScope, dossierId: string,
+  candidate: ({ reason: string; notes: string; lines: { inventory_item_id: string; quantity: number; notes: string }[] }
+    | { request_id: string }
+    | { request: HahitantsoaEventDraftAmendmentRequestCreatePayload; lines: { inventory_item_id: string; quantity: number; notes: string }[] }) & { corrective?: boolean },
+  signal?: AbortSignal,
+) {
+  const payload = JSON.stringify(canonicalAmendmentPayload(candidate));
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload));
+  const fingerprint = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const session = await getSession(signal);
+  if (!session.authenticated) throw new Error("Session expirée. Reconnectez-vous.");
+  const storageKey = `erp:amendment-preparation:v1:${session.user.id}:${scope}:${dossierId}:${fingerprint}`;
+  const inFlight = pendingAmendmentPreparations.get(storageKey);
+  if (inFlight) return inFlight;
+  const recoverOperation = () => {
+    const id = localStorage.getItem(storageKey) ?? crypto.randomUUID();
+    // Persist before sending so a reopened tab can recover a lost response.
+    localStorage.setItem(storageKey, id);
+    return id;
+  };
+  const pending = Promise.resolve().then(async () => {
+    const operationId = navigator.locks
+      ? await navigator.locks.request(storageKey, recoverOperation)
+      : recoverOperation();
+    const result = await postAuthenticatedJson<{ proposal_id: string; revision: number; proposal_sha256: string }>(
+      `${contractScanPath(scope, dossierId)}prepare-amendment/`,
+      { ...JSON.parse(payload), operation_id: operationId }, signal,
+    );
+    if (localStorage.getItem(storageKey) === operationId) localStorage.removeItem(storageKey);
+    return result;
+  }).finally(() => {
+    pendingAmendmentPreparations.delete(storageKey);
+  });
+  pendingAmendmentPreparations.set(storageKey, pending);
+  return pending;
+}
+
+export type ContractWorkflow = {
+  amendment_mode: "legacy" | "versioned" | "blocked";
+  initial_proposal_enabled: boolean;
+  has_bound_contract: boolean;
+  effective_revision: number | null;
+};
+
+export type CommercialLedgerEntry = {
+  id: string;
+  status: string;
+  amount: string;
+  document_id: string | null;
+  application_id: string | null;
+};
+
+export type CommercialLedgerInvoice = CommercialLedgerEntry & {
+  corrected_invoice_id: string | null;
+  credit_notes: CommercialLedgerEntry[];
+};
+
+export type CommercialLedger = {
+  requires_review: boolean;
+  invoices: CommercialLedgerInvoice[];
+};
+
+export type CurrentContractFinance = {
+  scope: ContractScanScope;
+  dossier_id: string;
+  application_id: string | null;
+  revision: number | null;
+  state: "available" | "unversioned" | "requires_review";
+  effective_contract_total: string | null;
+  commercial_received: string | null;
+  executed_commercial_refunds: string | null;
+  pending_billing_refunds: string | null;
+  commercial_net: string | null;
+  remaining_due: string | null;
+  overpayment: string | null;
+  caution_received: string | null;
+  night_security_received: string | null;
+  accounting_ledger?: CommercialLedger;
+};
+
+export function getCurrentContractFinance(scope: ContractScanScope, dossierId: string, signal?: AbortSignal) {
+  return getAuthenticatedJson<CurrentContractFinance>(
+    `/api/v1/billing/contract-finance/${scope}/${encodeURIComponent(dossierId)}/`, signal,
+  );
+}
+
+export function getContractWorkflow(scope: ContractScanScope, dossierId: string, signal?: AbortSignal) {
+  return getAuthenticatedJson<ContractWorkflow>(`${contractScanPath(scope, dossierId)}workflow/`, signal);
 }

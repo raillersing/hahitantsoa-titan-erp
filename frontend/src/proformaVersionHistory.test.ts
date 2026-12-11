@@ -44,6 +44,23 @@ function makeProformaDoc(overrides: Partial<DocumentInstance> = {}): DocumentIns
 }
 
 describe("proformaVersionHistory", () => {
+  it("conserve le proforma source exact même si un proforma plus récent précède la signature", () => {
+    const first = makeProformaDoc({ id: "source" });
+    const later = makeProformaDoc({ id: "later", created_at: "2026-06-02T10:00:00Z" });
+    const contract = makeProformaDoc({
+      id: "contract",
+      template_key: "titan.material_contract.v1",
+      document_type: "material_contract",
+      notes: "Converted from proforma source",
+    });
+    const history = buildProformaVersionHistory({
+      documentInstances: [first, later, contract],
+      isConfirmed: true,
+      confirmedAt: "2026-06-03T10:00:00Z",
+    });
+    expect(history.currentOfficialVersion?.id).toBe("source");
+  });
+
   it("gère une liste vide de proformas sans erreur", () => {
     const history = buildProformaVersionHistory({
       documentInstances: [],
@@ -203,6 +220,33 @@ describe("proformaVersionHistory", () => {
 
     expect(history.currentOfficialVersion?.versionLabel).toBe("v2");
     expect(history.hasPendingAmendment).toBe(false);
+  });
+
+  it("keeps the previous readable proforma when a new amendment revision is unfinished", () => {
+    const original = makeProformaDoc({ id: "original", status: "issued", created_at: "2026-06-01T09:00:00Z" });
+    const unfinished = makeProformaDoc({ id: "unfinished", status: "prepared", created_at: "2026-06-15T11:00:00Z", amendment_sequence: 1, storage_path: undefined });
+    const history = buildProformaVersionHistory({
+      documentInstances: [original, unfinished],
+      isConfirmed: true,
+      confirmedAt: "2026-06-05T10:00:00Z",
+      amendments: [{ amendment_sequence: 1, status: "applied" }],
+    });
+    expect(history.currentOfficialVersion?.id).toBe("original");
+    expect(history.latestUsableVersion?.id).toBe("original");
+    expect(history.latestVersion?.id).toBe("unfinished");
+  });
+
+  it("does not let a voided or prepared revision hide an earlier issued quote", () => {
+    const history = buildProformaVersionHistory({
+      documentInstances: [
+        makeProformaDoc({ id: "issued", status: "issued", created_at: "2026-06-01T09:00:00Z" }),
+        makeProformaDoc({ id: "prepared", status: "prepared", created_at: "2026-06-02T09:00:00Z" }),
+        makeProformaDoc({ id: "voided", status: "voided", created_at: "2026-06-03T09:00:00Z" }),
+      ],
+      isConfirmed: false,
+    });
+    expect(history.latestUsableVersion?.id).toBe("issued");
+    expect(history.totalVersionsCount).toBe(3);
   });
 
   it("gère les proformas annulés (voided)", () => {

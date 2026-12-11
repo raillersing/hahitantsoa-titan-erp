@@ -9,7 +9,7 @@ import {
   getHahitantsoaEventDrafts,
   getReservationDrafts,
 } from "../api";
-import type { HahitantsoaEventDraft, ReservationDraft } from "../types";
+import type { DossierCommercialStatus, HahitantsoaEventDraft, ReservationDraft } from "../types";
 
 interface ReservationsPageProps {
   onNavigate: (scope: AppScope, param?: string) => void;
@@ -18,7 +18,7 @@ interface ReservationsPageProps {
 }
 
 type DomainFilterKey = "all" | "titan" | "hahitantsoa";
-type StatusFilterKey = "all" | "draft" | "confirmed" | "cancelled";
+type StatusFilterKey = "all" | DossierCommercialStatus;
 
 export interface UnifiedReservationItem {
   id: string;
@@ -29,6 +29,7 @@ export interface UnifiedReservationItem {
   start_at: string;
   end_at: string;
   status: string;
+  commercial_status?: DossierCommercialStatus;
   line_count: number;
   venue_name?: string;
   event_name?: string;
@@ -95,6 +96,7 @@ export default function ReservationsPage({
             start_at: r.start_at,
             end_at: r.end_at,
             status: r.status,
+            commercial_status: r.commercial_status,
             line_count: r.lines?.length ?? 0,
             created_at: r.created_at,
             created_by_id: r.created_by_id,
@@ -111,6 +113,7 @@ export default function ReservationsPage({
             start_at: h.start_at,
             end_at: h.end_at,
             status: h.status,
+            commercial_status: h.commercial_status,
             line_count: h.lines?.length ?? 0,
             venue_name: h.venue_name,
             event_name: h.event_name,
@@ -151,7 +154,7 @@ export default function ReservationsPage({
       const matchesDomain =
         domainFilter === "all" ? true : r.domain === domainFilter;
       const matchesStatus =
-        statusFilter === "all" ? true : r.status === statusFilter;
+        statusFilter === "all" ? !["archived", "proforma_expired"].includes(r.commercial_status ?? r.status) : (r.commercial_status ?? r.status) === statusFilter;
       return matchesSearch && matchesDomain && matchesStatus;
     });
   }, [search, domainFilter, statusFilter, items]);
@@ -167,6 +170,16 @@ export default function ReservationsPage({
 
   const formatStatusBadge = (status: string) => {
     switch (status) {
+      case "proforma_requested":
+      case "proforma_issued":
+      case "proforma_expired":
+      case "contract_issued":
+      case "contract_expired":
+      case "contract_signed":
+      case "confirmation_pending":
+      case "confirmation_incomplete":
+      case "archived":
+        return <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-700">{({proforma_requested: "Demande de proforma", proforma_issued: "Proforma émis", proforma_expired: "Proforma expiré", contract_issued: "Contrat émis", contract_expired: "Contrat expiré", contract_signed: "Contrat signé — versement attendu", confirmation_pending: "Confirmation en attente", confirmation_incomplete: "À vérifier", archived: "Archivé"} as Record<string, string>)[status]}</span>;
       case "draft":
         return (
           <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-700">
@@ -289,7 +302,16 @@ export default function ReservationsPage({
               [
                 { key: "all", label: "Tous statuts" },
                 { key: "draft", label: "Brouillon" },
+                { key: "proforma_requested", label: "Demande de proforma" },
+                { key: "proforma_issued", label: "Proforma émis" },
+                { key: "proforma_expired", label: "Proforma expiré" },
+                { key: "contract_issued", label: "Contrat émis" },
+                { key: "contract_expired", label: "Contrat expiré" },
+                { key: "contract_signed", label: "Contrat signé" },
+                { key: "confirmation_pending", label: "Confirmation en attente" },
+                { key: "confirmation_incomplete", label: "À vérifier" },
                 { key: "confirmed", label: "Confirmée" },
+                { key: "archived", label: "Archivé" },
                 { key: "cancelled", label: "Annulée" },
               ] as { key: StatusFilterKey; label: string }[]
             ).map((f) => (
@@ -425,7 +447,7 @@ export default function ReservationsPage({
                       {r.line_count} article(s)
                     </td>
                     <td className="px-4 py-3 text-center">
-                      {formatStatusBadge(r.status)}
+                      {formatStatusBadge(r.commercial_status ?? r.status)}
                     </td>
                     {canSuperAdminDelete && (
                       <td className="px-4 py-3 text-right">

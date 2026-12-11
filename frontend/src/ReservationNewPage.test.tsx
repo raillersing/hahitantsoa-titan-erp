@@ -389,6 +389,28 @@ describe('ReservationNewPage', () => {
     await waitFor(() => expect(JSON.parse(localStorage.getItem('prototypeReservationDraft:operator')!).prospectProformaEmission.draftId).toBe('COMMITTED-DRAFT'));
   });
 
+  it.each([
+    { prospectProformaEmission: { domain: 'titan', draftId: 'OTHER-DRAFT', htmlGenerated: true } },
+    { prospectProformaEmission: { domain: 'hahitantsoa', draftId: 'LINKED-DRAFT', htmlGenerated: true } },
+    { editingDraftContext: { isEditing: true, domain: 'titan', draftId: 'OTHER-DRAFT' } },
+    { domain: 'hahitantsoa' },
+  ])('rejects a snapshot inconsistent with its server-linked dossier (%j)', async conflictingState => {
+    const local = JSON.stringify({ step: 1, path: 'client_first', clientMode: 'new', newClient: { name: 'Saisie locale préservée' } });
+    localStorage.setItem('prototypeReservationDraft:operator', local);
+    const session = { id: 'linked-session', client_key: 'remote-key', version: 3, step: 9, domain: 'titan', reservation_draft_id: 'LINKED-DRAFT', status: 'active', updated_at: '2026-11-07T10:00:00Z', state: { step: 9, domain: 'titan', selectedClientId: 'CUST-001', ...conflictingState }, files: [] };
+    vi.mocked(getWizardSessions).mockResolvedValue([session] as never);
+    vi.mocked(getWizardSession).mockResolvedValue(session as never);
+    render(<ReservationNewPage currentUserId="operator" onNavigate={mockNavigate} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Reprendre cette version serveur' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Le dossier lié au parcours serveur ne correspond pas');
+    expect(localStorage.getItem('prototypeReservationDraft:operator')).toBe(local);
+    expect(getReservationDraft).not.toHaveBeenCalled();
+    expect(getHahitantsoaEventDraft).not.toHaveBeenCalled();
+    expect(getPayments).not.toHaveBeenCalled();
+    expect(updateWizardSession).not.toHaveBeenCalled();
+    expect(recordConfirmedDeposit).not.toHaveBeenCalled();
+  });
+
   it.each([7, 8])('blocks every commercial write after a known conflict at step %s', async step => {
     vi.mocked(getCustomers).mockResolvedValue([{ ...mockCustomersData[0], lifecycle_status: 'prospect' }] as never);
     vi.mocked(getReservationDraft).mockResolvedValue({ id: 'EXISTING', status: 'draft', contract_signed_at: null, required_deposit_amount: '100' } as never);
@@ -396,12 +418,12 @@ describe('ReservationNewPage', () => {
     localStorage.setItem('prototypeReservationDraft:operator', JSON.stringify({ step, maxReachedStep: step, path: 'client_first', domain: 'titan', clientMode: 'existing', selectedClientId: 'CUST-001', selectedMaterials: [{ id: 'ITEM-1', name: 'Chaise', price: 1000, quantity: 1 }], payment: { method: 'Espèces', amount: '100', percent: '10' }, prospectProformaEmission: { domain: 'titan', draftId: 'EXISTING', documentId: 'EXISTING-PROFORMA', htmlGenerated: true, documentPdfGenerated: true, requiredDepositAmount: 100 } }));
     render(<ReservationNewPage currentUserId="operator" onNavigate={mockNavigate} />);
     fireEvent.click(await screen.findByRole('button', { name: /Reprendre le secours local de cet appareil/i }));
-    await screen.findByRole('heading', { name: step === 7 ? 'Aperçu Proforma' : 'Acompte / Paiement' });
+    await screen.findByRole('heading', { name: step === 7 ? 'Aperçu Proforma' : 'Conditions financières' });
     vi.mocked(updateWizardSession).mockRejectedValueOnce(new ApiError('Conflit serveur', 409));
     fireEvent.click(screen.getByRole('button', { name: 'Réessayer la sauvegarde serveur' }));
     await screen.findByText(/^Conflit : une autre version est enregistrée/);
     const privateWrites = vi.mocked(updateWizardSession).mock.calls.length;
-    fireEvent.click(screen.getByRole('button', { name: step === 7 ? 'Émettre le proforma' : 'Enregistrer le versement & continuer' }));
+    fireEvent.click(screen.getByRole('button', { name: step === 7 ? 'Émettre le proforma' : 'Passer à l’aperçu du contrat' }));
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('autre version'));
     expect(updateWizardSession).toHaveBeenCalledTimes(privateWrites);
     expect(updateReservationDraft).not.toHaveBeenCalled();
@@ -550,15 +572,15 @@ describe('ReservationNewPage', () => {
   });
 
 
-  it('rechecks server payments before resuming a contract preview and refuses an uncovered deposit', async () => {
+  it('rechecks server payments before resuming a contract preview without requiring a deposit before signature', async () => {
     vi.mocked(getReservationDraft).mockResolvedValue({ id: 'DRAFT-001', status: 'draft', required_deposit_amount: '100.00', contract_signed_at: null } as never);
     vi.mocked(getPayments).mockResolvedValue([{ id: 'PAY-1', payment_status: 'confirmed', amount: '20.00', payment_method: 'cash' }] as never);
     localStorage.setItem('prototypeReservationDraft', JSON.stringify({ path: 'domain_first', step: 9, maxReachedStep: 9, domain: 'titan', selectedClientId: 'CUST-001', clientMode: 'existing', recordedPayments: [{ id: 'FAKE-LOCAL', amount: 10000, method: 'Espèces' }], prospectProformaEmission: { domain: 'titan', draftId: 'DRAFT-001', requiredDepositAmount: 100 }, selectedMaterials: [{ id: 'MAT-01', name: 'Chaise', quantity: 1, price: 100 }], tDetails: { startDate: '2027-08-25', endDate: '2027-08-26' } }));
     render(<ReservationNewPage onNavigate={mockNavigate} />);
     fireEvent.click(await screen.findByRole('button', { name: /Reprendre le secours local de cet appareil/i }));
-    expect(await screen.findByRole('heading', { name: 'Acompte / Paiement' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Aperçu Contrat' })).toBeInTheDocument();
     expect(getPayments).toHaveBeenCalledWith('DRAFT-001');
-    expect(screen.queryByRole('heading', { name: 'Aperçu Contrat' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/10\s?000 Ar/)).not.toBeInTheDocument();
     expect(recordConfirmedDeposit).not.toHaveBeenCalled();
   });
 
@@ -750,11 +772,11 @@ describe('ReservationNewPage', () => {
     await waitFor(() => {
       expect(screen.getByText('Aperçu Proforma')).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByText('Passer au paiement'));
+    fireEvent.click(screen.getByText('Consulter les conditions financières'));
 
     // Payment step
     await waitFor(() => {
-      expect(screen.getByText('Acompte / Paiement')).toBeInTheDocument();
+      expect(screen.getByText('Conditions financières')).toBeInTheDocument();
     });
     expect(screen.getByText(/Acompte contractuel Titan/)).toBeInTheDocument();
     expect(screen.getByText(/25% du total/)).toBeInTheDocument();
@@ -1405,9 +1427,8 @@ describe('ReservationNewPage', () => {
     });
   });
 
-  it('21. permet un versement supérieur à l’acompte minimum requis jusqu’au solde total', async () => {
+  it('21. simule un versement supérieur au minimum sans créer de paiement avant signature', async () => {
     vi.mocked(recordConfirmedDeposit).mockClear();
-    vi.mocked(recordConfirmedDeposit).mockResolvedValue({ payment: { id: 'PAY-OVER', receipt_document: { id: 'RECEIPT-OFFICIAL' } }, replayed: false } as any);
 
     render(<ReservationNewPage onNavigate={mockNavigate} />);
 
@@ -1456,33 +1477,25 @@ describe('ReservationNewPage', () => {
     await waitFor(() => {
       expect(screen.getByText('Aperçu Proforma')).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByText('Passer au paiement'));
+    fireEvent.click(screen.getByText('Consulter les conditions financières'));
 
     // Payment step
     await waitFor(() => {
-      expect(screen.getByText('Acompte / Paiement')).toBeInTheDocument();
+      expect(screen.getByText('Conditions financières')).toBeInTheDocument();
     });
     expect(screen.getByText(/Acompte contractuel Titan/)).toBeInTheDocument();
-    const paymentInput = screen.getByLabelText(/Montant de ce paiement \(Ar\)/i) as HTMLInputElement;
+    const paymentInput = screen.getByLabelText(/Montant envisagé \(Ar\)/i) as HTMLInputElement;
 
     // Enter an amount higher than the minimum required deposit (e.g., 400 000)
     fireEvent.change(paymentInput, { target: { value: '400000' } });
 
-    const submitPaymentBtn = screen.getByRole('button', { name: /Enregistrer le versement & continuer/i });
+    const submitPaymentBtn = screen.getByRole('button', { name: /Passer à l’aperçu du contrat/i });
     expect(submitPaymentBtn).not.toBeDisabled();
     fireEvent.click(submitPaymentBtn);
 
-    await waitFor(() => {
-      expect(recordConfirmedDeposit).toHaveBeenCalledWith(
-        expect.objectContaining({
-          amount: '400000.00',
-        })
-      );
-    });
-    const receipt = await screen.findByTitle('Reçu officiel de paiement');
-    expect(receipt.closest('details')).toHaveAttribute('open');
-    expect(getDocumentArtifactHtml).toHaveBeenCalledWith('RECEIPT-OFFICIAL', expect.any(AbortSignal));
-    expect(recordConfirmedDeposit).toHaveBeenCalledTimes(1);
+    expect(await screen.findByRole('heading', { name: 'Aperçu Contrat' })).toBeInTheDocument();
+    expect(recordConfirmedDeposit).not.toHaveBeenCalled();
+    expect(screen.queryByTitle('Reçu officiel de paiement')).not.toBeInTheDocument();
   });
 
   it('22. étape Date & disponibilité Hahitantsoa affiche le récapitulatif des choix et ne propose plus d\'input de tarif de base', async () => {
@@ -1682,6 +1695,7 @@ describe('ReservationNewPage', () => {
       customer_id: 'CUST-001',
       public_reference: 'T-100/2026',
       status: 'draft',
+      contract_signed_at: null,
       start_at: '2026-08-10T08:00:00Z',
       end_at: '2026-08-12T20:00:00Z',
       notes: 'Usage standard - Destination 1',
@@ -1754,6 +1768,7 @@ describe('ReservationNewPage', () => {
   it('26. charge un brouillon Hahitantsoa existant via edit-hahitantsoa/:id avec prestations, émet une révision et propose le retour au dossier', async () => {
     vi.mocked(getHahitantsoaEventDraft).mockResolvedValue({
       id: 'EVENT-HAH-200',
+      prerequisite_status: { contract: { marker_present: false, truth_present: false } },
       customer_id: 'CUST-001',
       public_reference: 'HAH-200/2026',
       status: 'draft',
@@ -1813,6 +1828,74 @@ describe('ReservationNewPage', () => {
     expect(mockNavigate).toHaveBeenCalledWith('reservation-detail', 'hahitantsoa:EVENT-HAH-200');
   });
 
+  it.each([
+    { contract: { marker_present: true, truth_present: true } },
+    { contract: { marker_present: true, truth_present: false } },
+    undefined,
+  ])('refuse la modification Hahitantsoa si la signature est présente ou non vérifiable (%j)', async (prerequisiteStatus) => {
+    vi.mocked(getHahitantsoaEventDraft).mockResolvedValue({
+      id: 'EVENT-LOCKED',
+      status: 'draft',
+      prerequisite_status: prerequisiteStatus,
+    } as never);
+    render(<ReservationNewPage onNavigate={mockNavigate} param="edit-hahitantsoa/EVENT-LOCKED" />);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/état de signature|déjà signé/i);
+    expect(screen.queryByRole('button', { name: /Émettre la nouvelle révision/i })).not.toBeInTheDocument();
+    expect(updateHahitantsoaEventDraft).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { contract: { marker_present: true, truth_present: true } },
+    { contract: { marker_present: true, truth_present: false } },
+    undefined,
+  ])('préserve le secours local si le contrat Hahitantsoa est signé ou non vérifiable (%j)', async (prerequisiteStatus) => {
+    const local = JSON.stringify({ step: 1, path: 'client_first', clientMode: 'new', newClient: { name: 'Saisie préservée' } });
+    localStorage.setItem('prototypeReservationDraft:operator', local);
+    const session = { id: 'hahi-locked', client_key: 'remote-key', version: 3, step: 9, domain: 'hahitantsoa', status: 'active', updated_at: '2026-11-07T10:00:00Z', state: { step: 9, domain: 'hahitantsoa', selectedClientId: 'CUST-002', prospectProformaEmission: { domain: 'hahitantsoa', draftId: 'EVENT-LOCKED', htmlGenerated: true } }, files: [] };
+    vi.mocked(getWizardSessions).mockResolvedValue([session] as never);
+    vi.mocked(getWizardSession).mockResolvedValue(session as never);
+    vi.mocked(getHahitantsoaEventDraft).mockResolvedValue({ id: 'EVENT-LOCKED', status: 'draft', prerequisite_status: prerequisiteStatus } as never);
+    render(<ReservationNewPage currentUserId="operator" onNavigate={mockNavigate} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Reprendre cette version serveur' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/état de signature|plus modifiable/i);
+    expect(localStorage.getItem('prototypeReservationDraft:operator')).toBe(local);
+    expect(getHahitantsoaEventDraftPayments).not.toHaveBeenCalled();
+    expect(updateWizardSession).not.toHaveBeenCalled();
+    expect(recordConfirmedDeposit).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { status: 'cancelled', contract_signed_at: null },
+    { status: 'draft', contract_signed_at: '2026-08-01T10:00:00Z' },
+    { status: 'draft' },
+  ])('refuse la modification Titan lorsque le dossier est verrouillé ou non vérifiable (%j)', async (serverState) => {
+    vi.mocked(getReservationDraft).mockResolvedValue({ id: 'TITAN-LOCKED', ...serverState } as never);
+    render(<ReservationNewPage onNavigate={mockNavigate} param="edit-titan/TITAN-LOCKED" />);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/non modifiable|état de signature/i);
+    expect(screen.queryByRole('button', { name: /Émettre la nouvelle révision/i })).not.toBeInTheDocument();
+    expect(updateReservationDraft).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { status: 'cancelled', contract_signed_at: null },
+    { status: 'draft', contract_signed_at: '2026-08-01T10:00:00Z' },
+    { status: 'draft' },
+  ])('préserve le secours local si le dossier Titan est verrouillé ou non vérifiable (%j)', async (serverState) => {
+    const local = JSON.stringify({ step: 1, path: 'client_first', clientMode: 'new', newClient: { name: 'Saisie Titan préservée' } });
+    localStorage.setItem('prototypeReservationDraft:operator', local);
+    const session = { id: 'titan-locked', client_key: 'remote-key', version: 3, step: 9, domain: 'titan', status: 'active', updated_at: '2026-11-07T10:00:00Z', state: { step: 9, domain: 'titan', selectedClientId: 'CUST-002', prospectProformaEmission: { domain: 'titan', draftId: 'TITAN-LOCKED', htmlGenerated: true } }, files: [] };
+    vi.mocked(getWizardSessions).mockResolvedValue([session] as never);
+    vi.mocked(getWizardSession).mockResolvedValue(session as never);
+    vi.mocked(getReservationDraft).mockResolvedValue({ id: 'TITAN-LOCKED', ...serverState } as never);
+    render(<ReservationNewPage currentUserId="operator" onNavigate={mockNavigate} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Reprendre cette version serveur' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/plus modifiable|état de signature/i);
+    expect(localStorage.getItem('prototypeReservationDraft:operator')).toBe(local);
+    expect(getPayments).not.toHaveBeenCalled();
+    expect(updateWizardSession).not.toHaveBeenCalled();
+    expect(recordConfirmedDeposit).not.toHaveBeenCalled();
+  });
+
   it('27. refuse la modification d\'un brouillon Titan déjà confirmé', async () => {
     vi.mocked(getReservationDraft).mockResolvedValue({
       id: 'DRAFT-TITAN-CONFIRMED',
@@ -1863,11 +1946,11 @@ describe('ReservationNewPage', () => {
     await waitFor(() => {
       expect(screen.getByText('Aperçu Proforma')).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByText('Passer au paiement'));
+    fireEvent.click(screen.getByText('Consulter les conditions financières'));
 
     // In Payment step:
     await waitFor(() => {
-      expect(screen.getByText('Acompte / Paiement')).toBeInTheDocument();
+      expect(screen.getByText('Conditions financières')).toBeInTheDocument();
     });
 
     // The heading "Caution obligatoire" must strictly display 500 000 Ar, NEVER 1 000 000 or 1 500 000 Ar!
@@ -1903,16 +1986,16 @@ describe('ReservationNewPage', () => {
     await waitFor(() => {
       expect(screen.getByText('Aperçu Proforma')).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByText('Passer au paiement'));
+    fireEvent.click(screen.getByText('Consulter les conditions financières'));
 
-    // Payment step: Record payment and proceed to contract preview
+    // Financial simulation: no payment is recorded before signature
     await waitFor(() => {
-      expect(screen.getByText('Acompte / Paiement')).toBeInTheDocument();
+      expect(screen.getByText('Conditions financières')).toBeInTheDocument();
     });
-    const paymentInput = screen.getByLabelText(/Montant de ce paiement \(Ar\)/i) as HTMLInputElement;
+    const paymentInput = screen.getByLabelText(/Montant envisagé \(Ar\)/i) as HTMLInputElement;
     fireEvent.change(paymentInput, { target: { value: '1000000' } });
 
-    const submitPaymentBtn = screen.getByRole('button', { name: /Enregistrer le versement & continuer/i });
+    const submitPaymentBtn = screen.getByRole('button', { name: /Passer à l’aperçu du contrat/i });
     fireEvent.click(submitPaymentBtn);
 
     // Step 9: Contract preview
@@ -1926,7 +2009,8 @@ describe('ReservationNewPage', () => {
 
     // Check financial executive summary cards
     expect(screen.getByText('Total TTC')).toBeInTheDocument();
-    expect(screen.getByText('Acompte enregistré')).toBeInTheDocument();
+    expect(screen.getByText('Versement enregistré')).toBeInTheDocument();
+    expect(recordConfirmedDeposit).not.toHaveBeenCalled();
     expect(screen.getByText('Solde restant')).toBeInTheDocument();
     expect(screen.getByText('Caution obligatoire')).toBeInTheDocument();
 
@@ -2098,6 +2182,7 @@ describe('ReservationNewPage', () => {
       customer_id: 'CUST-001',
       public_reference: 'T-100/2026',
       status: 'draft',
+      contract_signed_at: null,
       start_at: '2026-08-10T08:00:00Z',
       end_at: '2026-08-12T20:00:00Z',
       delivery_fee: '50000.00',

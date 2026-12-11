@@ -1,10 +1,14 @@
 from django.urls import path
 
+from .current_contract_finance_views import CurrentContractFinanceAPIView
 from .views import (
+    BillingAmendmentRefundObligationCreateAPIView,
     BillingCreditNoteCancelAPIView,
     BillingCreditNoteListCreateAPIView,
     BillingCreditNoteRetrieveAPIView,
     BillingInstallmentAllocateAPIView,
+    BillingInvoiceAmendmentCorrectionAPIView,
+    BillingInvoiceAmendmentCreditNoteAPIView,
     BillingInvoiceCancelAPIView,
     BillingInvoiceCorrectAPIView,
     BillingInvoiceInstallmentCreateAPIView,
@@ -15,6 +19,11 @@ from .views import (
 )
 
 urlpatterns = [
+    path(
+        "contract-finance/<str:scope>/<uuid:dossier_id>/",
+        CurrentContractFinanceAPIView.as_view(),
+        name="billing-current-contract-finance",
+    ),
     path("invoices/", BillingInvoiceListAPIView.as_view(), name="billing-invoice-list"),
     path(
         "invoices/<uuid:id>/",
@@ -65,5 +74,20 @@ urlpatterns = [
         "invoices/<uuid:id>/credit-notes/<uuid:credit_note_id>/cancel/",
         BillingCreditNoteCancelAPIView.as_view(),
         name="billing-invoice-credit-note-cancel",
+    ),
+    path(
+        "amendment-refund-obligations/",
+        BillingAmendmentRefundObligationCreateAPIView.as_view(),
+        name="billing-amendment-refund-obligation-create",
+    ),
+    path(
+        "invoices/<uuid:id>/amendment-credit-notes/",
+        BillingInvoiceAmendmentCreditNoteAPIView.as_view(),
+        name="billing-invoice-amendment-credit-note",
+    ),
+    path(
+        "invoices/<uuid:id>/amendment-correction/",
+        BillingInvoiceAmendmentCorrectionAPIView.as_view(),
+        name="billing-invoice-amendment-correction",
     ),
 ]

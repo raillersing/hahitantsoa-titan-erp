@@ -1,3 +1,4 @@
+from django.core.exceptions import ObjectDoesNotExist
 from django.http import Http404
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import generics, status
@@ -10,9 +11,17 @@ from apps.identity.permissions import (
 )
 from apps.payments.models import Payment
 
+from .amendment_settlement import (
+    create_amendment_refund_obligation,
+    issue_amendment_credit_note,
+    issue_amendment_invoice_correction,
+)
 from .models import BillingRefundObligation
 from .permissions import IsAuthenticatedBillingBoundary
 from .serializers import (
+    AmendmentCreditNoteIssueSerializer,
+    AmendmentInvoiceCorrectionSerializer,
+    AmendmentRefundObligationCreateSerializer,
     BillingCreditNoteIssueSerializer,
     BillingCreditNoteSerializer,
     BillingInstallmentAllocateSerializer,
@@ -305,7 +314,7 @@ class BillingInvoiceCorrectAPIView(APIView):
 
 class BillingRefundObligationExecuteAPIView(APIView):
     http_method_names = ["post", "head", "options"]
-    permission_classes = [HasReservationSensitiveAccess]
+    permission_classes = [HasFinancialOperationAccess]
 
     @extend_schema(
         request=BillingRefundObligationExecuteSerializer,
@@ -324,6 +333,12 @@ class BillingRefundObligationExecuteAPIView(APIView):
                 "invoice",
                 "invoice__reservation_draft",
                 "invoice__reservation_draft__customer",
+                "invoice__hahitantsoa_event_draft",
+                "reservation_draft",
+                "reservation_draft__customer",
+                "hahitantsoa_event_draft",
+                "hahitantsoa_event_draft__customer",
+                "contract_revision_application",
                 "document_instance",
                 "executed_by",
             )
@@ -456,5 +471,110 @@ class BillingCreditNoteCancelAPIView(APIView):
 
         return Response(
             BillingCreditNoteSerializer(cancelled_note).data,
+            status=status.HTTP_200_OK,
+        )
+
+
+class BillingAmendmentRefundObligationCreateAPIView(APIView):
+    http_method_names = ["post", "head", "options"]
+    permission_classes = [HasFinancialOperationAccess]
+
+    def post(self, request):
+        serializer = AmendmentRefundObligationCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            obligation = create_amendment_refund_obligation(
+                scope=serializer.validated_data["scope"],
+                dossier_id=serializer.validated_data["dossier_id"],
+                application_id=serializer.validated_data["application_id"],
+                actor=request.user,
+                notes=serializer.validated_data.get("notes", ""),
+            )
+        except ObjectDoesNotExist as error:
+            raise Http404("Dossier not found.") from error
+        except BillingLifecycleError as error:
+            return Response(
+                {"detail": str(error), "code": error.code},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(
+            BillingRefundObligationSerializer(obligation).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class BillingInvoiceAmendmentCreditNoteAPIView(APIView):
+    http_method_names = ["post", "head", "options"]
+    permission_classes = [HasFinancialOperationAccess]
+
+    def post(self, request, id):
+        serializer = AmendmentCreditNoteIssueSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        if not active_billing_invoices().filter(id=id).exists():
+            raise Http404("Billing invoice not found.")
+        try:
+            credit_note = issue_amendment_credit_note(
+                invoice_id=id,
+                application_id=serializer.validated_data["application_id"],
+                actor=request.user,
+                reason=serializer.validated_data.get("reason", ""),
+                notes=serializer.validated_data.get("notes", ""),
+            )
+        except ObjectDoesNotExist as error:
+            raise Http404("Billing invoice not found.") from error
+        except BillingLifecycleError as error:
+            return Response(
+                {"detail": str(error), "code": error.code},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(
+            BillingCreditNoteSerializer(credit_note).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class BillingInvoiceAmendmentCorrectionAPIView(APIView):
+    http_method_names = ["post", "head", "options"]
+    permission_classes = [HasFinancialOperationAccess]
+
+    def post(self, request, id):
+        serializer = AmendmentInvoiceCorrectionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        if not active_billing_invoices().filter(id=id).exists():
+            raise Http404("Billing invoice not found.")
+        try:
+            result = issue_amendment_invoice_correction(
+                invoice_id=id,
+                application_id=serializer.validated_data["application_id"],
+                actor=request.user,
+                reason=serializer.validated_data.get("reason", ""),
+                notes=serializer.validated_data.get("notes", ""),
+            )
+        except ObjectDoesNotExist as error:
+            raise Http404("Billing invoice not found.") from error
+        except BillingLifecycleError as error:
+            return Response(
+                {"detail": str(error), "code": error.code},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(
+            {
+                "direction": result.direction,
+                "credit_note": (
+                    BillingCreditNoteSerializer(result.credit_note).data
+                    if result.credit_note is not None
+                    else None
+                ),
+                "refund_obligation": (
+                    BillingRefundObligationSerializer(result.refund_obligation).data
+                    if result.refund_obligation is not None
+                    else None
+                ),
+                "correction_invoice": (
+                    BillingInvoiceSerializer(result.correction_invoice).data
+                    if result.correction_invoice is not None
+                    else None
+                ),
+            },
             status=status.HTTP_200_OK,
         )

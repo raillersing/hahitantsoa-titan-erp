@@ -28,6 +28,7 @@ export type ProformaHistorySummary = {
   versions: ProformaVersionItem[]; // chronological: v1, v2, v3...
   currentOfficialVersion: ProformaVersionItem | null;
   latestVersion: ProformaVersionItem | null;
+  latestUsableVersion: ProformaVersionItem | null;
   hasPendingAmendment: boolean;
   totalVersionsCount: number;
 };
@@ -43,6 +44,7 @@ export type BuildProformaHistoryParams = {
   documentInstances: DocumentInstance[];
   isConfirmed: boolean;
   confirmedAt?: string | null;
+  requireKnownConfirmationTime?: boolean;
   amendments?: AmendmentRecord[];
   publicReference?: string;
   defaultReferencePrefix?: string;
@@ -56,6 +58,7 @@ export function buildProformaVersionHistory({
   documentInstances,
   isConfirmed,
   confirmedAt,
+  requireKnownConfirmationTime = false,
   amendments = [],
   publicReference = "",
   defaultReferencePrefix = "PF",
@@ -86,39 +89,49 @@ export function buildProformaVersionHistory({
       versions: [],
       currentOfficialVersion: null,
       latestVersion: null,
+      latestUsableVersion: null,
       hasPendingAmendment: false,
       totalVersionsCount: 0,
     };
   }
 
-  // Active confirmed amendments (sorted by sequence ascending)
-  const confirmedAmendments = amendments
-    .filter((a) => a.applied_at || a.status === "applied" || a.status === "confirmed")
-    .sort((a, b) => (a.amendment_sequence || 0) - (b.amendment_sequence || 0));
-
-  const maxConfirmedAmendmentSequence =
-    confirmedAmendments.length > 0
-      ? Math.max(...confirmedAmendments.map((a) => a.amendment_sequence || 0))
-      : 0;
+  // Require evidence for the exact sequence; a later application does not prove a missing one.
+  const confirmedAmendmentSequences = new Set(
+    amendments
+      .filter((a) => a.applied_at || a.status === "applied" || a.status === "confirmed")
+      .map((a) => a.amendment_sequence)
+      .filter((sequence): sequence is number =>
+        typeof sequence === "number" && Number.isSafeInteger(sequence) && sequence > 0,
+      ),
+  );
 
   // 3. Classify each version
   const items: ProformaVersionItem[] = [];
 
-  // Determine the index of the proforma version confirmed by the initial contract
-  // It is the latest non-voided proforma created before or at confirmation,
-  // or before any post-confirmation amendment was started.
+  // Prefer the conversion source of the accepted initial contract.
+  // Older dossiers without a recorded source retain the date-based fallback.
+  const initialContracts = documentInstances.filter((doc) =>
+    ["titan.material_contract.v1", "hahitantsoa.contract.v1"].includes(doc.template_key)
+    && (doc.status === "generated" || doc.status === "issued" || doc.contract_revision?.state === "superseded")
+    && (!doc.contract_revision || (doc.contract_revision.revision === 1
+      && ["effective", "superseded"].includes(doc.contract_revision.state))),
+  );
+  const sourceId = initialContracts.length === 1
+    ? /^Converted from proforma ([^\s]+)$/.exec(initialContracts[0].notes ?? "")?.[1]
+    : undefined;
+  const hasBoundInitialContract = initialContracts.some((doc) => Boolean(doc.contract_revision));
   let initialContractProformaIndex = -1;
   if (isConfirmed) {
-    const confirmTime = confirmedAt ? new Date(confirmedAt).getTime() : Infinity;
+    const confirmTime = confirmedAt ? new Date(confirmedAt).getTime() : requireKnownConfirmationTime ? Number.NaN : Infinity;
     for (let idx = 0; idx < proformaDocs.length; idx++) {
       const doc = proformaDocs[idx];
-      if (doc.status === "voided") continue;
+      if (doc.status !== "generated" && doc.status !== "issued") continue;
       const docTime = new Date(doc.created_at || doc.prepared_at || 0).getTime();
       if (doc.amendment_sequence) {
         // Explicitly linked to an amendment, not the initial contract
         continue;
       }
-      if (docTime <= confirmTime || initialContractProformaIndex === -1) {
+      if (sourceId ? doc.id === sourceId : !hasBoundInitialContract && docTime <= confirmTime) {
         initialContractProformaIndex = idx;
       }
     }
@@ -126,6 +139,7 @@ export function buildProformaVersionHistory({
 
   // Find the latest official amendment sequence that has a corresponding proforma
   let latestOfficialIndex = -1;
+  let latestOfficialSequence = 0;
 
   for (let idx = 0; idx < proformaDocs.length; idx++) {
     const doc = proformaDocs[idx];
@@ -179,7 +193,7 @@ export function buildProformaVersionHistory({
     const docAmendmentSeq = doc.amendment_sequence ?? null;
 
     if (docAmendmentSeq !== null && docAmendmentSeq > 0) {
-      if (docAmendmentSeq <= maxConfirmedAmendmentSequence) {
+      if (confirmedAmendmentSequences.has(docAmendmentSeq) && (doc.status === "issued" || doc.status === "generated")) {
         // Confirmed via amendment
         items.push({
           id: doc.id,
@@ -195,7 +209,11 @@ export function buildProformaVersionHistory({
           amendmentSequence: docAmendmentSeq,
           instance: doc,
         });
-        latestOfficialIndex = idx;
+        // Prefer the highest applied sequence, even when an older document was regenerated later.
+        if (docAmendmentSeq >= latestOfficialSequence) {
+          latestOfficialSequence = docAmendmentSeq;
+          latestOfficialIndex = idx;
+        }
       } else {
         // Has an amendment sequence that is not yet confirmed
         items.push({
@@ -273,8 +291,9 @@ export function buildProformaVersionHistory({
   // and any previous official versions (like initial contract or older amendments) are archived.
   let currentOfficial: ProformaVersionItem | null = null;
   if (latestOfficialIndex >= 0 && latestOfficialIndex < items.length) {
-    // Mark previous official versions as archived
-    for (let i = 0; i < latestOfficialIndex; i++) {
+    // Archive all other official candidates, including late regenerations of older sequences.
+    for (let i = 0; i < items.length; i++) {
+      if (i === latestOfficialIndex) continue;
       if (
         items[i].statusCode === "official_contract" ||
         items[i].statusCode === "official_amendment"
@@ -293,6 +312,7 @@ export function buildProformaVersionHistory({
   }
 
   const latest = items.length > 0 ? items[items.length - 1] : null;
+  const latestUsable = [...items].reverse().find((item) => item.instance.status === "issued" || item.instance.status === "generated") ?? null;
   const hasPending = items.some((item) => item.statusCode === "pending_amendment");
 
   return {
@@ -300,6 +320,7 @@ export function buildProformaVersionHistory({
     versions: items,
     currentOfficialVersion: currentOfficial,
     latestVersion: latest,
+    latestUsableVersion: latestUsable,
     hasPendingAmendment: hasPending,
     totalVersionsCount: items.length,
   };

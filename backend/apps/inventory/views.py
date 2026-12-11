@@ -15,6 +15,7 @@ from apps.identity.permissions import (
 from apps.inventory.models import (
     InventoryDamageLossExcessReceivable,
     InventoryItem,
+    InventoryStockMovementType,
     InventoryStorageLocation,
 )
 from apps.inventory.serializers import (
@@ -244,6 +245,15 @@ class InventoryStockMovementListCreateAPIView(generics.ListCreateAPIView):
     def post(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        movement_type = serializer.validated_data["movement_type"]
+        if movement_type == InventoryStockMovementType.OUTBOUND_DELIVERY:
+            return Response(
+                {
+                    "detail": "Utilisez le circuit de livraison pour une sortie client.",
+                    "code": "stock_issue_requires_delivery_workflow",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         try:
             movement = create_inventory_stock_movement(
                 actor=request.user,

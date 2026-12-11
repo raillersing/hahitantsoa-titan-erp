@@ -6,6 +6,7 @@ import pytest
 from django.core.files.storage import FileSystemStorage
 from django.test import Client
 from django.utils import timezone
+from document_gate_fixtures import prepare_paid_dossier
 
 import apps.documents.runtime as runtime_module
 from apps.customers.models import Customer
@@ -130,6 +131,92 @@ def test_hahitantsoa_event_draft_document_list_create_and_generate(authenticated
     assert generated_payload["storage_path"].endswith(".html")
 
 
+@pytest.mark.parametrize("template_key", ["hahitantsoa.invoice.v1", "hahitantsoa.delivery_note.v1"])
+def test_final_document_preview_rejects_unconfirmed_dossier(authenticated_client, template_key):
+    draft = _event_draft(user=authenticated_client.test_user)
+    response = authenticated_client.get(_document_preview_url(draft.id, template_key))
+    assert response.status_code == 400
+    assert response.json()["code"] == "document_requires_confirmed_reservation"
+    assert not draft.document_instances.exists()
+
+
+@pytest.mark.parametrize(
+    ("state", "expected_code"),
+    [
+        ("draft", "document_requires_confirmed_reservation"),
+        ("unpaid", "document_requires_full_payment"),
+        ("paid", None),
+    ],
+)
+def test_hahitantsoa_final_invoice_create_api_respects_payment_gate(
+    authenticated_client, state, expected_code
+):
+    from decimal import Decimal
+
+    from django.contrib.auth.models import Group
+
+    from apps.payments.models import Payment
+    from apps.payments.services import confirm_payment
+
+    actor = authenticated_client.test_user
+    group, _ = Group.objects.get_or_create(name="reservation_sensitive_operator")
+    actor.groups.add(group)
+    draft = _event_draft(user=actor)
+    if state != "draft":
+        now = timezone.now()
+        HahitantsoaEventDraft.objects.filter(pk=draft.pk).update(
+            status="confirmed",
+            contract_signed_at=now,
+            contract_signed_by=actor,
+            required_deposit_received_at=now,
+            required_deposit_received_by=actor,
+            confirmed_at=now,
+            confirmed_by=actor,
+        )
+    draft.total_amount = Decimal("100.00")
+    draft.space_rental_amount = Decimal("100.00")
+    draft.save(update_fields=["total_amount", "space_rental_amount"])
+    draft.refresh_from_db()
+    if state == "paid":
+        payment = Payment.objects.create(
+            hahitantsoa_event_draft=draft,
+            payment_kind="balance",
+            payment_method="cash",
+            payment_status="pending",
+            amount=draft.total_amount,
+        )
+        confirmed = confirm_payment(payment=payment, actor=actor).payment
+        assert confirmed.receipt_document_id is not None
+        assert confirmed.payment_status == "confirmed"
+
+    response = authenticated_client.post(
+        _documents_url(draft.id),
+        data={"template_key": "hahitantsoa.invoice.v1"},
+        content_type="application/json",
+    )
+    if expected_code:
+        assert response.status_code == 400
+        assert response.json()["code"] == expected_code
+        assert not draft.document_instances.exists()
+        return
+
+    assert response.status_code == 201, response.json()
+    payload = response.json()
+    assert payload["template_key"] == "hahitantsoa.invoice.v1"
+    assert payload["hahitantsoa_event_draft"] == str(draft.id)
+    assert payload["reservation_draft"] is None
+    html_response = authenticated_client.post(_document_generate_url(draft.id, payload["id"]))
+    assert html_response.status_code == 200
+    pdf = authenticated_client.post(_document_generate_pdf_url(draft.id, payload["id"]))
+    assert pdf.status_code == 200, pdf.json()
+    detail = authenticated_client.get(_document_detail_url(draft.id, payload["id"]))
+    assert detail.status_code == 200
+    assert detail.json()["pdf_generated_at"]
+    assert detail.json()["pdf_storage_path"]
+    assert detail.json()["pdf_content_checksum"]
+    assert draft.payments.count() == 1
+
+
 def test_hahitantsoa_document_preview_uses_live_draft_data_without_creating_instance(
     authenticated_client,
 ) -> None:
@@ -139,6 +226,7 @@ def test_hahitantsoa_document_preview_uses_live_draft_data_without_creating_inst
 
     assert response.status_code == 200
     assert response["Content-Type"].startswith("text/html")
+    assert response["Cache-Control"] == "private, no-store, no-transform"
     rendered_html = response.content.decode()
     assert "Hahitantsoa docs customer" in rendered_html
     assert "Shared speaker" in rendered_html
@@ -199,6 +287,7 @@ def test_hahitantsoa_delivery_pdf_emits_checklist_once(authenticated_client) -> 
     group, _ = Group.objects.get_or_create(name="reservation_sensitive_operator")
     authenticated_client.test_user.groups.add(group)
     draft = _event_draft(user=authenticated_client.test_user)
+    prepare_paid_dossier(draft, actor=authenticated_client.test_user, invoice=True)
     create_response = authenticated_client.post(
         _documents_url(draft.id),
         data={"template_key": "hahitantsoa.delivery_note.v1"},

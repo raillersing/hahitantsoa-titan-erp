@@ -6,6 +6,10 @@ from django.utils.text import get_valid_filename
 from rest_framework import serializers
 
 from apps.customers.models import Customer
+from apps.documents.contract_workflow import (
+    contract_document_projection,
+    operational_document_binding,
+)
 from apps.documents.models import (
     DocumentInstance,
     DocumentTemplate,
@@ -92,6 +96,18 @@ class TitanProformaDraftPreviewSerializer(serializers.Serializer):
 
 class DocumentInstanceSerializer(serializers.ModelSerializer):
     contract_warnings = serializers.SerializerMethodField()
+    contract_revision = serializers.SerializerMethodField()
+    operational_contract_binding = serializers.SerializerMethodField()
+
+    def get_operational_contract_binding(self, instance: DocumentInstance) -> dict | None:
+        if not hasattr(self, "_operational_binding_cache"):
+            self._operational_binding_cache = {}
+        return operational_document_binding(instance, self._operational_binding_cache)
+
+    def get_contract_revision(self, instance: DocumentInstance) -> dict | None:
+        if not hasattr(self, "_contract_projection_cache"):
+            self._contract_projection_cache = {}
+        return contract_document_projection(instance, self._contract_projection_cache)
 
     def get_contract_warnings(self, instance: DocumentInstance) -> list[dict[str, str]]:
         return get_document_instance_contract_warnings(document_instance=instance)
@@ -166,6 +182,8 @@ class DocumentInstanceSerializer(serializers.ModelSerializer):
             "amendment_sequence",
             "amendment_source_document_id",
             "contract_warnings",
+            "contract_revision",
+            "operational_contract_binding",
             "created_at",
             "updated_at",
         )
@@ -194,6 +212,9 @@ class DocumentInstanceListSerializer(serializers.ModelSerializer):
             "customer_email",
             "customer_phone",
             "status",
+            "issued_at",
+            "valid_until",
+            "pdf_generated_at",
             "created_at",
             "updated_at",
             "reservation_draft_id",
@@ -423,3 +444,23 @@ class DocumentTemplateVersionSerializer(serializers.ModelSerializer):
             "created_at",
         )
         read_only_fields = ("id", "created_at")
+
+
+class UploadedAttachmentLibrarySerializer(UploadedAttachmentSerializer):
+    customer_name = serializers.SerializerMethodField()
+    dossier_reference = serializers.SerializerMethodField()
+
+    def get_customer_name(self, obj):
+        customer = obj.customer
+        if customer is None and obj.reservation_draft_id:
+            customer = obj.reservation_draft.customer
+        if customer is None and obj.hahitantsoa_event_draft_id:
+            customer = obj.hahitantsoa_event_draft.customer
+        return customer.display_name if customer else ""
+
+    def get_dossier_reference(self, obj):
+        draft = obj.reservation_draft or obj.hahitantsoa_event_draft
+        return draft.public_reference if draft else ""
+
+    class Meta(UploadedAttachmentSerializer.Meta):
+        fields = UploadedAttachmentSerializer.Meta.fields + ("customer_name", "dossier_reference")

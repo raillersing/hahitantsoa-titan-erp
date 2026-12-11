@@ -115,12 +115,15 @@ class DocumentGenerationResult:
     document_instance: DocumentInstance
     html_content: str
     content_checksum: str
+    contract_render_capture: dict | None = None
 
 
-def _reservation_document_context(*, document_instance: DocumentInstance):
+def _reservation_document_context(*, document_instance: DocumentInstance, candidate=None):
+    draft = document_instance.reservation_draft if candidate is None else candidate.draft
     context = build_reservation_draft_commercial_document_context(
-        reservation_draft=document_instance.reservation_draft,
+        reservation_draft=draft,
         template_key=document_instance.template_key,
+        selected_lines=None if candidate is None else candidate.lines,
     )
     contact_points = tuple(
         CommercialDocumentCustomerContactPointContext(
@@ -282,9 +285,11 @@ def _resolve_invoice_reference(document_instance: DocumentInstance) -> str:
 
 
 def _build_hahitantsoa_contract_runtime_context(
-    *, document_instance: DocumentInstance
+    *, document_instance: DocumentInstance, candidate=None
 ) -> dict[str, object]:
-    linked_event_draft = document_instance.hahitantsoa_event_draft
+    linked_event_draft = (
+        document_instance.hahitantsoa_event_draft if candidate is None else candidate.draft
+    )
     from apps.hahitantsoa.commercial_terms import (
         get_hahitantsoa_commercial_terms,
         get_hahitantsoa_contract_article_3_access_text,
@@ -297,9 +302,12 @@ def _build_hahitantsoa_contract_runtime_context(
         linked_event_draft.lines.filter(is_deleted=False)
         .select_related("inventory_item", "event_draft__customer")
         .order_by("created_at", "id")
+        if candidate is None
+        else candidate.lines
     )
     material_lines = tuple(
         {
+            "inventory_item_id": str(line.inventory_item.pk),
             "inventory_item_name": line.inventory_item.name,
             "inventory_item_kind": line.inventory_item.kind,
             "quantity": line.quantity,
@@ -465,6 +473,7 @@ def _build_hahitantsoa_contract_runtime_context(
             ),
             "space_rental_amount": _format_ariary_amount(linked_event_draft.space_rental_amount),
             "total_amount": _format_ariary_amount(calculated_total),
+            "invoice_amount_decimal": calculated_total,
             "sub_total": _format_ariary_amount(calculated_total),
             "discount": "0,00",
             "total_amount_in_words": format_ariary_amount_in_words(calculated_total),
@@ -743,17 +752,161 @@ def store_document_html_artifact(
     return path
 
 
+def _complementary_delivery_context(document_instance, context):
+    """Render only the item lines of an explicitly linked complementary dispatch."""
+    if document_instance.template_key not in {
+        "titan.delivery_note.v1",
+        "hahitantsoa.delivery_note.v1",
+    }:
+        return context
+
+    from apps.logistics.models import LogisticsAmendmentCorrectionKind
+
+    events = list(
+        document_instance.logistics_events.filter(
+            correction_kind=LogisticsAmendmentCorrectionKind.COMPLEMENTARY_OUTBOUND
+        )[:2]
+    )
+    if not events:
+        return context
+    if len(events) != 1:
+        raise DocumentRuntimeGenerationError(
+            "Ambiguous complementary delivery document.",
+            code="invalid_complementary_delivery_context",
+        )
+    event = events[0]
+    if (
+        event.reservation_draft_id != document_instance.reservation_draft_id
+        or event.hahitantsoa_event_draft_id != document_instance.hahitantsoa_event_draft_id
+        or event.contract_revision_application_id is None
+        or event.contract_revision_application_id
+        != document_instance.effective_contract_application_id
+        or event.operation != "outbound"
+        or event.status != "completed"
+        or document_instance.status != DocumentInstanceStatus.PREPARED
+    ):
+        raise DocumentRuntimeGenerationError(
+            "Invalid or previously generated complementary delivery document.",
+            code="invalid_complementary_delivery_context",
+        )
+    rows = list(event.item_lines.select_related("inventory_item").order_by("pk"))
+    if (
+        not rows
+        or any(row.quantity <= 0 for row in rows)
+        or len({row.inventory_item_id for row in rows}) != len(rows)
+    ):
+        raise DocumentRuntimeGenerationError(
+            "Complementary delivery requires distinct items with positive quantities.",
+            code="invalid_complementary_delivery_context",
+        )
+    if document_instance.template_key == "titan.delivery_note.v1":
+        draft_context = context.reservation_draft
+        by_item = {line.inventory_item_id: line for line in draft_context.lines}
+        if any(
+            row.inventory_item_id not in by_item
+            or row.quantity > by_item[row.inventory_item_id].quantity
+            for row in rows
+        ):
+            raise DocumentRuntimeGenerationError(
+                "Complementary delivery exceeds the effective contract item scope.",
+                code="invalid_complementary_delivery_context",
+            )
+        lines = tuple(
+            replace(
+                by_item[row.inventory_item_id],
+                quantity=row.quantity,
+                total_amount=by_item[row.inventory_item_id].unit_rental_price * row.quantity,
+                notes="",
+            )
+            for row in rows
+        )
+        return replace(context, reservation_draft=replace(draft_context, lines=lines))
+
+    by_item = {
+        line["inventory_item_id"]: line
+        for line in context["event_draft"]["lines"]
+        if "inventory_item_id" in line
+    }
+    if any(
+        str(row.inventory_item_id) not in by_item
+        or row.quantity > by_item[str(row.inventory_item_id)]["quantity"]
+        for row in rows
+    ):
+        raise DocumentRuntimeGenerationError(
+            "Complementary delivery exceeds the effective contract item scope.",
+            code="invalid_complementary_delivery_context",
+        )
+    lines = tuple(
+        {
+            "inventory_item_name": by_item[str(row.inventory_item_id)]["inventory_item_name"],
+            "quantity": row.quantity,
+            "notes": "",
+            "sub_items": (),
+        }
+        for row in rows
+    )
+    return {**context, "event_draft": {**context["event_draft"], "lines": lines}}
+
+
 @transaction.atomic
 def generate_document_instance_html(
     *,
     document_instance: DocumentInstance,
     actor: object | None = None,
     force: bool = False,
+    capture_contract_revision: bool = False,
+    contract_candidate=None,
 ) -> DocumentGenerationResult:
+    if not capture_contract_revision:
+        from apps.documents.contract_workflow import (
+            lock_contract_generation_owner,
+            requires_bound_contract_generation,
+        )
+        from apps.documents.operational_revision import lock_operational_document_revision
+
+        owner = lock_contract_generation_owner(document_instance)
+        effective = lock_operational_document_revision(document_instance)
+        if effective is not None:
+            document_instance = DocumentInstance.objects.select_for_update().get(
+                pk=document_instance.pk
+            )
+        if (
+            effective is not None
+            and document_instance.effective_contract_application_id != effective.pk
+        ):
+            raise DocumentRuntimeGenerationError(
+                "Le document appartient à une ancienne version contractuelle.",
+                code="stale_operational_document_revision",
+            )
+        if requires_bound_contract_generation(document_instance, owner):
+            raise DocumentRuntimeGenerationError(
+                "Le contrat doit être généré par le parcours versionné.",
+                code="bound_contract_generation_required",
+            )
+    if contract_candidate is not None:
+        owner_by_template = {
+            "titan.material_amendment.v1": document_instance.reservation_draft_id,
+            "hahitantsoa.contract_amendment.v1": document_instance.hahitantsoa_event_draft_id,
+        }
+        if (
+            not capture_contract_revision
+            or force
+            or owner_by_template.get(document_instance.template_key) != contract_candidate.draft.pk
+        ):
+            raise ValueError("Candidate rendering is restricted to a new bound amendment.")
     if document_instance.template_key == "hahitantsoa.house_rules.v1":
         raise DocumentRuntimeGenerationError(
             "The Hahitantsoa house rules are not generated as a document template.",
             code="house_rules_document_generation_disabled",
+        )
+    if (
+        document_instance.template_key in {"titan.invoice.v1", "hahitantsoa.invoice.v1"}
+        and document_instance.invoice_amount_snapshot is not None
+        and document_instance.pdf_generated_at is not None
+    ):
+        raise DocumentRuntimeGenerationError(
+            "An issued final invoice cannot be overwritten; preserve the original artifact.",
+            code="issued_final_invoice_immutable",
         )
     if not force and document_instance.status != DocumentInstanceStatus.PREPARED:
         raise DocumentRuntimeGenerationError(
@@ -920,7 +1073,9 @@ def generate_document_instance_html(
                 "Hahitantsoa document is not linked to an event draft source.",
                 code="hahitantsoa_event_draft_not_found",
             )
-        context = _build_hahitantsoa_contract_runtime_context(document_instance=document_instance)
+        context = _build_hahitantsoa_contract_runtime_context(
+            document_instance=document_instance, candidate=contract_candidate
+        )
         template_path = {
             "hahitantsoa.contract.v1": "documents/hahitantsoa_contract.html",
             "hahitantsoa.contract_amendment.v1": "documents/hahitantsoa_contract_amendment.html",
@@ -998,8 +1153,12 @@ def generate_document_instance_html(
             context = _reservation_document_context(document_instance=document_instance)
         template_path = resolve_document_template_path(document_instance.template_key)
     else:
-        context = _reservation_document_context(document_instance=document_instance)
+        context = _reservation_document_context(
+            document_instance=document_instance, candidate=contract_candidate
+        )
         template_path = context.template.template_path
+
+    context = _complementary_delivery_context(document_instance, context)
 
     canonical_template_path = resolve_document_template_path(document_instance.template_key)
     if canonical_template_path is not None:
@@ -1024,8 +1183,26 @@ def generate_document_instance_html(
             "invoice_reference": _resolve_invoice_reference(document_instance),
         },
     }
+    render_capture = None
+    if capture_contract_revision:
+        from apps.documents.contract_revision_render import (
+            capture_render_input,
+            capture_render_output,
+        )
+
+        if force:
+            raise ValueError("Cannot capture a forced contract regeneration.")
+        render_capture = capture_render_input(
+            document=document_instance,
+            template_path=template_path,
+            render_context=render_context,
+        )
     # ponytail: the registry owns the single approved renderer for each workflow document.
     html_content = render_to_string(template_path, render_context)
+    if capture_contract_revision:
+        render_capture = capture_render_output(
+            render_input=render_capture, html_content=html_content
+        )
 
     if not html_content or not html_content.strip():
         raise DocumentRuntimeGenerationError(
@@ -1059,11 +1236,16 @@ def generate_document_instance_html(
     document_instance.content_checksum = checksum
     document_instance.generated_content_size_bytes = size_bytes
     document_instance.storage_path = storage_path
+    if document_instance.template_key == "titan.invoice.v1":
+        document_instance.invoice_amount_snapshot = Decimal(context.reservation_draft.total_amount)
+    elif document_instance.template_key == "hahitantsoa.invoice.v1":
+        document_instance.invoice_amount_snapshot = context["event_draft"]["invoice_amount_decimal"]
     document_instance.save(
         update_fields=[
             "status",
             "content_checksum",
             "generated_content_size_bytes",
+            "invoice_amount_snapshot",
             "storage_path",
             "updated_at",
         ]
@@ -1073,4 +1255,5 @@ def generate_document_instance_html(
         document_instance=document_instance,
         html_content=html_content,
         content_checksum=checksum,
+        contract_render_capture=render_capture,
     )

@@ -1,7 +1,13 @@
+import ProformaRequestButton from "../components/ProformaRequestButton";
+import { DossierAttachmentsPanel } from "../components/DossierAttachmentsPanel";
+import { hasAppliedRevision, type AppliedRevisionExpectation } from "../syncAppliedRevision";
+import { CurrentContractFinancePanel } from "../components/CurrentContractFinancePanel";
 import { useLiveRefresh, optionalLiveRead } from "../useLiveRefresh";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   cancelHahitantsoaEventDraft,
+  getContractWorkflow,
+  prepareContractAmendment,
   confirmHahitantsoaEventDraft,
   closeHahitantsoaEventDraft,
   createHahitantsoaEventDraftDocumentInstance,
@@ -49,6 +55,8 @@ import { useOptionalAuth } from "../AuthContext";
 import { capabilitiesForUser } from "../capabilities";
 import { ProformaVersionHistoryModal } from "../components/ProformaVersionHistoryModal";
 import { buildProformaVersionHistory } from "../proformaVersionHistory";
+import { hasContractSignature } from "../syncContractEvidence";
+import { formatOperationalRevision, listFiscalDocuments, selectFiscalArtifact } from "../syncFiscalDocuments";
 import {
   DraftConflictResolutionModal,
   type ConflictResolutionTarget,
@@ -340,6 +348,8 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
   // Amendment Studio states (5-step interactive wizard following exact app parcours)
   const [showAmendmentModal, setShowAmendmentModal] = useState(false);
   const [amendmentStep, setAmendmentStep] = useState<1 | 2 | 3 | 4 | 5>(1);
+  const [correctiveAmendment, setCorrectiveAmendment] = useState(false);
+  const amendmentSubmission = useRef(false);
   const [amendmentReason, setAmendmentReason] = useState("");
   const [amendmentReasonSelect, setAmendmentReasonSelect] = useState("");
   const [amendmentApplicant, setAmendmentApplicant] = useState("client");
@@ -600,35 +610,63 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
   useEffect(() => {
     void load();
   }, [load]);
-  useLiveRefresh(async (signal) => {
-    if (!param) return;
-    const current = await getHahitantsoaEventDraft(param, signal);
-    const [nextDocuments, nextPayments, nextPreflight, nextLifecycle, summary, returns, settlements, executions] = await Promise.all([
-      optionalLiveRead(getHahitantsoaEventDraftDocumentInstances(param, signal)),
-      optionalLiveRead(getHahitantsoaEventDraftPayments(param, signal)),
-      optionalLiveRead(getHahitantsoaEventDraftConfirmationPreflight(param, signal)),
-      optionalLiveRead(getHahitantsoaEventDraftLifecycle(param, signal)),
-      current.status === "confirmed" ? optionalLiveRead(getHahitantsoaEventDraftCloseoutSummary(param, signal)) : Promise.resolve(null),
-      optionalLiveRead(getReturnOperations(signal)),
-      optionalLiveRead(getDamageLossSettlements(signal)),
-      optionalLiveRead(getDamageLossSettlementExecutions(undefined, signal)),
-    ]);
-    if (signal.aborted) return;
-    const draftReturns = (returns ?? []).filter((item) => item.hahitantsoa_event_draft === param);
-    const returnIds = new Set(draftReturns.map((item) => item.id));
-    const draftSettlements = (settlements ?? []).filter((item) => returnIds.has(item.return_operation));
-    const settlementIds = new Set(draftSettlements.map((item) => item.id));
-    setReturnOperations(draftReturns);
-    setDamageSettlements(draftSettlements);
-    setDamageSettlementExecutions((executions ?? []).filter((item) => settlementIds.has(item.settlement)));
-    setCloseoutSummary(summary);
-    setDraft(current);
-    setDocuments(nextDocuments ?? []);
-    setPayments(nextPayments ?? []);
-    setPreflight(nextPreflight);
-    setLifecycleSummary(nextLifecycle);
-    setLifecycleError(!nextLifecycle);
-  }, param ?? "", Boolean(draft && draft.id === param && !loading));
+  const refreshEpoch = useRef(0);
+  const applicationRefresh = useRef<AbortSignal | null>(null);
+  useEffect(() => () => { refreshEpoch.current++; applicationRefresh.current = null; }, [param]);
+
+  const refreshDossierFacts = async (signal: AbortSignal, strict = false, expected?: AppliedRevisionExpectation) => {
+    if (!param || signal.aborted) return;
+    if (!strict && applicationRefresh.current) return;
+    const epoch = ++refreshEpoch.current;
+    if (strict) applicationRefresh.current = signal;
+    const read = <T,>(request: Promise<T>) => strict ? request : optionalLiveRead(request);
+    try {
+      const revisionBefore = strict ? (await getContractWorkflow("hahitantsoa", param, signal)).effective_revision : null;
+      const current = await getHahitantsoaEventDraft(param, signal);
+      const [nextDocuments, nextPayments, nextPreflight, nextLifecycle, summary, returns, settlements, executions, nextAmendments] = await Promise.all([
+        read(getHahitantsoaEventDraftDocumentInstances(param, signal)),
+        read(getHahitantsoaEventDraftPayments(param, signal)),
+        read(getHahitantsoaEventDraftConfirmationPreflight(param, signal)),
+        read(getHahitantsoaEventDraftLifecycle(param, signal)),
+        current.status === "confirmed" ? optionalLiveRead(getHahitantsoaEventDraftCloseoutSummary(param, signal)) : Promise.resolve(null),
+        optionalLiveRead(getReturnOperations(signal)),
+        optionalLiveRead(getDamageLossSettlements(signal)),
+        optionalLiveRead(getDamageLossSettlementExecutions(undefined, signal)),
+        read(getHahitantsoaEventDraftAmendmentRequests(param, signal)),
+      ]);
+      if (strict) {
+        const latest = await getHahitantsoaEventDraft(param, signal);
+        const revisionAfter = (await getContractWorkflow("hahitantsoa", param, signal)).effective_revision;
+        if (!nextDocuments || current.id !== param || latest.id !== param || !current.updated_at ||
+            current.updated_at !== latest.updated_at ||
+            !hasAppliedRevision(nextDocuments, "hahitantsoa", param, expected, revisionBefore, revisionAfter)) {
+          throw new Error("Révision appliquée ou données du dossier non vérifiables après actualisation.");
+        }
+      }
+      if (signal.aborted || epoch !== refreshEpoch.current) {
+        if (strict) throw new Error("Actualisation remplacée ou annulée.");
+        return;
+      }
+      const draftReturns = (returns ?? []).filter((item) => item.hahitantsoa_event_draft === param);
+      const returnIds = new Set(draftReturns.map((item) => item.id));
+      const draftSettlements = (settlements ?? []).filter((item) => returnIds.has(item.return_operation));
+      const settlementIds = new Set(draftSettlements.map((item) => item.id));
+      setReturnOperations(draftReturns);
+      setDamageSettlements(draftSettlements);
+      setDamageSettlementExecutions((executions ?? []).filter((item) => settlementIds.has(item.settlement)));
+      setCloseoutSummary(summary);
+      setDraft(current);
+      setDocuments(nextDocuments ?? []);
+      setAmendments(nextAmendments ?? []);
+      setPayments(nextPayments ?? []);
+      setPreflight(nextPreflight);
+      setLifecycleSummary(nextLifecycle);
+      setLifecycleError(!nextLifecycle);
+    } finally {
+      if (strict && applicationRefresh.current === signal) applicationRefresh.current = null;
+    }
+  };
+  useLiveRefresh((signal) => refreshDossierFacts(signal), param ?? "", Boolean(draft && draft.id === param && !loading));
 
   const recordDeposit = async () => {
     if (!param) return;
@@ -797,6 +835,10 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
       setError("La facture définitive ne peut être émise tant que le dossier n'est pas intégralement soldé.");
       return;
     }
+    if (templateKey === "hahitantsoa.delivery_note.v1" && (!hasIssuedInvoice || remainingTotalAmount > 0 || (draft?.commercial_status ?? draft?.status) !== "confirmed")) {
+      setError("Le bon de livraison nécessite une réservation confirmée, intégralement soldée et une facture émise.");
+      return;
+    }
     setBusy(`generate-${templateKey}`);
     setError(null);
     setActionNotice(null);
@@ -918,8 +960,8 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
     const fromPayments = payments
       .filter(
         (p) =>
-          p.payment_kind !== "caution" &&
-          (p.payment_status === "confirmed" || p.payment_status === "reconciled" || !p.payment_status),
+          ["deposit", "date_reservation", "balance", "night_security"].includes(p.payment_kind) &&
+          (p.payment_status === "confirmed" || p.payment_status === "reconciled"),
       )
       .reduce((sum, p) => sum + Number(p.amount || 0), 0);
     return fromPayments > 0 ? fromPayments : 0;
@@ -994,6 +1036,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
   const openAmendmentModal = async () => {
     if (!draft) return;
     setModalError(null);
+    setCorrectiveAmendment(false);
     setAmendmentStep(1);
     setAmendmentReason("");
     setAmendmentReasonSelect("");
@@ -1215,6 +1258,8 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
       setAmendmentStep(1);
       return;
     }
+    if (amendmentSubmission.current) return;
+    amendmentSubmission.current = true;
     setBusy("amendment");
     setModalError(null);
     setError(null);
@@ -1293,6 +1338,33 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
       const documentWarnings: string[] = [];
 
       if (draft.status === "confirmed") {
+        const request = {
+          reason: finalReason,
+          notes: fullNotes,
+          changed_event_type: changedEventType,
+          changed_rental_type: backendRentalType,
+          ...(amendmentGuestCount !== (draft.guest_count ?? 1) ? { changed_guest_count: amendmentGuestCount } : {}),
+          ...(amendmentDurationOption !== currentHahitantsoaDurationOption(draft)
+            ? { changed_duration_option: amendmentDurationOption }
+            : {}),
+          changed_space_rental_amount:
+            amendmentVenuePrice > 0 ? amendmentVenuePrice.toFixed(2) : "0.00",
+          changed_venue_name: amendmentVenueName.trim(),
+          changed_location_details: amendmentLocationDetails.trim(),
+          changed_service_notes: combinedServiceNotes,
+          changed_notes: fullNotes,
+        };
+        const workflow = await getContractWorkflow("hahitantsoa", param);
+        if (workflow.amendment_mode === "blocked") {
+          throw new Error("Ce dossier ne permet pas de préparer un avenant dans son état actuel.");
+        }
+        if (workflow.amendment_mode === "versioned") {
+          await prepareContractAmendment("hahitantsoa", param, { request, lines: allLinesInput, ...(correctiveAmendment ? { corrective: true } : {}) });
+          setShowAmendmentModal(false);
+          setActionNotice("Avenant préparé. Joignez le document signé pour le faire examiner.");
+          await load();
+          return;
+        }
         // Confirmed reservation: contract amendment lifecycle
         if (!contractDoc) {
           try {
@@ -1309,21 +1381,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
           }
         }
 
-        const res = await createHahitantsoaEventDraftAmendmentRequest(param, {
-          reason: finalReason,
-          notes: fullNotes,
-          changed_event_type: changedEventType,
-          changed_rental_type: backendRentalType,
-          ...(amendmentDurationOption !== currentHahitantsoaDurationOption(draft)
-            ? { changed_duration_option: amendmentDurationOption }
-            : {}),
-          changed_space_rental_amount:
-            amendmentVenuePrice > 0 ? amendmentVenuePrice.toFixed(2) : "0.00",
-          changed_venue_name: amendmentVenueName.trim(),
-          changed_location_details: amendmentLocationDetails.trim(),
-          changed_service_notes: combinedServiceNotes,
-          changed_notes: fullNotes,
-        });
+        const res = await createHahitantsoaEventDraftAmendmentRequest(param, request);
 
         createdAmendmentId = res?.amendment_request?.id || null;
 
@@ -1341,6 +1399,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
         // Unconfirmed draft (brouillon / devis): direct draft update
         await updateHahitantsoaEventDraft(param, {
           rental_type: backendRentalType,
+          ...(amendmentGuestCount !== (draft.guest_count ?? 1) ? { guest_count: amendmentGuestCount } : {}),
           duration_option: amendmentDurationOption,
           space_rental_amount: amendmentVenuePrice,
           venue_name: amendmentVenueName.trim(),
@@ -1393,6 +1452,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
       setModalError(msg);
       setError(msg);
     } finally {
+      amendmentSubmission.current = false;
       setBusy(null);
     }
   };
@@ -1401,7 +1461,13 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
   const docMap = useMemo(() => {
     const map = new Map<string, DocumentInstance>();
     for (const doc of documents) {
-      map.set(doc.template_key, doc);
+      // A credit note shares the invoice template but is not an invoice.
+      if (doc.status === "voided" || doc.document_type === "credit_note") continue;
+      const previous = map.get(doc.template_key);
+      const rank = (d: DocumentInstance) => d.status === "issued" || d.pdf_storage_path ? 2 : d.status === "generated" ? 1 : 0;
+      if (!previous || rank(doc) > rank(previous) || (rank(doc) === rank(previous) && new Date(doc.created_at).getTime() >= new Date(previous.created_at).getTime())) {
+        map.set(doc.template_key, doc);
+      }
     }
     return map;
   }, [documents]);
@@ -1419,12 +1485,14 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
   const dischargeDoc = docMap.get("hahitantsoa.liability_release.v1");
   const prepSheetDoc = docMap.get("hahitantsoa.preparation_sheet.v1");
   const internalPrepDoc = docMap.get("shared.preparation_sheet.v1");
-  const deliveryNoteDoc = docMap.get("hahitantsoa.delivery_note.v1");
+  const fiscalDocuments = useMemo(() => listFiscalDocuments(documents, "hahitantsoa", param), [documents, param]);
+  const deliveryNoteDoc = selectFiscalArtifact(fiscalDocuments, "delivery_note");
   const returnNoteDoc = docMap.get("shared.return_note.v1");
   const breakageDoc = docMap.get("hahitantsoa.breakage_repair_invoice.v1");
   const refundReceiptDoc = docMap.get("shared.payment_refund_receipt.v1");
   const amendmentDoc = docMap.get("hahitantsoa.contract_amendment.v1");
-  const invoiceDoc = docMap.get("hahitantsoa.invoice.v1");
+  const invoiceDoc = selectFiscalArtifact(fiscalDocuments, "invoice");
+  const hasIssuedInvoice = Boolean(invoiceDoc && (invoiceDoc.status === "issued" || (invoiceDoc.status === "generated" && invoiceDoc.pdf_generated_at && invoiceDoc.pdf_storage_path)));
 
   const standardCautionAmount = cautionAmount;
   const cautionPayment = useMemo(() => {
@@ -1677,7 +1745,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
   };
 
   const contractExists = Boolean(contractDoc && (contractDoc.status === "generated" || contractDoc.status === "issued"));
-  const contractSigned = Boolean(preflight?.prerequisite_status.contract.truth_present || draft?.status === "confirmed");
+  const contractSigned = hasContractSignature(draft?.status, draft?.contract_signed_at, preflight?.prerequisite_status.contract.truth_present);
   const depositConfirmed = Boolean(preflight?.prerequisite_status.deposit.truth_present || draft?.status === "confirmed");
   const availabilityValidated = preflight?.unavailable_line_count === 0;
   const canRecordDeposit = !depositConfirmed && (confirmedDepositAmount === 0 || confirmedDepositAmount < requiredDepositAmount);
@@ -1715,29 +1783,25 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
   const proformaHistory = useMemo(() => {
     return buildProformaVersionHistory({
       documentInstances: documents,
-      isConfirmed:
-        draft?.status === "confirmed" ||
-        contractSigned ||
-        contractExists,
-      confirmedAt: contractDoc?.prepared_at || contractDoc?.created_at,
+      isConfirmed: contractSigned,
+      confirmedAt: draft?.contract_signed_at,
+      requireKnownConfirmationTime: true,
       amendments,
       publicReference: draft?.public_reference || "",
       defaultReferencePrefix: "PF",
     });
   }, [
     documents,
-    draft?.status,
     contractSigned,
-    contractExists,
+    draft?.contract_signed_at,
     draft?.public_reference,
-    contractDoc,
     amendments,
   ]);
 
   const proformaInstance =
     proformaHistory.currentOfficialVersion?.instance ||
-    proformaHistory.latestVersion?.instance ||
-    proformaDoc;
+    proformaHistory.latestUsableVersion?.instance ||
+    (proformaDoc?.status === "generated" || proformaDoc?.status === "issued" ? proformaDoc : undefined);
 
   const handleCreateProformaRevision = async () => {
     if (!param || !draft) return;
@@ -1745,10 +1809,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
     setError(null);
     setActionNotice(null);
     try {
-      const isConfirmed =
-        draft.status === "confirmed" ||
-        contractSigned ||
-        contractExists;
+      const isConfirmed = contractSigned;
       const newDoc = await createHahitantsoaEventDraftDocumentInstance(param, {
         template_key: "hahitantsoa.proforma.v1",
         notes: isConfirmed
@@ -2350,6 +2411,8 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
       )}
 
       {/* ── Lifecycle Timeline ────────────────────────────────────────────── */}
+      {draft && <ProformaRequestButton key={draft.id} domain="hahitantsoa" draftId={draft.id} requestedAt={draft.proforma_requested_at} eligible={(draft.commercial_status ?? draft.status) === "draft"} onRegistered={(updated) => setDraft((current) => current?.id === updated.id ? { ...current, proforma_requested_at: updated.proforma_requested_at, commercial_status: updated.commercial_status } : current)} />}
+
       {(lifecycleSummary || (!canSensitiveWrite && draft)) && (
         <LifecycleTimeline
           summary={lifecycleSummary}
@@ -3031,6 +3094,30 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                 <span className="text-xs font-bold text-slate-600">{documents.length} document(s) enregistré(s)</span>
               </div>
 
+                <DossierAttachmentsPanel key={draft.id} domain="hahitantsoa" dossierId={draft.id} customerId={draft.customer_id} documents={documents} canWrite={canSensitiveWrite} canReplaceInitial={draft.status === "draft" && !draft.contract_signed_at && payments.length === 0} onReplaced={(signal) => refreshDossierFacts(signal)} onApplied={(signal, expected) => refreshDossierFacts(signal, true, expected)} />
+                {caps?.canSensitiveWrite && canWriteFinancials && (
+                  <CurrentContractFinancePanel key={`hahitantsoa:${draft.id}:${draft.updated_at}`} scope="hahitantsoa" dossierId={draft.id} />
+                )}
+                {fiscalDocuments.length > 0 && (
+                  <section aria-label="Historique des pièces financières et logistiques" className="my-3 rounded-xl border border-slate-200 p-3">
+                    <h4 className="text-sm font-semibold">Historique des factures, avoirs et bons de livraison</h4>
+                    <p className="text-xs text-slate-600">Pièces enregistrées, y compris les versions antérieures. Le statut documentaire ne prouve ni le règlement ni la validité comptable.</p>
+                    <ul className="mt-2 space-y-2">
+                      {fiscalDocuments.map((doc) => {
+                        const label = doc.document_type === "credit_note" ? "Avoir" : doc.document_type === "invoice" ? "Facture" : "Bon de livraison";
+                        const status = doc.status === "voided" ? "Annulé (document)" : doc.status === "prepared" ? "Préparé" : doc.status === "issued" ? "Émis" : "Généré";
+                        return (
+                          <li key={doc.id} className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span>{label} — {doc.document_reference || doc.id} · {status} · {formatOperationalRevision(doc)}</span>
+                            {(doc.status === "generated" || doc.status === "issued") && (
+                              <button type="button" className="underline text-indigo-700" onClick={() => setPreviewModal({ title: label + " — " + (doc.document_reference || doc.id), documentInstanceId: doc.id, templateKey: doc.template_key })}>Consulter la pièce</button>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </section>
+                )}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 {/* Proforma */}
                 <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 flex flex-col justify-between">
@@ -3044,7 +3131,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                           <span className="text-[11px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
                             {proformaHistory.currentOfficialVersion
                               ? `${proformaHistory.currentOfficialVersion.versionLabel} (Officiel)`
-                              : proformaHistory.latestVersion?.versionLabel || "v1"}
+                              : proformaHistory.latestUsableVersion?.versionLabel || "v1"}
                           </span>
                         )}
                       </div>
@@ -3087,7 +3174,10 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                       </div>
                     )}
 
-                    {(contractSigned || contractDoc || draft.status === "confirmed") && (
+                    {contractSigned && !proformaHistory.currentOfficialVersion && (
+                      <p role="status" className="text-xs text-amber-700">Contrat appliqué — version officielle du proforma non identifiable.</p>
+                    )}
+                    {contractSigned && proformaHistory.currentOfficialVersion && (
                       <div className="pt-2 border-t border-slate-200 mt-2 space-y-1.5">
                         <div className="flex items-center justify-between">
                           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800">
@@ -3097,9 +3187,9 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                               <span className="ml-0.5 opacity-90">({proformaHistory.currentOfficialVersion.versionLabel})</span>
                             )}
                           </span>
-                          {contractSigned && contractDoc?.prepared_at && (
+                          {contractSigned && draft.contract_signed_at && (
                             <span className="text-[11px] text-slate-500 font-medium">
-                              Signé le {formatDateFr(contractDoc.prepared_at)}
+                              Signé le {formatDateFr(draft.contract_signed_at)}
                             </span>
                           )}
                         </div>
@@ -3116,7 +3206,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                     <button
                       type="button"
                       onClick={() => setPreviewModal({
-                        title: `Proforma / Devis Hahitantsoa — ${proformaHistory.currentOfficialVersion?.versionLabel || proformaHistory.latestVersion?.versionLabel || "v1"}`,
+                        title: `Proforma / Devis Hahitantsoa — ${proformaHistory.currentOfficialVersion?.versionLabel || proformaHistory.latestUsableVersion?.versionLabel || "v1"}`,
                         documentInstanceId: proformaInstance?.id || null,
                         templateKey: "hahitantsoa.proforma.v1",
                         type: "proforma",
@@ -3267,6 +3357,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                   <div className="mt-4 pt-3 border-t border-slate-200 flex items-center gap-2">
                     <button
                       type="button"
+                      disabled={remainingTotalAmount > 0 && !hasIssuedInvoice}
                       onClick={() => setPreviewModal({
                         title: "Facture Officielle Hahitantsoa",
                         documentInstanceId: invoiceDoc?.id,
@@ -3416,6 +3507,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                   <div className="mt-4 pt-3 border-t border-slate-200 flex items-center gap-2">
                     <button
                       type="button"
+                      disabled={!hasIssuedInvoice && !deliveryNoteDoc}
                       onClick={() => setPreviewModal({
                         title: "Bon de Livraison Hahitantsoa",
                         documentInstanceId: deliveryNoteDoc?.id,
@@ -3430,7 +3522,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                       <button
                         type="button"
                         onClick={() => void generateDocument("hahitantsoa.delivery_note.v1", "Bon de livraison")}
-                        disabled={busy !== null}
+                        disabled={busy !== null || !hasIssuedInvoice || remainingTotalAmount > 0}
                         className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
                       >
                         Générer
@@ -3654,6 +3746,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
+                    disabled={!hasIssuedInvoice && !deliveryNoteDoc}
                     onClick={() => setPreviewModal({
                       title: "Bon de Livraison / Sortie Hahitantsoa",
                       documentInstanceId: deliveryNoteDoc?.id,
@@ -3667,7 +3760,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                   {!deliveryNoteDoc && (
                     <button
                       type="button"
-                      disabled={busy !== null}
+                      disabled={busy !== null || !hasIssuedInvoice || remainingTotalAmount > 0}
                       onClick={() => void generateDocument("hahitantsoa.delivery_note.v1", "Bon de livraison")}
                       className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 font-bold text-white hover:bg-emerald-700 disabled:opacity-50 text-xs shadow-sm transition-colors"
                     >
@@ -4460,7 +4553,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                           <div>
                             <span className="text-[10px] font-bold text-slate-400 uppercase block">Convives Révisés</span>
                             <span className="font-bold text-slate-800">
-                              {am.changed_guest_count ? `${am.changed_guest_count} invités` : "Inchangé"}
+                              {am.changed_guest_count != null ? `${am.changed_guest_count} invités` : "Inchangé"}
                             </span>
                           </div>
                           <div>
@@ -4946,14 +5039,22 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                       <input
                         type="number"
                         min="1"
-                        step="10"
+                        step="1"
                         value={amendmentGuestCount}
-                        readOnly
-                        aria-readonly="true"
+                        onChange={(e) => {
+                          const next = Math.max(1, Math.trunc(Number(e.target.value) || 1));
+                          if (commercialTerms) {
+                            const included = Number(commercialTerms.included_guest_count);
+                            const rate = Number(commercialTerms.excess_guest_amount);
+                            const delta = (Math.max(next - included, 0) - Math.max(amendmentGuestCount - included, 0)) * rate;
+                            setAmendmentVenuePrice((price) => Math.max(0, price + delta));
+                          }
+                          setAmendmentGuestCount(next);
+                        }}
                         className="w-full rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-sm font-bold text-slate-600"
                       />
                       <span className="text-[11px] text-slate-500 mt-1 block">
-                        Valeur du dossier, non modifiable par avenant. Les montants sont recalculés par le serveur après application.
+                        Nombre de convives modifiable. Vérifiez le tarif de location négocié avant validation.
                       </span>
                     </div>
                   </div>
@@ -5715,6 +5816,9 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                     </div>
                   </div>
 
+                  {documents.some((doc) => doc.contract_revision?.state === "effective") ? (
+                    <p className="text-sm text-slate-700">La préparation conserve le dossier actuel. Joignez l’avenant signé pour le faire examiner avant application.</p>
+                  ) : (
                   <div className="rounded-xl border border-slate-200 p-3 bg-white flex items-center gap-3">
                     <input
                       type="checkbox"
@@ -5728,6 +5832,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                       Mettre à jour immédiatement les lignes, tarifs et générer l'acte d'avenant contractuel.
                     </label>
                   </div>
+                  )}
                 </div>
               )}
             </div>
@@ -5771,6 +5876,14 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                     Suivant →
                   </button>
                 ) : (
+                  <>
+                  {amendmentStep === 5 && documents.some((doc) => doc.contract_revision?.state === "effective") && (
+                    <label className="flex items-center gap-2 text-sm">
+                      <input type="checkbox" checked={correctiveAmendment}
+                        onChange={(event) => setCorrectiveAmendment(event.target.checked)} />
+                      Préparer un avenant correctif après facturation ou sortie
+                    </label>
+                  )}
                   <button
                     type="button"
                     onClick={(e) => void submitAmendment(e)}
@@ -5787,6 +5900,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                       </>
                     )}
                   </button>
+                  </>
                 )}
               </div>
             </div>
@@ -5895,11 +6009,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
         }}
         onCreateNewRevision={handleCreateProformaRevision}
         isCreatingRevision={busy === "create-proforma-revision"}
-        isConfirmed={
-          draft?.status === "confirmed" ||
-          contractSigned ||
-          contractExists
-        }
+        isConfirmed={contractSigned}
         domain="hahitantsoa"
       />
 

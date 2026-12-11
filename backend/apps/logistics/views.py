@@ -8,6 +8,11 @@ from rest_framework.views import APIView
 from apps.hahitantsoa.models import HahitantsoaEventDraft
 from apps.identity.permissions import HasLogisticsOperationAccess
 from apps.inventory.models import InventoryItem
+from apps.logistics.amendment_corrections import (
+    compute_post_dispatch_amendment_deltas,
+    execute_complementary_outbound_for_amendment,
+    execute_corrective_return_for_amendment,
+)
 from apps.logistics.models import TitanClosedDay
 from apps.logistics.selectors import (
     active_logistics_events,
@@ -16,6 +21,8 @@ from apps.logistics.selectors import (
     logistics_events_for_reservation_draft,
 )
 from apps.logistics.serializers import (
+    AmendmentComplementaryOutboundSerializer,
+    AmendmentCorrectiveReturnSerializer,
     LogisticsEventCompletePassationSerializer,
     LogisticsEventCreateSerializer,
     LogisticsEventItemLineCreateSerializer,
@@ -400,3 +407,142 @@ class LogisticsEventSignatureUpdateAPIView(APIView):
             )
 
         return Response(LogisticsEventSerializer(event).data, status=status.HTTP_200_OK)
+
+
+def _resolve_scope_draft_or_404(*, scope: str, dossier_id):
+    if scope == "titan":
+        return get_object_or_404(ReservationDraft, pk=dossier_id, is_deleted=False)
+    if scope == "hahitantsoa":
+        return get_object_or_404(HahitantsoaEventDraft, pk=dossier_id, is_deleted=False)
+    raise Http404("Invalid logistics scope.")
+
+
+class LogisticsAmendmentDeltasAPIView(APIView):
+    http_method_names = ["get", "head", "options"]
+    permission_classes = [HasLogisticsOperationAccess]
+
+    @extend_schema(
+        responses={
+            200: OpenApiResponse(description="Post-dispatch amendment material deltas."),
+            403: OpenApiResponse(description="Unauthorized."),
+            404: OpenApiResponse(description="Dossier not found."),
+        },
+    )
+    def get(self, request, scope, dossier_id):
+        draft = _resolve_scope_draft_or_404(scope=scope, dossier_id=dossier_id)
+        summary = compute_post_dispatch_amendment_deltas(scope=scope, draft=draft)
+        return Response(
+            {
+                "scope": summary["scope"],
+                "dossier_id": str(summary["dossier_id"]),
+                "effective_application_id": (
+                    str(summary["effective_application_id"])
+                    if summary["effective_application_id"]
+                    else None
+                ),
+                "effective_revision_number": summary["effective_revision_number"],
+                "has_prior_dispatch": summary["has_prior_dispatch"],
+                "complementary_outbound_lines": [
+                    {**line, "inventory_item_id": str(line["inventory_item_id"])}
+                    for line in summary["complementary_outbound_lines"]
+                ],
+                "corrective_return_lines": [
+                    {**line, "inventory_item_id": str(line["inventory_item_id"])}
+                    for line in summary["corrective_return_lines"]
+                ],
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class LogisticsAmendmentComplementaryOutboundAPIView(APIView):
+    http_method_names = ["post", "head", "options"]
+    permission_classes = [HasLogisticsOperationAccess]
+
+    @extend_schema(
+        request=AmendmentComplementaryOutboundSerializer,
+        responses={
+            200: OpenApiResponse(description="Complementary outbound executed or replayed."),
+            400: OpenApiResponse(description="Business rule rejection."),
+            403: OpenApiResponse(description="Unauthorized."),
+            404: OpenApiResponse(description="Dossier not found."),
+        },
+    )
+    def post(self, request, scope, dossier_id):
+        draft = _resolve_scope_draft_or_404(scope=scope, dossier_id=dossier_id)
+        serializer = AmendmentComplementaryOutboundSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            result = execute_complementary_outbound_for_amendment(
+                scope=scope,
+                dossier_id=draft.pk,
+                application_id=serializer.validated_data["application_id"],
+                actor=request.user,
+                scheduled_at=serializer.validated_data.get("scheduled_at"),
+                notes=serializer.validated_data.get("notes", ""),
+            )
+        except LogisticsServiceError as exc:
+            return Response(
+                {"detail": str(exc), "code": exc.code},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(
+            {
+                "correction_kind": result.correction_kind,
+                "replayed": result.replayed,
+                "event": LogisticsEventSerializer(result.logistics_event).data,
+                "delivery_note_document_id": (
+                    str(result.delivery_note_document.pk)
+                    if result.delivery_note_document is not None
+                    else None
+                ),
+                "stock_movement_ids": [str(m.pk) for m in result.stock_movements],
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class LogisticsAmendmentCorrectiveReturnAPIView(APIView):
+    http_method_names = ["post", "head", "options"]
+    permission_classes = [HasLogisticsOperationAccess]
+
+    @extend_schema(
+        request=AmendmentCorrectiveReturnSerializer,
+        responses={
+            200: OpenApiResponse(description="Corrective return executed or replayed."),
+            400: OpenApiResponse(description="Business rule rejection."),
+            403: OpenApiResponse(description="Unauthorized."),
+            404: OpenApiResponse(description="Dossier not found."),
+        },
+    )
+    def post(self, request, scope, dossier_id):
+        draft = _resolve_scope_draft_or_404(scope=scope, dossier_id=dossier_id)
+        serializer = AmendmentCorrectiveReturnSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            result = execute_corrective_return_for_amendment(
+                scope=scope,
+                dossier_id=draft.pk,
+                application_id=serializer.validated_data["application_id"],
+                actor=request.user,
+                scheduled_at=serializer.validated_data.get("scheduled_at"),
+                notes=serializer.validated_data.get("notes", ""),
+                lines=serializer.validated_data.get("lines"),
+            )
+        except LogisticsServiceError as exc:
+            return Response(
+                {"detail": str(exc), "code": exc.code},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(
+            {
+                "correction_kind": result.correction_kind,
+                "replayed": result.replayed,
+                "event": LogisticsEventSerializer(result.logistics_event).data,
+                "return_operation_id": (
+                    str(result.return_operation.pk) if result.return_operation else None
+                ),
+                "stock_movement_ids": [str(m.pk) for m in result.stock_movements],
+            },
+            status=status.HTTP_200_OK,
+        )

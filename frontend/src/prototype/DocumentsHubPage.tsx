@@ -6,6 +6,9 @@ import {
 } from "../api";
 import type { DocumentInstanceListItem } from "../types";
 import { LoadingSpinner, EmptyState } from "../components";
+import AttachmentLibrary from "../components/AttachmentLibrary";
+import { useOptionalAuth } from "../AuthContext";
+import { capabilitiesForUser } from "../capabilities";
 
 interface DocumentsHubPageProps {
   onNavigate: (scope: any, param?: string) => void;
@@ -102,6 +105,8 @@ function displayDocumentReference(doc: DocumentInstanceListItem): string {
 }
 
 export default function DocumentsHubPage({ onNavigate, selectedDocumentId }: DocumentsHubPageProps) {
+  const auth = useOptionalAuth();
+  const canViewAttachments = auth?.state.status === "authenticated" && capabilitiesForUser(auth.state.user).canSensitiveWrite;
   const [docs, setDocs] = useState<DocumentInstanceListItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -298,6 +303,8 @@ export default function DocumentsHubPage({ onNavigate, selectedDocumentId }: Doc
 
         </div>
       </div>
+
+      {canViewAttachments && <AttachmentLibrary onNavigate={onNavigate} />}
 
       {/* Stats cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">

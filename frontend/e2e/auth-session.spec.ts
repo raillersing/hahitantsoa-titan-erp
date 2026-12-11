@@ -8,7 +8,7 @@ test("protège un deep-link, restaure la session et déconnecte réellement", as
   await expect(page.getByRole("heading", { name: "Connexion opérateur" })).toBeVisible();
 
   await page.getByRole("textbox", { name: "Nom d’utilisateur" }).fill(username);
-  await page.getByLabel("Mot de passe").fill(password);
+  await page.getByLabel("Mot de passe", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Se connecter" }).click();
 
   await expect(page.getByRole("heading", { name: "Documents", exact: true })).toBeVisible({ timeout: 15_000 });
@@ -52,7 +52,7 @@ test("le formulaire de connexion reste contenu à 320 px", async ({ page }) => {
 test("affiche le profil backend et demande une reconnexion après expiration", async ({ page, context }) => {
   await page.goto("/#profile");
   await page.getByRole("textbox", { name: "Nom d’utilisateur" }).fill(username);
-  await page.getByLabel("Mot de passe").fill(password);
+  await page.getByLabel("Mot de passe", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Se connecter" }).click();
 
   await expect(page.getByRole("heading", { name: "Profil utilisateur", level: 1 })).toBeVisible({ timeout: 15_000 });

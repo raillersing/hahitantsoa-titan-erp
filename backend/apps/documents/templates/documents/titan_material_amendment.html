@@ -63,7 +63,7 @@
 
         <p>La présente location est consentie et acceptée moyennant le prix de {% if show_variables %}<strong><span class="variable">{% templatetag openvariable %} finance.totalAmount {% templatetag closevariable %}</span></strong>{% elif draft.total_amount_formatted %}<strong>{{ draft.total_amount_formatted }}</strong>{% else %}<strong>{{ draft.total_amount|default:"………………………………" }}</strong>{% endif %} Ariary TTC.</p>
         <p class="indent">
-            N° Proforma : {% if show_variables %}<span class="variable">{% templatetag openvariable %} dossier.ref {% templatetag closevariable %}</span>{% else %}{{ draft.proforma_reference|default:draft.public_reference|default:"………" }}{% endif %}{% if context.document.reference and context.document.reference != draft.proforma_reference and context.document.reference != draft.public_reference %}<br>Réf. Avenant : {{ context.document.reference }}{% endif %}
+            N° Proforma : {% if show_variables %}<span class="variable">{% templatetag openvariable %} dossier.ref {% templatetag closevariable %}</span>{% else %}{{ draft.proforma_reference|default:draft.public_reference|default:"………" }}{% endif %}{% if document.reference and document.reference != draft.proforma_reference and document.reference != draft.public_reference %}<br>Réf. Avenant : {{ document.reference }}{% elif context.document.reference and context.document.reference != draft.proforma_reference and context.document.reference != draft.public_reference %}<br>Réf. Avenant : {{ context.document.reference }}{% endif %}
         </p>
 
         <p class="text-center signature-intro">Fait en trois exemplaires originaux</p>

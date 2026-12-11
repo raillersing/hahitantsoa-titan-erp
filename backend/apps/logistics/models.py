@@ -32,6 +32,12 @@ class HandoverSignatureStatus(models.TextChoices):
     EXCEPTION = "exception", "Signature exceptionnellement non obtenue"
 
 
+class LogisticsAmendmentCorrectionKind(models.TextChoices):
+    NONE = "", "Standard"
+    COMPLEMENTARY_OUTBOUND = "complementary_outbound", "Sortie complémentaire (avenant)"
+    CORRECTIVE_RETURN = "corrective_return", "Retour correctif (avenant)"
+
+
 class TitanClosedDay(UUIDModel, TimestampedModel, AuditableModel):
     """A configured Titan closure day; Hahitantsoa is not governed by it."""
 
@@ -106,6 +112,26 @@ class LogisticsEvent(UUIDModel, TimestampedModel, AuditableModel):
         related_name="+",
     )
     signed_at = models.DateTimeField(null=True, blank=True)
+    contract_revision_application = models.ForeignKey(
+        "documents.ContractRevisionApplication",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="corrective_logistics_events",
+    )
+    document_instance = models.ForeignKey(
+        "documents.DocumentInstance",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="logistics_events",
+    )
+    correction_kind = models.CharField(
+        max_length=32,
+        choices=LogisticsAmendmentCorrectionKind.choices,
+        default=LogisticsAmendmentCorrectionKind.NONE,
+        blank=True,
+    )
 
     class Meta:
         ordering = ["-scheduled_at", "-created_at"]
@@ -120,7 +146,28 @@ class LogisticsEvent(UUIDModel, TimestampedModel, AuditableModel):
                     )
                 ),
                 name="logistics_event_single_business_draft",
-            )
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(
+                        contract_revision_application__isnull=True,
+                        correction_kind=LogisticsAmendmentCorrectionKind.NONE,
+                    )
+                    | (
+                        models.Q(contract_revision_application__isnull=False)
+                        & ~models.Q(correction_kind=LogisticsAmendmentCorrectionKind.NONE)
+                    )
+                ),
+                name="logistics_event_amendment_correction_consistent",
+            ),
+            models.UniqueConstraint(
+                fields=("contract_revision_application", "correction_kind"),
+                condition=(
+                    models.Q(contract_revision_application__isnull=False)
+                    & ~models.Q(correction_kind=LogisticsAmendmentCorrectionKind.NONE)
+                ),
+                name="logistics_event_unique_correction_per_amendment",
+            ),
         ]
 
     def __str__(self) -> str:

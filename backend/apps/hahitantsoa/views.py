@@ -253,13 +253,33 @@ def visible_hahitantsoa_event_drafts(*, user):
     return active_hahitantsoa_event_drafts()
 
 
+class HahitantsoaEventDraftProformaRequestAPIView(APIView):
+    permission_classes = [IsAuthenticatedHahitantsoaEventDraftBoundary]
+    http_method_names = ["post", "options"]
+
+    @extend_schema(request=None, responses={200: HahitantsoaEventDraftSerializer})
+    def post(self, request, pk):
+        from django.shortcuts import get_object_or_404
+
+        from apps.common.proforma_requests import ProformaRequestError, register_proforma_request
+
+        draft = get_object_or_404(visible_hahitantsoa_event_drafts(user=request.user), pk=pk)
+        try:
+            draft = register_proforma_request(draft=draft, actor=request.user)
+        except ProformaRequestError as error:
+            return Response({"detail": str(error)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(HahitantsoaEventDraftSerializer(draft, context={"request": request}).data)
+
+
 class HahitantsoaEventDraftListCreateAPIView(generics.ListCreateAPIView):
     http_method_names = ["get", "post", "head", "options"]
     permission_classes = [IsAuthenticatedHahitantsoaEventDraftBoundary]
     serializer_class = HahitantsoaEventDraftSerializer
 
     def get_queryset(self):
-        qs = visible_hahitantsoa_event_drafts(user=self.request.user)
+        qs = visible_hahitantsoa_event_drafts(user=self.request.user).prefetch_related(
+            "document_instances"
+        )
         status_param = self.request.query_params.get("status")
         if status_param:
             qs = qs.filter(status=status_param)
@@ -908,30 +928,39 @@ class HahitantsoaEventDraftDocumentInstanceListCreateAPIView(generics.ListCreate
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         event_draft = self.get_event_draft()
-        with transaction.atomic():
-            instance = create_document_instance_from_hahitantsoa_event_draft(
-                event_draft=event_draft,
-                template_key=serializer.validated_data["template_key"],
-                actor=request.user,
-                notes=serializer.validated_data.get("notes", ""),
-                proforma_validity_days=serializer.validated_data.get("proforma_validity_days"),
-                bank_profile=serializer.validated_data.get("bank_profile"),
-                document_date=serializer.validated_data.get("document_date"),
-            )
-            if serializer.validated_data["template_key"] == "hahitantsoa.delivery_note.v1":
-                checklist_exists = DocumentInstance.objects.filter(
-                    hahitantsoa_event_draft=event_draft,
-                    template_key="hahitantsoa.preparation_sheet.v1",
-                    status__in=("prepared", "generated", "issued"),
-                ).exists()
-                if not checklist_exists:
-                    create_document_instance_from_hahitantsoa_event_draft(
-                        event_draft=event_draft,
+        from apps.documents.commercial import CommercialDocumentContextError
+
+        try:
+            with transaction.atomic():
+                instance = create_document_instance_from_hahitantsoa_event_draft(
+                    event_draft=event_draft,
+                    template_key=serializer.validated_data["template_key"],
+                    actor=request.user,
+                    notes=serializer.validated_data.get("notes", ""),
+                    proforma_validity_days=serializer.validated_data.get("proforma_validity_days"),
+                    bank_profile=serializer.validated_data.get("bank_profile"),
+                    document_date=serializer.validated_data.get("document_date"),
+                )
+                if serializer.validated_data["template_key"] == "hahitantsoa.delivery_note.v1":
+                    checklist_exists = DocumentInstance.objects.filter(
+                        hahitantsoa_event_draft=event_draft,
                         template_key="hahitantsoa.preparation_sheet.v1",
-                        actor=request.user,
-                        notes="Checklist manuelle Hahitantsoa associée au bon de livraison.",
-                        bank_profile=serializer.validated_data.get("bank_profile"),
-                    )
+                        effective_contract_application_id=instance.effective_contract_application_id,
+                        status__in=("prepared", "generated", "issued"),
+                    ).exists()
+                    if not checklist_exists:
+                        create_document_instance_from_hahitantsoa_event_draft(
+                            event_draft=event_draft,
+                            template_key="hahitantsoa.preparation_sheet.v1",
+                            actor=request.user,
+                            notes="Checklist manuelle Hahitantsoa associée au bon de livraison.",
+                            bank_profile=serializer.validated_data.get("bank_profile"),
+                        )
+        except CommercialDocumentContextError as error:
+            return Response(
+                {"detail": str(error), "code": error.code},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         return Response(
             HahitantsoaEventDraftDocumentInstanceSerializer(instance).data,
             status=status.HTTP_201_CREATED,
@@ -967,6 +996,14 @@ class HahitantsoaEventDraftDocumentPreviewAPIView(APIView):
         from django.shortcuts import get_object_or_404
 
         event_draft = get_object_or_404(visible_hahitantsoa_event_drafts(user=request.user), pk=pk)
+        from apps.documents.authorization import DOCUMENT_BLOCKER_MESSAGES, document_action_blocker
+
+        blocker = document_action_blocker(event_draft, template_key)
+        if blocker:
+            return Response(
+                {"detail": DOCUMENT_BLOCKER_MESSAGES[blocker], "code": blocker},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         try:
             html_content = preview_hahitantsoa_event_draft_document_html(
                 event_draft=event_draft,
@@ -977,7 +1014,11 @@ class HahitantsoaEventDraftDocumentPreviewAPIView(APIView):
                 {"detail": str(error), "code": error.code},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        return HttpResponse(html_content, content_type="text/html; charset=utf-8")
+        return HttpResponse(
+            html_content,
+            content_type="text/html; charset=utf-8",
+            headers={"Cache-Control": "private, no-store, no-transform"},
+        )
 
 
 class HahitantsoaEventDraftDocumentInstanceRetrieveAPIView(generics.RetrieveAPIView):

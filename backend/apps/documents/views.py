@@ -1,6 +1,8 @@
 from io import BytesIO
 
+from django.core.exceptions import ObjectDoesNotExist
 from django.db import transaction
+from django.db.models import Q
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -12,7 +14,8 @@ from drf_spectacular.utils import (
     inline_serializer,
 )
 from rest_framework import serializers, status
-from rest_framework.generics import ListCreateAPIView, RetrieveAPIView
+from rest_framework.generics import ListAPIView, ListCreateAPIView, RetrieveAPIView
+from rest_framework.pagination import LimitOffsetPagination
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -20,7 +23,7 @@ from rest_framework.views import APIView
 
 from apps.audit.services import record_audit_event_on_commit
 from apps.documents.commercial import CommercialDocumentContextError
-from apps.documents.models import DocumentInstance, UploadedAttachment
+from apps.documents.models import ContractScanReview, DocumentInstance, UploadedAttachment
 from apps.documents.pdf import DocumentPDFGenerationError, get_pdf_generator
 from apps.documents.registry import (
     get_document_template_definition,
@@ -42,6 +45,7 @@ from apps.documents.serializers import (
     DocumentInstanceSerializer,
     DocumentTemplateDefinitionSerializer,
     TitanProformaDraftPreviewSerializer,
+    UploadedAttachmentLibrarySerializer,
     UploadedAttachmentSerializer,
 )
 from apps.documents.services import (
@@ -88,7 +92,11 @@ class UploadedAttachmentListCreateAPIView(APIView):
         if len(filters) != 1:
             return queryset.none()
         if customer_id:
-            return queryset.filter(customer_id=customer_id)
+            return queryset.filter(
+                Q(customer_id=customer_id)
+                | Q(reservation_draft__customer_id=customer_id)
+                | Q(hahitantsoa_event_draft__customer_id=customer_id)
+            )
         if reservation_draft_id:
             return queryset.filter(reservation_draft_id=reservation_draft_id)
         return queryset.filter(hahitantsoa_event_draft_id=event_draft_id)
@@ -126,6 +134,66 @@ class UploadedAttachmentListCreateAPIView(APIView):
         )
 
 
+class AttachmentLibraryPagination(LimitOffsetPagination):
+    default_limit = 25
+    max_limit = 100
+
+
+class UploadedAttachmentLibraryAPIView(ListAPIView):
+    """Paginated private cross-dossier library; never expose raw storage paths."""
+
+    http_method_names = ["get", "head", "options"]
+    permission_classes = [HasReservationSensitiveAccess]
+    serializer_class = UploadedAttachmentLibrarySerializer
+    pagination_class = AttachmentLibraryPagination
+
+    def get_queryset(self):
+        qs = (
+            UploadedAttachment.objects.filter(is_deleted=False)
+            .select_related(
+                "customer",
+                "reservation_draft__customer",
+                "hahitantsoa_event_draft__customer",
+            )
+            .order_by("-created_at", "id")
+        )
+        scope = self.request.query_params.get("scope", "all")
+        if scope == "titan":
+            qs = qs.filter(reservation_draft__isnull=False)
+        elif scope == "hahitantsoa":
+            qs = qs.filter(hahitantsoa_event_draft__isnull=False)
+        elif scope == "customer":
+            qs = qs.filter(
+                reservation_draft__isnull=True,
+                hahitantsoa_event_draft__isnull=True,
+                customer__isnull=False,
+            )
+        elif scope != "all":
+            return qs.none()
+        category = self.request.query_params.get("category", "").strip()
+        if category:
+            qs = qs.filter(category=category)
+        search = self.request.query_params.get("search", "").strip()[:160]
+        if search:
+            qs = qs.filter(
+                Q(original_name__icontains=search)
+                | Q(label__icontains=search)
+                | Q(category__icontains=search)
+                | Q(customer__display_name__icontains=search)
+                | Q(customer__public_reference__icontains=search)
+                | Q(reservation_draft__public_reference__icontains=search)
+                | Q(reservation_draft__customer__display_name__icontains=search)
+                | Q(hahitantsoa_event_draft__public_reference__icontains=search)
+                | Q(hahitantsoa_event_draft__customer__display_name__icontains=search)
+            )
+        return qs
+
+    def list(self, request, *args, **kwargs):
+        response = super().list(request, *args, **kwargs)
+        response["Cache-Control"] = "private, no-store"
+        return response
+
+
 class UploadedAttachmentDetailAPIView(APIView):
     http_method_names = ["delete", "get", "head", "options"]
     permission_classes = [HasReservationSensitiveAccess]
@@ -142,11 +210,19 @@ class UploadedAttachmentDetailAPIView(APIView):
         return Response(UploadedAttachmentSerializer(attachment).data)
 
     def delete(self, request, id):
-        attachment = self.get_object()
-        attachment.is_deleted = True
-        attachment.deleted_at = timezone.now()
-        attachment.updated_by = request.user
         with transaction.atomic():
+            attachment = get_object_or_404(
+                UploadedAttachment.objects.select_for_update().filter(is_deleted=False),
+                pk=id,
+            )
+            if ContractScanReview.objects.filter(attachment=attachment).exists():
+                return Response(
+                    {"detail": "Une preuve contractuelle examinée doit être conservée."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            attachment.is_deleted = True
+            attachment.deleted_at = timezone.now()
+            attachment.updated_by = request.user
             attachment.save(update_fields=["is_deleted", "deleted_at", "updated_by", "updated_at"])
             record_audit_event_on_commit(
                 actor=request.user,
@@ -174,13 +250,11 @@ class UploadedAttachmentDownloadAPIView(APIView):
         response = FileResponse(
             attachment.file,
             content_type=attachment.content_type,
+            as_attachment=True,
+            filename=attachment.original_name,
         )
-        from urllib.parse import quote
-
-        encoded_name = quote(attachment.original_name)
-        response["Content-Disposition"] = (
-            f"attachment; filename=\"attachment\"; filename*=UTF-8''{encoded_name}"
-        )
+        response["Cache-Control"] = "private, no-store, no-transform"
+        response["X-Content-Type-Options"] = "nosniff"
         return response
 
 
@@ -543,7 +617,11 @@ class DocumentTemplatePreviewAPIView(APIView):
             },
         )
 
-        return HttpResponse(html_content, content_type="text/html; charset=utf-8")
+        return HttpResponse(
+            html_content,
+            content_type="text/html; charset=utf-8",
+            headers={"Cache-Control": "private, no-store, no-transform"},
+        )
 
 
 class DocumentTemplatePreviewPDFAPIView(APIView):
@@ -652,6 +730,26 @@ class DocumentInstancePrivateArtifactAPIView(APIView):
         if instance is None or instance.status == DocumentInstanceStatus.VOIDED:
             raise Http404("Document instance not found.")
 
+        from apps.documents.authorization import (
+            DELIVERY_NOTE_KEYS,
+            FINAL_INVOICE_KEYS,
+            document_action_blocker,
+        )
+
+        is_final_document = instance.template_key in FINAL_INVOICE_KEYS | DELIVERY_NOTE_KEYS
+        if is_final_document:
+            # Preserve access to already-issued historical PDFs, but never turn a GET
+            # into an unauthorized new invoice or delivery-note generation.
+            has_issued_pdf = bool(
+                instance.pdf_generated_at
+                and instance.pdf_storage_path
+                and instance.pdf_content_checksum
+            )
+            if not has_issued_pdf:
+                dossier = instance.reservation_draft or instance.hahitantsoa_event_draft
+                if dossier is None or document_action_blocker(dossier, instance.template_key):
+                    raise Http404("Document artifact is not authorized.")
+
         if instance.status == DocumentInstanceStatus.PREPARED:
             from apps.documents.runtime import generate_document_instance_html
 
@@ -665,6 +763,8 @@ class DocumentInstancePrivateArtifactAPIView(APIView):
             raise Http404("Document instance is not generated.")
 
         if not instance.storage_path or not default_storage.exists(instance.storage_path):
+            if is_final_document and has_issued_pdf:
+                raise Http404("Historical HTML artifact is missing; use the issued PDF.")
             from apps.documents.runtime import generate_document_instance_html
 
             try:
@@ -698,7 +798,11 @@ class DocumentInstancePrivateArtifactAPIView(APIView):
             },
         )
 
-        return HttpResponse(content, content_type="text/html; charset=utf-8")
+        return HttpResponse(
+            content,
+            content_type="text/html; charset=utf-8",
+            headers={"Cache-Control": "private, no-store, no-transform"},
+        )
 
 
 def active_reservation_drafts_for_document_runtime():
@@ -885,6 +989,13 @@ class DocumentInstancePDFRetrieveAPIView(APIView):
     permission_classes = [HasPrivateDocumentAccess]
 
     @extend_schema(
+        parameters=[
+            OpenApiParameter(
+                "history",
+                OpenApiTypes.STR,
+                description="Set to 1 for a verified historical contract or preparation PDF.",
+            )
+        ],
         responses={
             200: OpenApiTypes.BINARY,
             404: OpenApiResponse(description="PDF artifact not found."),
@@ -901,7 +1012,46 @@ class DocumentInstancePDFRetrieveAPIView(APIView):
         if instance is not None:
             require_private_document_actor(actor=request.user, document_instance=instance)
             if instance.status == "voided":
-                raise Http404("Document instance not found.")
+                if request.query_params.get("history") != "1":
+                    raise Http404("Document instance not found.")
+                from apps.documents.contract_revision_binding import read_retired_initial_pdf
+                from apps.documents.contract_revision_render import read_contract_artifact
+                from apps.documents.pdf import calculate_pdf_checksum
+
+                scope = instance.business_scope
+                dossier_id = (
+                    instance.reservation_draft_id
+                    if scope == "titan"
+                    else instance.hahitantsoa_event_draft_id
+                )
+                filename = f"historical-contract-{id}.pdf"
+                try:
+                    if instance.effective_contract_application_id and instance.template_key in {
+                        "shared.preparation_sheet.v1",
+                        "hahitantsoa.preparation_sheet.v1",
+                    }:
+                        filename = f"historical-preparation-{id}.pdf"
+                        data = read_contract_artifact(
+                            storage=default_storage, path=instance.pdf_storage_path
+                        )
+                        if calculate_pdf_checksum(data) != instance.pdf_content_checksum:
+                            raise ValueError("Historical preparation digest mismatch.")
+                    else:
+                        data = read_retired_initial_pdf(
+                            scope=scope, dossier_id=dossier_id, document_id=id, actor=request.user
+                        )
+                except PermissionError:
+                    return Response(status=status.HTTP_403_FORBIDDEN)
+                except ObjectDoesNotExist, ValueError, OSError:
+                    raise Http404("Historical PDF not available.") from None
+                response = FileResponse(
+                    BytesIO(data),
+                    content_type="application/pdf",
+                    as_attachment=True,
+                    filename=filename,
+                )
+                response["Cache-Control"] = "private, no-store, no-transform"
+                return response
         if instance is None or not instance.pdf_storage_path:
             raise DjangoHttp404("PDF artifact not found.")
 
@@ -910,6 +1060,7 @@ class DocumentInstancePDFRetrieveAPIView(APIView):
 
         pdf_file = default_storage.open(instance.pdf_storage_path)
         response = FileResponse(pdf_file, content_type="application/pdf")
+        response["Cache-Control"] = "private, no-store, no-transform"
         response["Content-Disposition"] = f'inline; filename="{instance.template_key}-{id}.pdf"'
         return response
 

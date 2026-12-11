@@ -8,6 +8,7 @@ const modules = import.meta.glob("./**/*.{ts,tsx}", {
 }) as Record<string, string>;
 
 const reservationDraftDeclaration = 'const draftKey = (currentUserId ? `prototypeReservationDraft:${currentUserId}` : "prototypeReservationDraft") + (param?.startsWith("edit-") ? `:${param}` : "");';
+const amendmentOperationDeclaration = 'const storageKey = `erp:amendment-preparation:v1:${session.user.id}:${scope}:${dossierId}:${fingerprint}`;';
 const recoveryIdentityDeclaration = 'const identityKey = `${draftKey}:server-client-key`;';
 
 function isApprovedScopedDraftAccess(filePath: string, content: string, keyExpr: string): boolean {
@@ -99,7 +100,10 @@ describe("Phase 10: No production mocks & placeholders guard", () => {
       while ((match = storageAccessRegex.exec(content)) !== null) {
         const keyExpr = match[1].trim();
         const approvedScopedDraft = isApprovedScopedDraftAccess(filePath, content, keyExpr);
-        if (!allowedExpressions.has(keyExpr) && !approvedScopedDraft) {
+        const approvedAmendmentOperation = filePath === "./api.ts"
+          && keyExpr === "storageKey"
+          && content.includes(amendmentOperationDeclaration);
+        if (!allowedExpressions.has(keyExpr) && !approvedScopedDraft && !approvedAmendmentOperation) {
           violations.push(`${filePath} accesses unauthorized key: ${keyExpr}`);
         }
       }
