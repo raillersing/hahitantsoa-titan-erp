@@ -28,6 +28,7 @@ import {
   getReservationDraft,
   getCustomer,
   getContractWorkflow,
+  prepareContractAmendment,
   getReservationDraftDocumentInstances,
   markReservationDraftContractSigned,
   confirmReservationDraft,
@@ -199,6 +200,8 @@ export default function ReservationDetailPage({
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [showAmendmentForm, setShowAmendmentForm] = useState(false);
   const [showProformaHistoryModal, setShowProformaHistoryModal] = useState(false);
+  const [correctiveAmendment, setCorrectiveAmendment] = useState(false);
+  const amendmentSubmission = useRef(false);
   const [amendmentReason, setAmendmentReason] = useState("");
   const [amendmentNotes, setAmendmentNotes] = useState("");
   const [amendmentQuantities, setAmendmentQuantities] = useState<Record<string, number>>({});
@@ -510,6 +513,7 @@ export default function ReservationDetailPage({
   const closePreview = () => setPreviewDoc(null);
 
   const openAmendmentWizard = async () => {
+    setCorrectiveAmendment(false);
     setAmendmentStep(1);
     setAmendmentReason("");
     setAmendmentNotes("");
@@ -541,6 +545,8 @@ export default function ReservationDetailPage({
     event.preventDefault();
     if (!draft) return;
     setAmendmentError(null);
+    if (amendmentSubmission.current) return;
+    amendmentSubmission.current = true;
     setActionLoading("amendment");
     try {
       const activeExistingLines = draft.lines
@@ -567,6 +573,20 @@ export default function ReservationDetailPage({
         return;
       }
 
+      const workflow = await getContractWorkflow("titan", draft.id);
+      if (workflow.amendment_mode === "blocked") {
+        throw new Error("Ce dossier ne permet pas de préparer un avenant dans son état actuel.");
+      }
+      if (workflow.amendment_mode === "versioned") {
+        await prepareContractAmendment("titan", draft.id, {
+          reason: amendmentReason.trim(), notes: amendmentNotes.trim(), lines: allLines,
+          ...(correctiveAmendment ? { corrective: true } : {}),
+        });
+        setShowAmendmentForm(false);
+        showToast("Avenant préparé. Joignez le document signé pour le faire examiner.", "success");
+        await refreshDossierFacts(new AbortController().signal);
+        return;
+      }
       await createReservationDraftAmendment(draft.id, {
         reason: amendmentReason.trim(),
         notes: amendmentNotes.trim(),
@@ -602,6 +622,7 @@ export default function ReservationDetailPage({
       setAmendmentError(msg);
       showToast(msg, "error");
     } finally {
+      amendmentSubmission.current = false;
       setActionLoading(null);
     }
   };
@@ -2640,7 +2661,7 @@ export default function ReservationDetailPage({
                   <span>Documents & Pièces contractuelles</span>
                   <span className="text-xs text-slate-500 font-normal">Aperçus et documents générés</span>
                 </h4>
-                <DossierAttachmentsPanel key={draft.id} domain="titan" dossierId={draft.id} customerId={draft.customer_id} canWrite={canSensitiveWrite} canReplaceInitial={draft.status === "draft" && !draft.contract_signed_at && payments.length === 0} onReplaced={(signal) => refreshDossierFacts(signal)} onApplied={(signal, expected) => refreshDossierFacts(signal, true, expected)} />
+                <DossierAttachmentsPanel key={draft.id} domain="titan" dossierId={draft.id} customerId={draft.customer_id} documents={documentInstances} canWrite={canSensitiveWrite} canReplaceInitial={draft.status === "draft" && !draft.contract_signed_at && payments.length === 0} onReplaced={(signal) => refreshDossierFacts(signal)} onApplied={(signal, expected) => refreshDossierFacts(signal, true, expected)} />
                 {caps?.canSensitiveWrite && canWriteFinancials && (
                   <CurrentContractFinancePanel key={`titan:${draft.id}:${draft.updated_at}`} scope="titan" dossierId={draft.id} />
                 )}
@@ -4599,9 +4620,18 @@ export default function ReservationDetailPage({
                     Continuer<i className="fa-solid fa-arrow-right ml-2" aria-hidden="true"></i>
                   </button>
                 ) : (
+                  <>
+                  {amendmentStep === 4 && documentInstances.some((doc) => doc.contract_revision?.state === "effective") && (
+                    <label className="flex items-center gap-2 text-sm">
+                      <input type="checkbox" checked={correctiveAmendment}
+                        onChange={(event) => setCorrectiveAmendment(event.target.checked)} />
+                      Préparer un avenant correctif après facturation ou sortie
+                    </label>
+                  )}
                   <button type="submit" disabled={actionLoading === "amendment"} className="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-medium disabled:opacity-60">
                     {actionLoading === "amendment" ? "Génération…" : "Générer l’avenant"}
                   </button>
+                  </>
                 )}
               </div>
             </div>

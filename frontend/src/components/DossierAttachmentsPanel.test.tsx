@@ -84,3 +84,56 @@ it.each(["titan", "hahitantsoa"] as const)("replaces the exact unsigned %s propo
     replace.mockRestore();
   }
 });
+
+it.each(["titan", "hahitantsoa"] as const)("prepares the %s versioned initial contract from the latest issued proforma", async (domain) => {
+  const list = vi.spyOn(api, "getDossierAttachments").mockResolvedValue([]);
+  const targets = vi.spyOn(api, "getContractScanTargets").mockResolvedValue([]);
+  const workflow = vi.spyOn(api, "getContractWorkflow").mockResolvedValue({
+    amendment_mode: "legacy", initial_proposal_enabled: true, has_bound_contract: false, effective_revision: null,
+  });
+  const prepare = vi.spyOn(api, "prepareInitialContractProposal").mockResolvedValue({
+    proposal_id: "p1", revision: 1, proposal_sha256: "digest",
+  });
+  const proforma = (id: string, created_at: string) => ({
+    id, document_reference: id, created_at, status: "issued",
+    template_key: `${domain}.proforma.v1`, valid_until: "2099-01-01T00:00:00Z",
+  } as import("../types").DocumentInstance);
+  try {
+    render(<DossierAttachmentsPanel domain={domain} dossierId="draft" canWrite canReplaceInitial
+      documents={[proforma("PF-courant", "2026-12-02T00:00:00Z"), proforma("PF-ancien", "2026-12-01T00:00:00Z")]} />);
+    fireEvent.click(screen.getByRole("button", { name: /Pièces jointes du dossier/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Préparer le contrat initial.*PF-courant/ }));
+    expect(await screen.findByText(/Contrat initial préparé/)).toBeInTheDocument();
+    expect(prepare).toHaveBeenCalledExactlyOnceWith(domain, "draft", { proforma_id: "PF-courant" }, expect.any(AbortSignal));
+  } finally {
+    list.mockRestore();
+    targets.mockRestore();
+    workflow.mockRestore();
+    prepare.mockRestore();
+  }
+});
+
+it("recharges les révisions sans fermer la revue du scan en cours", async () => {
+  const list = vi.spyOn(api, "getDossierAttachments").mockResolvedValue([attachment]);
+  const first = { proposal_id: "p1", revision: 1, document_reference: "V1" };
+  const second = { proposal_id: "p2", revision: 2, document_reference: "V2" };
+  const targets = vi.spyOn(api, "getContractScanTargets")
+    .mockResolvedValueOnce([first])
+    .mockResolvedValueOnce([first, second]);
+  const pending = {
+    id: "amendment",
+    contract_revision: { proposal_id: "p2", state: "proposed" },
+  } as import("../types").DocumentInstance;
+  try {
+    const { rerender } = render(<DossierAttachmentsPanel domain="titan" dossierId="draft" canWrite documents={[]} />);
+    fireEvent.click(screen.getByRole("button", { name: /Pièces jointes du dossier/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Examiner comme contrat signé" }));
+    expect(screen.getByRole("heading", { name: "Revue du contrat signé sur papier" })).toBeInTheDocument();
+    rerender(<DossierAttachmentsPanel domain="titan" dossierId="draft" canWrite documents={[pending]} />);
+    expect(await screen.findByRole("option", { name: "V2 — V2" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Revue du contrat signé sur papier" })).toBeInTheDocument();
+  } finally {
+    list.mockRestore();
+    targets.mockRestore();
+  }
+});

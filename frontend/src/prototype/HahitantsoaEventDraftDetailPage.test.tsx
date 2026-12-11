@@ -48,7 +48,14 @@ const mockCancelDraft = vi.fn();
 const mockResumeDraft = vi.fn();
 const mockGetDocumentPreview = vi.fn();
 
+const versionedAmendments = vi.hoisted(() => ({
+  mode: "legacy",
+  prepare: vi.fn(),
+}));
+
 vi.mock("../api", () => ({
+  getContractWorkflow: async () => ({ amendment_mode: versionedAmendments.mode, initial_proposal_enabled: false }),
+  prepareContractAmendment: versionedAmendments.prepare,
   getHahitantsoaEventDraft: (...args: unknown[]) => mockGetDraft(...args),
   getHahitantsoaEventDrafts: (...args: unknown[]) => mockGetDrafts(...args) ?? Promise.resolve([]),
   updateHahitantsoaEventDraft: (...args: unknown[]) => mockUpdateDraft(...args) ?? Promise.resolve({}),
@@ -223,6 +230,7 @@ describe("HahitantsoaEventDraftDetailPage", () => {
   let currentDocuments: DocumentInstance[];
 
   beforeEach(() => {
+    versionedAmendments.mode = "legacy";
     vi.resetAllMocks();
     currentDraft = { ...DRAFT };
     currentPreflight = preflight();
@@ -573,7 +581,9 @@ describe("HahitantsoaEventDraftDetailPage", () => {
     expect(mockCloseDraft).not.toHaveBeenCalled();
   });
 
-  it("opens the 5-step studio d'avenant, navigates wizard, selects night option 1, and submits", async () => {
+  it.each(["legacy", "versioned"])("soumet le studio d’avenant Hahitantsoa en mode %s", async (mode) => {
+    versionedAmendments.mode = mode;
+    versionedAmendments.prepare.mockResolvedValue({ proposal_id: "v2", revision: 2 });
     currentDraft = { ...DRAFT, status: "confirmed" };
     mockCreateAmendment.mockResolvedValue({
       amendment_request: { id: "amend-1", status: "draft" },
@@ -628,6 +638,18 @@ describe("HahitantsoaEventDraftDetailPage", () => {
     // Submit
     const submitBtn = screen.getByRole("button", { name: /valider et créer l'avenant/i });
     fireEvent.click(submitBtn);
+
+    if (mode === "versioned") {
+      await waitFor(() => expect(versionedAmendments.prepare).toHaveBeenCalledWith(
+        "hahitantsoa", DRAFT.id, expect.objectContaining({
+          request: expect.objectContaining({ reason: "Avenant soirée nocturne et sono", changed_duration_option: "night_1" }),
+          lines: expect.any(Array),
+        }),
+      ));
+      expect(mockCreateAmendment).not.toHaveBeenCalled();
+      expect(mockApplyAmendment).not.toHaveBeenCalled();
+      return;
+    }
 
     await waitFor(() => {
       expect(mockCreateAmendment).toHaveBeenCalledWith(

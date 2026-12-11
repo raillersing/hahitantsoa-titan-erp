@@ -7,6 +7,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   cancelHahitantsoaEventDraft,
   getContractWorkflow,
+  prepareContractAmendment,
   confirmHahitantsoaEventDraft,
   closeHahitantsoaEventDraft,
   createHahitantsoaEventDraftDocumentInstance,
@@ -347,6 +348,8 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
   // Amendment Studio states (5-step interactive wizard following exact app parcours)
   const [showAmendmentModal, setShowAmendmentModal] = useState(false);
   const [amendmentStep, setAmendmentStep] = useState<1 | 2 | 3 | 4 | 5>(1);
+  const [correctiveAmendment, setCorrectiveAmendment] = useState(false);
+  const amendmentSubmission = useRef(false);
   const [amendmentReason, setAmendmentReason] = useState("");
   const [amendmentReasonSelect, setAmendmentReasonSelect] = useState("");
   const [amendmentApplicant, setAmendmentApplicant] = useState("client");
@@ -1033,6 +1036,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
   const openAmendmentModal = async () => {
     if (!draft) return;
     setModalError(null);
+    setCorrectiveAmendment(false);
     setAmendmentStep(1);
     setAmendmentReason("");
     setAmendmentReasonSelect("");
@@ -1254,6 +1258,8 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
       setAmendmentStep(1);
       return;
     }
+    if (amendmentSubmission.current) return;
+    amendmentSubmission.current = true;
     setBusy("amendment");
     setModalError(null);
     setError(null);
@@ -1332,6 +1338,33 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
       const documentWarnings: string[] = [];
 
       if (draft.status === "confirmed") {
+        const request = {
+          reason: finalReason,
+          notes: fullNotes,
+          changed_event_type: changedEventType,
+          changed_rental_type: backendRentalType,
+          ...(amendmentGuestCount !== (draft.guest_count ?? 1) ? { changed_guest_count: amendmentGuestCount } : {}),
+          ...(amendmentDurationOption !== currentHahitantsoaDurationOption(draft)
+            ? { changed_duration_option: amendmentDurationOption }
+            : {}),
+          changed_space_rental_amount:
+            amendmentVenuePrice > 0 ? amendmentVenuePrice.toFixed(2) : "0.00",
+          changed_venue_name: amendmentVenueName.trim(),
+          changed_location_details: amendmentLocationDetails.trim(),
+          changed_service_notes: combinedServiceNotes,
+          changed_notes: fullNotes,
+        };
+        const workflow = await getContractWorkflow("hahitantsoa", param);
+        if (workflow.amendment_mode === "blocked") {
+          throw new Error("Ce dossier ne permet pas de préparer un avenant dans son état actuel.");
+        }
+        if (workflow.amendment_mode === "versioned") {
+          await prepareContractAmendment("hahitantsoa", param, { request, lines: allLinesInput, ...(correctiveAmendment ? { corrective: true } : {}) });
+          setShowAmendmentModal(false);
+          setActionNotice("Avenant préparé. Joignez le document signé pour le faire examiner.");
+          await load();
+          return;
+        }
         // Confirmed reservation: contract amendment lifecycle
         if (!contractDoc) {
           try {
@@ -1348,22 +1381,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
           }
         }
 
-        const res = await createHahitantsoaEventDraftAmendmentRequest(param, {
-          reason: finalReason,
-          notes: fullNotes,
-          changed_event_type: changedEventType,
-          changed_rental_type: backendRentalType,
-          ...(amendmentGuestCount !== (draft.guest_count ?? 1) ? { changed_guest_count: amendmentGuestCount } : {}),
-          ...(amendmentDurationOption !== currentHahitantsoaDurationOption(draft)
-            ? { changed_duration_option: amendmentDurationOption }
-            : {}),
-          changed_space_rental_amount:
-            amendmentVenuePrice > 0 ? amendmentVenuePrice.toFixed(2) : "0.00",
-          changed_venue_name: amendmentVenueName.trim(),
-          changed_location_details: amendmentLocationDetails.trim(),
-          changed_service_notes: combinedServiceNotes,
-          changed_notes: fullNotes,
-        });
+        const res = await createHahitantsoaEventDraftAmendmentRequest(param, request);
 
         createdAmendmentId = res?.amendment_request?.id || null;
 
@@ -1434,6 +1452,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
       setModalError(msg);
       setError(msg);
     } finally {
+      amendmentSubmission.current = false;
       setBusy(null);
     }
   };
@@ -3075,7 +3094,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                 <span className="text-xs font-bold text-slate-600">{documents.length} document(s) enregistré(s)</span>
               </div>
 
-                <DossierAttachmentsPanel key={draft.id} domain="hahitantsoa" dossierId={draft.id} customerId={draft.customer_id} canWrite={canSensitiveWrite} canReplaceInitial={draft.status === "draft" && !draft.contract_signed_at && payments.length === 0} onReplaced={(signal) => refreshDossierFacts(signal)} onApplied={(signal, expected) => refreshDossierFacts(signal, true, expected)} />
+                <DossierAttachmentsPanel key={draft.id} domain="hahitantsoa" dossierId={draft.id} customerId={draft.customer_id} documents={documents} canWrite={canSensitiveWrite} canReplaceInitial={draft.status === "draft" && !draft.contract_signed_at && payments.length === 0} onReplaced={(signal) => refreshDossierFacts(signal)} onApplied={(signal, expected) => refreshDossierFacts(signal, true, expected)} />
                 {caps?.canSensitiveWrite && canWriteFinancials && (
                   <CurrentContractFinancePanel key={`hahitantsoa:${draft.id}:${draft.updated_at}`} scope="hahitantsoa" dossierId={draft.id} />
                 )}
@@ -5797,6 +5816,9 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                     </div>
                   </div>
 
+                  {documents.some((doc) => doc.contract_revision?.state === "effective") ? (
+                    <p className="text-sm text-slate-700">La préparation conserve le dossier actuel. Joignez l’avenant signé pour le faire examiner avant application.</p>
+                  ) : (
                   <div className="rounded-xl border border-slate-200 p-3 bg-white flex items-center gap-3">
                     <input
                       type="checkbox"
@@ -5810,6 +5832,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                       Mettre à jour immédiatement les lignes, tarifs et générer l'acte d'avenant contractuel.
                     </label>
                   </div>
+                  )}
                 </div>
               )}
             </div>
@@ -5853,6 +5876,14 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                     Suivant →
                   </button>
                 ) : (
+                  <>
+                  {amendmentStep === 5 && documents.some((doc) => doc.contract_revision?.state === "effective") && (
+                    <label className="flex items-center gap-2 text-sm">
+                      <input type="checkbox" checked={correctiveAmendment}
+                        onChange={(event) => setCorrectiveAmendment(event.target.checked)} />
+                      Préparer un avenant correctif après facturation ou sortie
+                    </label>
+                  )}
                   <button
                     type="button"
                     onClick={(e) => void submitAmendment(e)}
@@ -5869,6 +5900,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                       </>
                     )}
                   </button>
+                  </>
                 )}
               </div>
             </div>

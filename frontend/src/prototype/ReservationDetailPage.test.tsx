@@ -78,7 +78,14 @@ const mockGetDamageLossSettlementExecutions = vi.fn();
 const mockCreateDamageLossSettlement = vi.fn();
 const mockValidateDamageLossSettlement = vi.fn();
 
+const versionedAmendments = vi.hoisted(() => ({
+  mode: "legacy",
+  prepare: vi.fn(),
+}));
+
 vi.mock('../api', () => ({
+  getContractWorkflow: async () => ({ amendment_mode: versionedAmendments.mode, initial_proposal_enabled: false }),
+  prepareContractAmendment: versionedAmendments.prepare,
   getReservationDraft: (...args: any[]) => mockGetReservationDraft(...args),
   getCustomer: (...args: any[]) => mockGetCustomer(...args),
   getReservationDraftDocumentInstances: (...args: any[]) => mockGetReservationDraftDocumentInstances(...args),
@@ -128,6 +135,7 @@ async function waitForDraftLoad() {
 
 describe('ReservationDetailPage', () => {
   beforeEach(() => {
+    versionedAmendments.mode = "legacy";
     vi.resetAllMocks();
     mockGetReservationDraft
       .mockResolvedValueOnce(MOCK_DRAFT)
@@ -417,7 +425,9 @@ describe('ReservationDetailPage', () => {
     expect(await screen.findByText(/Arbitrage & Relocalisation/i)).toBeInTheDocument();
   });
 
-  it('ouvre le formulaire d avenant Titan, ajuste les articles et recharge le dossier', async () => {
+  it.each(['legacy', 'versioned'])('soumet le formulaire d’avenant Titan en mode %s', async (mode) => {
+    versionedAmendments.mode = mode;
+    versionedAmendments.prepare.mockResolvedValue({ proposal_id: "v2", revision: 2 });
     mockCreateReservationDraftAmendment.mockResolvedValue({ id: 'amend-1' });
     mockGetInventoryItems.mockResolvedValue([
       { id: 'ITEM-03', name: 'Tente Blanche 3x3m', kind: 'material', rental_price: '75000.00' },
@@ -463,6 +473,17 @@ describe('ReservationDetailPage', () => {
     expect(screen.getByText(/Vérifier l’avenant/i)).toBeInTheDocument();
     const submitBtn = screen.getByRole('button', { name: /Générer l’avenant/i });
     fireEvent.click(submitBtn);
+
+    if (mode === "versioned") {
+      await waitFor(() => expect(versionedAmendments.prepare).toHaveBeenCalledWith(
+        "titan", "draft-loc-089", expect.objectContaining({
+          reason: "Ajout chaises et tente",
+          lines: expect.arrayContaining([expect.objectContaining({ inventory_item_id: "ITEM-03", quantity: 1 })]),
+        }),
+      ));
+      expect(mockCreateReservationDraftAmendment).not.toHaveBeenCalled();
+      return;
+    }
 
     await waitFor(() => {
       expect(mockCreateReservationDraftAmendment).toHaveBeenCalledWith(
