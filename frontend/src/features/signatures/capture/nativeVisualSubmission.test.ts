@@ -62,6 +62,12 @@ describe('native visual submission wire contract', () => {
     const snapshot: CaptureSnapshot = { status: 'ready', hasVisual: true, drawing };
     expect(() => encodeNativeVisualSubmission(snapshot, scope)).toThrow();
   });
+  it.each([0, 1, 2])('rejects a missing stroke at index %i', index => {
+    const drawing = [[a, b], [a, b], [a, b]];
+    delete drawing[index];
+    const snapshot: CaptureSnapshot = { status: 'ready', hasVisual: true, drawing };
+    expect(() => encodeNativeVisualSubmission(snapshot, scope)).toThrow('signature_capture_invalid');
+  });
   it('collapses duplicate points without modifying the snapshot', () => {
     const snapshot: CaptureSnapshot = { status: 'ready', hasVisual: true, drawing: [[a, a, b]] };
     expect(JSON.parse(encodeNativeVisualSubmission(snapshot, scope)).strokes).toEqual([[a, b]]);

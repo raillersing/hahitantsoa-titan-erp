@@ -24,7 +24,8 @@ export function encodeNativeVisualSubmission(snapshot: CaptureSnapshot, scope: V
 
   let count = 0;
   let hasLine = false;
-  const strokes = snapshot.drawing.map(stroke => {
+  const strokes: InkPoint[][] = [];
+  for (const stroke of snapshot.drawing) {
     if (!Array.isArray(stroke) || stroke.length < 1) throw invalid();
     count += stroke.length;
     if (count > DEFAULT_LIMITS.maxPoints) throw invalid();
@@ -38,8 +39,8 @@ export function encodeNativeVisualSubmission(snapshot: CaptureSnapshot, scope: V
       }
     }
     hasLine ||= points.length >= 2;
-    return points;
-  });
+    strokes.push(points);
+  }
   if (!hasLine) throw invalid();
   const body = JSON.stringify({
     version: VISUAL_SUBMISSION_VERSION,

@@ -37,19 +37,15 @@ export class SyntheticVisualDevice {
    * errors within this instance, not cryptographic replay or identity attacks.
    */
   accept(raw: unknown): boolean {
-    if (this.state === 'finished') {
-      const message = parseVisualDeviceMessage(raw);
-      if (message && message.sequence === this.sequence + 1 && message.type === 'disconnect') {
-        return this.terminate('disconnected');
-      }
-      return false;
-    }
-    if (this.state !== 'awaiting_device' && this.state !== 'ready' && this.state !== 'capturing') return false;
+    if (this.state !== 'awaiting_device' && this.state !== 'ready'
+        && this.state !== 'capturing' && this.state !== 'finished') return false;
     const message = parseVisualDeviceMessage(raw);
     if (!message || message.sequence !== this.sequence + 1) return this.terminate('failed');
     this.sequence = message.sequence;
     if (message.type === 'cancel') return this.terminate('cancelled');
     if (message.type === 'disconnect') return this.terminate('disconnected');
+    // A completed preview is still revocable. Unexpected events invalidate it.
+    if (this.state === 'finished') return this.terminate('failed');
     if (message.type === 'connect') {
       if (this.state !== 'awaiting_device') return this.terminate('failed');
       this.axes = { maxX: message.maxX, maxY: message.maxY };

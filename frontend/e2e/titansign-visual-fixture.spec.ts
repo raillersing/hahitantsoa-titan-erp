@@ -7,7 +7,7 @@ import { expect, test, type Page } from '@playwright/test';
  */
 async function mountFixture(page: Page) {
   await page.route('**/__titansign_visual_fixture__', route => route.fulfill({
-    contentType: 'text/html',
+    contentType: 'text/html; charset=utf-8',
     body: `<!doctype html><html lang="fr"><head><title>TitanSign fixture</title></head>
       <body><canvas width="600" height="200" style="width:600px;height:200px;display:block;border:0" tabindex="0" aria-label="Zone de test"></canvas>
       <button id="allow">Autoriser</button><button id="revoke">Révoquer</button>

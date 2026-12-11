@@ -23,11 +23,16 @@ export function normalizePoint(x: number, y: number, bounds: Pick<DOMRect, 'left
 export function paintVisualInk(ctx: CanvasRenderingContext2D, drawing: InkDrawing, width: number, height: number): void {
   if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0
       || width > 8192 || height > 8192 || width * height > 16_777_216) throw new RangeError('invalid_canvas_size');
-  if (drawing.length > DEFAULT_LIMITS.maxStrokes) throw new RangeError('invalid_drawing');
+  if (!Array.isArray(drawing) || drawing.length > DEFAULT_LIMITS.maxStrokes) throw new RangeError('invalid_drawing');
   let points = 0;
   for (const stroke of drawing) {
+    if (!Array.isArray(stroke) || !stroke.length) throw new RangeError('invalid_drawing');
     points += stroke.length;
-    if (!stroke.length || points > DEFAULT_LIMITS.maxPoints || !stroke.every(validPoint)) throw new RangeError('invalid_drawing');
+    if (points > DEFAULT_LIMITS.maxPoints) throw new RangeError('invalid_drawing');
+    // Array.every skips holes; validate every index before changing the canvas.
+    for (const point of stroke) {
+      if (!point || !validPoint(point)) throw new RangeError('invalid_drawing');
+    }
   }
   // Canvas is caller-owned; the rendering code never exports pixels or performs I/O.
   ctx.save();
