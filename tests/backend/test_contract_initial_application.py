@@ -187,8 +187,9 @@ def test_initial_paper_application_atomic_and_idempotent(
             else get_hahitantsoa_commercial_terms().contract_validity_days
         )
         # The PDF preserves the validity fixed during preparation, before issuance.
+        validity_reference = document.issued_at or document.created_at
         assert original_validity.timestamp() == pytest.approx(
-            (document.issued_at + timedelta(days=days)).timestamp(), abs=120
+            (validity_reference + timedelta(days=days)).timestamp(), abs=120
         )
     settings.TITAN_CONTRACT_VALIDITY_DAYS = 31
     with pytest.raises(DocumentRuntimeGenerationError, match="parcours versionné"):
