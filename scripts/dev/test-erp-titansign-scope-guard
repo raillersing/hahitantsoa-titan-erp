@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+GUARD_SRC="$SCRIPT_DIR/erp-agent-scope-guard"
+TMP_ROOT="$(mktemp -d)"
+
+cleanup() {
+  rm -rf -- "$TMP_ROOT"
+}
+trap cleanup EXIT
+
+init_fixture_repo() {
+  local dir="$1"
+  mkdir -p "$dir/scripts/dev"
+  cp "$GUARD_SRC" "$dir/scripts/dev/erp-agent-scope-guard"
+  chmod +x "$dir/scripts/dev/erp-agent-scope-guard"
+  git -C "$dir" init -q -b main
+  git -C "$dir" config user.email "fixture@local"
+  git -C "$dir" config user.name "Fixture"
+  git -C "$dir" add scripts/dev/erp-agent-scope-guard
+  git -C "$dir" commit -q -m "base main"
+}
+
+assert_pass() {
+  local dir="$1"
+  shift
+  if ! bash "$dir/scripts/dev/erp-agent-scope-guard" "$@" >/dev/null 2>&1; then
+    echo "FAIL: expected PASS for: $*"
+    bash "$dir/scripts/dev/erp-agent-scope-guard" "$@" || true
+    exit 1
+  fi
+}
+
+assert_fail() {
+  local dir="$1"
+  shift
+  if bash "$dir/scripts/dev/erp-agent-scope-guard" "$@" >/dev/null 2>&1; then
+    echo "FAIL: expected refusal for: $*"
+    exit 1
+  fi
+}
+
+# 0. Anomaly #3 regression: unknown profile must fail non-zero EVEN on a clean tree
+REPO_CLEAN="$TMP_ROOT/repo-clean"
+init_fixture_repo "$REPO_CLEAN"
+assert_fail "$REPO_CLEAN" unknown-profile-name
+assert_fail "$REPO_CLEAN" --base main unknown-profile-name
+assert_pass "$REPO_CLEAN" titansign-backend
+
+# 1. titansign-backend positive & negative (including --base integration/titansign-core)
+REPO_BE="$TMP_ROOT/repo-be"
+init_fixture_repo "$REPO_BE"
+git -C "$REPO_BE" checkout -q -b integration/titansign-core
+mkdir -p "$REPO_BE/backend/apps/documents"
+cat > "$REPO_BE/backend/apps/documents/revision_integrity.py" <<'PYEOF'
+# Baseline file used to verify committed rename detection.
+INTEGRITY_MARKER = "titansign-baseline-content-for-rename-detection-1234567890"
+PYEOF
+git -C "$REPO_BE" add backend/apps/documents/revision_integrity.py
+git -C "$REPO_BE" commit -q -m "integration baseline"
+INTEGRATION_SHA="$(git -C "$REPO_BE" rev-parse HEAD)"
+
+git -C "$REPO_BE" checkout -q -b test/titansign-qual-be
+mkdir -p "$REPO_BE/backend/apps/signatures" "$REPO_BE/tests/backend"
+echo "# ok" > "$REPO_BE/backend/apps/signatures/operational_issuance.py"
+echo "# ok" > "$REPO_BE/tests/backend/test_titansign_operational_issuance.py"
+assert_pass "$REPO_BE" --base integration/titansign-core titansign-backend
+ERP_APPROVED_BASE_SHA="$INTEGRATION_SHA" assert_pass "$REPO_BE" titansign-backend
+
+# Negative: SYNC provenance file must be refused
+echo "# sync forbidden" > "$REPO_BE/backend/apps/documents/operational_revision.py"
+assert_fail "$REPO_BE" --base integration/titansign-core titansign-backend
+rm -f "$REPO_BE/backend/apps/documents/operational_revision.py"
+
+# Negative: SYNC billing path must be refused
+mkdir -p "$REPO_BE/backend/apps/billing"
+echo "# sync forbidden" > "$REPO_BE/backend/apps/billing/services.py"
+assert_fail "$REPO_BE" --base integration/titansign-core titansign-backend
+rm -rf "$REPO_BE/backend/apps/billing"
+
+# Negative: governance self-escalation path must be refused
+echo "# gov forbidden" > "$REPO_BE/AGENTS.md"
+assert_fail "$REPO_BE" --base integration/titansign-core titansign-backend
+rm -f "$REPO_BE/AGENTS.md"
+
+# Negative: secret-like file inside signatures must be refused
+echo "secret" > "$REPO_BE/backend/apps/signatures/private.key"
+assert_fail "$REPO_BE" --base integration/titansign-core titansign-backend
+rm -f "$REPO_BE/backend/apps/signatures/private.key"
+
+# Negative: non-titansign backend test must be refused
+echo "# other test" > "$REPO_BE/tests/backend/test_payments_api.py"
+assert_fail "$REPO_BE" --base integration/titansign-core titansign-backend
+rm -f "$REPO_BE/tests/backend/test_payments_api.py"
+
+# 2. titansign-frontend positive & negative
+REPO_FE="$TMP_ROOT/repo-fe"
+init_fixture_repo "$REPO_FE"
+mkdir -p "$REPO_FE/frontend/src/features/signatures" "$REPO_FE/frontend/e2e"
+echo "// ok" > "$REPO_FE/frontend/src/features/signatures/capture.ts"
+echo "// ok" > "$REPO_FE/frontend/e2e/titansign-visual-fixture.spec.ts"
+assert_pass "$REPO_FE" titansign-frontend
+
+echo "// shared api forbidden" > "$REPO_FE/frontend/src/api.ts"
+assert_fail "$REPO_FE" titansign-frontend
+rm -f "$REPO_FE/frontend/src/api.ts"
+
+# 3. titansign-packages positive & negative
+REPO_PKG="$TMP_ROOT/repo-pkg"
+init_fixture_repo "$REPO_PKG"
+mkdir -p "$REPO_PKG/packages/titansign_bridge" "$REPO_PKG/tests/partners"
+echo "# ok" > "$REPO_PKG/packages/titansign_bridge/bridge_pairing.py"
+echo "// ok" > "$REPO_PKG/tests/partners/verify-webhook.test.mjs"
+assert_pass "$REPO_PKG" titansign-packages
+
+mkdir -p "$REPO_PKG/backend/apps/signatures"
+echo "# cross-scope forbidden" > "$REPO_PKG/backend/apps/signatures/x.py"
+assert_fail "$REPO_PKG" titansign-packages
+rm -rf "$REPO_PKG/backend"
+
+# 4. titansign-docs positive & negative
+REPO_DOCS="$TMP_ROOT/repo-docs"
+init_fixture_repo "$REPO_DOCS"
+mkdir -p "$REPO_DOCS/docs/audits/titansign" "$REPO_DOCS/docs/runbooks"
+echo "# ok" > "$REPO_DOCS/docs/audits/titansign/05_STATUS.md"
+echo "# ok" > "$REPO_DOCS/docs/runbooks/titansign-recovery-candidate.md"
+assert_pass "$REPO_DOCS" titansign-docs
+
+mkdir -p "$REPO_DOCS/docs/ai-agents"
+echo "# gov forbidden" > "$REPO_DOCS/docs/ai-agents/agent-profiles.md"
+assert_fail "$REPO_DOCS" titansign-docs
+rm -rf "$REPO_DOCS/docs/ai-agents"
+
+# 5. Anomaly #1 regression: committed rename from backend/apps/documents/ -> backend/apps/signatures/ must be REFUSED
+REPO_RENAME="$TMP_ROOT/repo-rename"
+init_fixture_repo "$REPO_RENAME"
+git -C "$REPO_RENAME" checkout -q -b integration/titansign-core
+mkdir -p "$REPO_RENAME/backend/apps/documents"
+cat > "$REPO_RENAME/backend/apps/documents/operational_revision.py" <<'PYEOF'
+# SYNC provenance file that must never be renamed into signatures.
+OPERATIONAL_CONTRACT_TEMPLATES = frozenset({"titan.invoice.v1", "hahitantsoa.invoice.v1"})
+PYEOF
+git -C "$REPO_RENAME" add backend/apps/documents/operational_revision.py
+git -C "$REPO_RENAME" commit -q -m "integration baseline with documents file"
+RENAME_BASE_SHA="$(git -C "$REPO_RENAME" rev-parse HEAD)"
+
+git -C "$REPO_RENAME" checkout -q -b test/titansign-rename-bypass
+mkdir -p "$REPO_RENAME/backend/apps/signatures"
+git -C "$REPO_RENAME" mv backend/apps/documents/operational_revision.py backend/apps/signatures/operational_revision.py
+git -C "$REPO_RENAME" commit -q -m "committed rename from documents to signatures"
+assert_fail "$REPO_RENAME" --base integration/titansign-core titansign-backend
+ERP_APPROVED_BASE_SHA="$RENAME_BASE_SHA" assert_fail "$REPO_RENAME" titansign-backend
+
+# 6. Anomaly #2 regression: out-of-scope commit must be REFUSED even if --base HEAD or arbitrary commit SHA is passed
+git -C "$REPO_BE" add backend/apps/signatures/operational_issuance.py tests/backend/test_titansign_operational_issuance.py
+git -C "$REPO_BE" commit -q -m "valid titansign commit"
+VALID_SHA="$(git -C "$REPO_BE" rev-parse HEAD)"
+assert_pass "$REPO_BE" --base integration/titansign-core titansign-backend
+ERP_APPROVED_BASE_SHA="$INTEGRATION_SHA" assert_pass "$REPO_BE" --base "$INTEGRATION_SHA" titansign-backend
+
+echo "# committed sync leak" > "$REPO_BE/backend/apps/documents/operational_revision.py"
+git -C "$REPO_BE" add backend/apps/documents/operational_revision.py
+git -C "$REPO_BE" commit -q -m "forbidden sync commit"
+LEAK_SHA="$(git -C "$REPO_BE" rev-parse HEAD)"
+
+# Must fail against approved integration base
+assert_fail "$REPO_BE" --base integration/titansign-core titansign-backend
+ERP_APPROVED_BASE_SHA="$INTEGRATION_SHA" assert_fail "$REPO_BE" titansign-backend
+# Must fail when attempting --base HEAD or --base @ or --base <arbitrary commit SHA>
+assert_fail "$REPO_BE" --base HEAD titansign-backend
+assert_fail "$REPO_BE" --base @ titansign-backend
+assert_fail "$REPO_BE" --base "$LEAK_SHA" titansign-backend
+assert_fail "$REPO_BE" --base "$VALID_SHA" titansign-backend
+# Must fail when attempting to override orchestrator-recorded ERP_APPROVED_BASE_SHA with another --base
+ERP_APPROVED_BASE_SHA="$INTEGRATION_SHA" assert_fail "$REPO_BE" --base "$LEAK_SHA" titansign-backend
+ERP_APPROVED_BASE_SHA="$INTEGRATION_SHA" assert_fail "$REPO_BE" --base HEAD titansign-backend
+
+echo "erp-agent-scope-guard TitanSign allowlist regression tests passed."
