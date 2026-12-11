@@ -22,7 +22,8 @@ def fingerprint(data):
 
 
 @pytest.fixture
-def pair():
+def pair(monkeypatch):
+    monkeypatch.delenv("TITANSIGN_MAX_PDF_BYTES", raising=False)
     # Synthetic bytes only: the readback boundary is not a PDF parser.
     original = b"%PDF-1.7\noriginal\n%%EOF\n"
     final = b"%PDF-1.7\nfinal\n%%EOF\n"

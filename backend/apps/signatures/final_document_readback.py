@@ -10,19 +10,24 @@ import re
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
-from io import BytesIO
+from hashlib import sha256
+from hmac import compare_digest
 from typing import BinaryIO
 from uuid import UUID
 
-from apps.documents.revision_integrity import (
-    ArtifactFingerprint,
-    verify_artifact,
-)
+from apps.documents.revision_integrity import ArtifactFingerprint
 from apps.signatures.lifecycle import SignatureLifecycleError
+from apps.signatures.pdf_limits import (
+    DEFAULT_MAX_PDF_BYTES,
+    PDF_READ_CHUNK_BYTES,
+    PDFLimitError,
+    has_basic_pdf_envelope,
+    resolve_pdf_limit,
+)
 
-MAX_PDF_BYTES = 16 * 1024 * 1024
+# Compatibility export: the default, not the configured effective budget.
+MAX_PDF_BYTES = DEFAULT_MAX_PDF_BYTES
 _DIGEST = re.compile(r"[0-9a-f]{64}")
-_HEADER = re.compile(rb"%PDF-(?:1\.[0-7]|2\.0)(?:\r|\n)")
 _ERROR = "signature_pdf_readback_invalid"
 
 
@@ -49,6 +54,7 @@ class PDFReadbackSource:
     original: PDFArtifactRef
     final: PDFArtifactRef
     open_immutable: Callable[[str], AbstractContextManager[BinaryIO]]
+    tenant_max_pdf_bytes: int | None = None
 
 
 def _valid_uuid(value: object) -> bool:
@@ -59,8 +65,21 @@ def _valid_digest(value: object) -> bool:
     return isinstance(value, str) and bool(_DIGEST.fullmatch(value))
 
 
-def pdf_artifact_key(reference: PDFArtifactRef) -> str:
-    """Only derive keys from scoped typed metadata, never a supplied path."""
+def _effective_limit(tenant_max_pdf_bytes: int | None) -> int:
+    try:
+        return resolve_pdf_limit(tenant_max_pdf_bytes=tenant_max_pdf_bytes)
+    except PDFLimitError:
+        raise SignatureLifecycleError("signature_pdf_limit_invalid") from None
+
+
+def pdf_artifact_key(
+    reference: PDFArtifactRef, *, tenant_max_pdf_bytes: int | None = None
+) -> str:
+    """Derive keys from server-owned scoped metadata and the effective budget."""
+    return _pdf_artifact_key(reference, _effective_limit(tenant_max_pdf_bytes))
+
+
+def _pdf_artifact_key(reference: PDFArtifactRef, limit: int) -> str:
     if not isinstance(reference, PDFArtifactRef):
         raise SignatureLifecycleError(_ERROR)
     if any(
@@ -74,7 +93,7 @@ def pdf_artifact_key(reference: PDFArtifactRef) -> str:
         or not isinstance(fingerprint, ArtifactFingerprint)
         or not _valid_digest(fingerprint.sha256_hex)
         or type(fingerprint.size_bytes) is not int
-        or not 0 < fingerprint.size_bytes <= MAX_PDF_BYTES
+        or not 0 < fingerprint.size_bytes <= limit
     ):
         raise SignatureLifecycleError(_ERROR)
     return (
@@ -83,29 +102,34 @@ def pdf_artifact_key(reference: PDFArtifactRef) -> str:
     )
 
 
-def _read(reference: PDFArtifactRef, source: PDFReadbackSource) -> bytes:
-    key = pdf_artifact_key(reference)
+def _read(reference: PDFArtifactRef, source: PDFReadbackSource, limit: int) -> bytes:
+    key = _pdf_artifact_key(reference, limit)
     # Read at most the expected size plus one byte. No unbounded storage read.
     budget = reference.fingerprint.size_bytes
     data = bytearray()
+    digest = sha256()
     try:
         with source.open_immutable(key) as stream:
             while True:
-                size = min(64 * 1024, budget - len(data) + 1)
+                size = min(PDF_READ_CHUNK_BYTES, budget - len(data) + 1)
                 chunk = stream.read(size)
                 if type(chunk) is not bytes or len(chunk) > size:
                     raise SignatureLifecycleError(_ERROR)
                 if not chunk:
                     break
-                data.extend(chunk)
-                if len(data) > budget:
+                if len(data) + len(chunk) > budget:
                     raise SignatureLifecycleError(_ERROR)
+                digest.update(chunk)
+                data.extend(chunk)
+        if len(data) != budget or not compare_digest(
+            digest.hexdigest(), reference.fingerprint.sha256_hex
+        ):
+            raise SignatureLifecycleError(_ERROR)
         content = bytes(data)
-        verify_artifact(BytesIO(content), expected=reference.fingerprint, max_bytes=MAX_PDF_BYTES)
     except Exception:
         raise SignatureLifecycleError(_ERROR) from None
     # These are format sanity checks only; a real PDF verifier is still required.
-    if not _HEADER.match(content) or not content.rstrip(b"\x00\t\n\f\r ").endswith(b"%%EOF"):
+    if not has_basic_pdf_envelope(content):
         raise SignatureLifecycleError(_ERROR)
     return content
 
@@ -123,11 +147,12 @@ def read_verified_pdf_pair(
         or scope.original_sha256 == scope.final_sha256
     ):
         raise SignatureLifecycleError(_ERROR)
+    limit = _effective_limit(source.tenant_max_pdf_bytes)
     for kind, digest, ref in (
         ("original", scope.original_sha256, source.original),
         ("final", scope.final_sha256, source.final),
     ):
-        pdf_artifact_key(ref)
+        _pdf_artifact_key(ref, limit)
         if (
             ref.kind != kind
             or ref.tenant_id != scope.tenant_id
@@ -136,4 +161,4 @@ def read_verified_pdf_pair(
             or ref.fingerprint.sha256_hex != digest
         ):
             raise SignatureLifecycleError(_ERROR)
-    return _read(source.original, source), _read(source.final, source)
+    return _read(source.original, source, limit), _read(source.final, source, limit)
