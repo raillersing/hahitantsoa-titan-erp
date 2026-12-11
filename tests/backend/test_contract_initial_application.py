@@ -300,8 +300,8 @@ def test_initial_paper_application_atomic_and_idempotent(
     assert draft.contract_signed_by_id == actor.pk
     assert draft.status == "draft"
     assert draft.required_deposit_received_at is None
-    assert Payment.objects.count() == 0
-    assert InventoryAvailability.objects.count() == 0
+    assert not draft.payments.exists()
+    assert not draft.inventory_availability_blocks.exists()
     assert apply_initial_approved_paper_contract(**args).pk == receipt.pk
     assert ContractRevisionApplication.objects.count() == 1
     with pytest.raises(ValueError, match="Replay"):
