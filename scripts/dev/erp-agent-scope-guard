@@ -9,7 +9,7 @@ cd "$REPO_ROOT"
 print_usage() {
   cat <<'USAGE'
 Usage:
-  scripts/dev/erp-agent-scope-guard <backend|frontend|agent-tools|agent-ci|agent-docs>
+  scripts/dev/erp-agent-scope-guard [--base <ref>] <backend|frontend|agent-tools|agent-ci|agent-docs|titansign-backend|titansign-frontend|titansign-packages|titansign-docs>
 
 Purpose:
   Stop early when the current worktree or branch diff contains files outside the
@@ -36,10 +36,62 @@ Profiles:
     docs/deployment, agent skill docs, and the narrow ERP workflow helper script surface
     used by combined governance bundles.
 
+  titansign-backend
+    Strict TitanSign backend allowlist only: backend/apps/signatures/** and
+    tests/backend/test_titansign_*.py. Explicitly blocks ERP-SYNC, governance,
+    frontend, .env, and secret-looking files.
+
+  titansign-frontend
+    Strict TitanSign frontend allowlist only: frontend/src/features/signatures/**
+    and frontend/e2e/titansign-*.spec.ts. Blocks backend, shared ERP frontend
+    files, dist output, .env, and secret-looking files.
+
+  titansign-packages
+    Strict TitanSign packages allowlist only: packages/titansign_bridge/**,
+    packages/titansign_partner_sdk/**, and tests/partners/**.
+
+  titansign-docs
+    Strict TitanSign docs allowlist only: docs/audits/titansign/** and
+    docs/runbooks/titansign-*.md.
+
+Options & Environment:
+  --base <ref>
+    Approved Git base reference for merge-base diff comparison. Must be a
+    canonical protected base ref (origin/main, main, origin/integration/titansign-core,
+    integration/titansign-core) or match ERP_APPROVED_BASE_SHA when recorded by
+    the orchestrator. Self-referential refs (e.g. HEAD) and arbitrary commits
+    are refused.
+
+  ERP_APPROVED_BASE_SHA
+    Optional 40-hex commit SHA recorded by the orchestrator as the authoritative
+    base for independent verification; cannot be silently overridden by --base.
+
 Notes:
   This guard inspects file paths only. It does not open or read secret contents.
 USAGE
 }
+
+BASE_REF=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --base)
+      if [ "$#" -lt 2 ]; then
+        echo "ERROR: --base requires an approved Git base reference"
+        print_usage
+        exit 2
+      fi
+      BASE_REF="$2"
+      shift 2
+      ;;
+    help|--help|-h)
+      print_usage
+      exit 0
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
 
 if [ "$#" -ne 1 ]; then
   print_usage
@@ -48,7 +100,89 @@ fi
 
 PROFILE="$1"
 
-if git rev-parse --verify origin/main >/dev/null 2>&1; then
+# Validate profile before any early exit (including on a clean working tree).
+case "$PROFILE" in
+  help|--help|-h)
+    print_usage
+    exit 0
+    ;;
+  backend|frontend|agent-tools|agent-ci|agent-docs|titansign-backend|titansign-frontend|titansign-packages|titansign-docs)
+    ;;
+  *)
+    echo "ERROR: unknown profile '$PROFILE'"
+    print_usage
+    exit 2
+    ;;
+esac
+
+resolve_protected_base_sha() {
+  local ref="$1"
+  case "$ref" in
+    origin/main|main|origin/integration/titansign-core|integration/titansign-core)
+      git rev-parse --verify "${ref}^{commit}" 2>/dev/null || return 1
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+is_protected_base_commit() {
+  local target_sha="$1"
+  local candidate_ref candidate_sha
+  for candidate_ref in origin/main main origin/integration/titansign-core integration/titansign-core; do
+    candidate_sha="$(git rev-parse --verify "${candidate_ref}^{commit}" 2>/dev/null || true)"
+    if [ -n "$candidate_sha" ] && [ "$candidate_sha" = "$target_sha" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+APPROVED_SHA="${ERP_APPROVED_BASE_SHA:-}"
+if [ -n "$APPROVED_SHA" ]; then
+  if ! printf '%s\n' "$APPROVED_SHA" | grep -Eq '^[0-9a-f]{40}$'; then
+    echo "ERROR: ERP_APPROVED_BASE_SHA must be a full 40-character lowercase commit SHA"
+    exit 2
+  fi
+  if ! git rev-parse --verify "${APPROVED_SHA}^{commit}" >/dev/null 2>&1; then
+    echo "ERROR: ERP_APPROVED_BASE_SHA commit not found: $APPROVED_SHA"
+    exit 2
+  fi
+  if ! git merge-base --is-ancestor "$APPROVED_SHA" HEAD 2>/dev/null; then
+    echo "ERROR: ERP_APPROVED_BASE_SHA ($APPROVED_SHA) is not an ancestor of HEAD"
+    exit 2
+  fi
+fi
+
+if [ -n "$BASE_REF" ]; then
+  case "$BASE_REF" in
+    HEAD|HEAD[~^]*|@|@[~^]*)
+      echo "ERROR: self-referential --base '$BASE_REF' is forbidden; use an approved base ref or ERP_APPROVED_BASE_SHA"
+      exit 2
+      ;;
+  esac
+  if ! RESOLVED_BASE="$(git rev-parse --verify "${BASE_REF}^{commit}" 2>/dev/null)"; then
+    echo "ERROR: unknown --base reference '$BASE_REF'"
+    exit 2
+  fi
+  if [ -n "$APPROVED_SHA" ]; then
+    if [ "$RESOLVED_BASE" != "$APPROVED_SHA" ]; then
+      echo "ERROR: --base '$BASE_REF' ($RESOLVED_BASE) does not match orchestrator-recorded ERP_APPROVED_BASE_SHA ($APPROVED_SHA)"
+      exit 2
+    fi
+    RANGE_BASE="$APPROVED_SHA"
+  else
+    if ! resolve_protected_base_sha "$BASE_REF" >/dev/null 2>&1 && ! is_protected_base_commit "$RESOLVED_BASE"; then
+      echo "ERROR: --base '$BASE_REF' ($RESOLVED_BASE) is not an approved protected base ref; record ERP_APPROVED_BASE_SHA via the orchestrator for pinned base verification"
+      exit 2
+    fi
+    RANGE_BASE="$(git merge-base HEAD "$RESOLVED_BASE")"
+  fi
+elif [ -n "$APPROVED_SHA" ]; then
+  RANGE_BASE="$APPROVED_SHA"
+elif git rev-parse --verify origin/main >/dev/null 2>&1; then
   RANGE_BASE="$(git merge-base HEAD origin/main)"
 elif git rev-parse --verify main >/dev/null 2>&1; then
   RANGE_BASE="$(git merge-base HEAD main)"
@@ -57,9 +191,9 @@ else
 fi
 
 collect_paths() {
-  git status --porcelain=v1 | sed -E 's/^...//' | sed '/^$/d'
+  git status --porcelain=v1 -uall | sed -E 's/^...//' | awk -F' -> ' '{for (i = 1; i <= NF; i++) if ($i != "") print $i}'
   if [ -n "$RANGE_BASE" ]; then
-    git diff --name-only "$RANGE_BASE"...HEAD
+    git diff --no-renames --name-only "$RANGE_BASE"...HEAD
   fi
 }
 
@@ -131,6 +265,27 @@ case "$PROFILE" in
     check_blocked '(^|/)\.env($|\.|/)|(^|/)\.env[^/]*$' ".env-like files are forbidden"
     check_blocked '(^|/)(id_[^.]+|.*\.(pem|key|p12|pfx|crt|cer|der|kdbx|asc|gpg|ovpn))$' "secret-looking files are forbidden"
     check_allowed_only '^(AGENTS\.md$|docs/ai-agents/|docs/audits/|docs/decisions/|docs/runbooks/|docs/design/|docs/deployment/|docs/architecture/application-map/|opencode\.json$|\.opencode/|\.agents/skills/|CLAUDE\.md$|\.claude/|compose\.agent-ci\.yaml$|scripts/dev/erp-[A-Za-z0-9._-]+$)'
+    ;;
+  titansign-backend)
+    check_blocked '(^|/)\.env($|\.|/)|(^|/)\.env[^/]*$' ".env-like files are forbidden"
+    check_blocked '(^|/)(id_[^.]+|.*\.(pem|key|p12|pfx|crt|cer|der|kdbx|asc|gpg|ovpn))$' "secret-looking files are forbidden"
+    check_allowed_only '^(backend/apps/signatures/|tests/backend/test_titansign_[^/]+\.py$)'
+    ;;
+  titansign-frontend)
+    check_blocked '^(frontend/dist/|frontend/dist$)' "generated frontend dist output is forbidden"
+    check_blocked '(^|/)\.env($|\.|/)|(^|/)\.env[^/]*$' ".env-like files are forbidden"
+    check_blocked '(^|/)(id_[^.]+|.*\.(pem|key|p12|pfx|crt|cer|der|kdbx|asc|gpg|ovpn))$' "secret-looking files are forbidden"
+    check_allowed_only '^(frontend/src/features/signatures/|frontend/e2e/titansign-[^/]+\.spec\.ts$)'
+    ;;
+  titansign-packages)
+    check_blocked '(^|/)\.env($|\.|/)|(^|/)\.env[^/]*$' ".env-like files are forbidden"
+    check_blocked '(^|/)(id_[^.]+|.*\.(pem|key|p12|pfx|crt|cer|der|kdbx|asc|gpg|ovpn))$' "secret-looking files are forbidden"
+    check_allowed_only '^(packages/titansign_bridge/|packages/titansign_partner_sdk/|tests/partners/)'
+    ;;
+  titansign-docs)
+    check_blocked '(^|/)\.env($|\.|/)|(^|/)\.env[^/]*$' ".env-like files are forbidden"
+    check_blocked '(^|/)(id_[^.]+|.*\.(pem|key|p12|pfx|crt|cer|der|kdbx|asc|gpg|ovpn))$' "secret-looking files are forbidden"
+    check_allowed_only '^(docs/audits/titansign/|docs/runbooks/titansign-[^/]+\.md$)'
     ;;
   help|--help|-h)
     print_usage
