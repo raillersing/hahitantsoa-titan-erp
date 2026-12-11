@@ -43,6 +43,42 @@ beforeEach(() => {
   document.cookie = "csrftoken=test-csrf-token; path=/";
 });
 
+describe("amendment preparation operation recovery", () => {
+  it("reuses the operation after a lost response and rotates it after success", async () => {
+    localStorage.clear();
+    const candidate = { reason: "Change", notes: "", lines: [{ inventory_item_id: "item-1", quantity: 2, notes: "" }] };
+    const keys: string[] = [];
+    const first = "8506fd36-60f7-4637-9864-ed05cfae2062";
+    const second = "8506fd36-60f7-4637-9864-ed05cfae2063";
+    const result = { proposal_id: "proposal-1", revision: 2, proposal_sha256: "digest" };
+    vi.stubGlobal("crypto", {
+      subtle: { digest: vi.fn(async () => new Uint8Array(32).buffer) },
+      randomUUID: vi.fn().mockReturnValueOnce(first).mockReturnValueOnce(second),
+    });
+    try {
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+        if (String(url).endsWith("/auth/session/")) {
+          return mockFetchResponse({ authenticated: true, user: { id: "staff-1" } });
+        }
+        keys.push(JSON.parse(String(init?.body)).operation_id);
+        if (keys.length === 1) throw new TypeError("Network response lost");
+        return mockFetchResponse(result);
+      });
+      const { prepareContractAmendment } = await import("./api");
+      await expect(prepareContractAmendment("titan", "dossier-1", candidate)).rejects.toThrow("Network response lost");
+      sessionStorage.clear();
+      vi.resetModules();
+      const { prepareContractAmendment: prepareAfterReopen } = await import("./api");
+      await expect(prepareAfterReopen("titan", "dossier-1", candidate)).resolves.toEqual(result);
+      await expect(prepareContractAmendment("titan", "dossier-1", candidate)).resolves.toEqual(result);
+      expect(keys).toEqual([first, first, second]);
+    } finally {
+      localStorage.clear();
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
 describe("session authentication", () => {
   it("forwards the optional customer creation operation key through the existing authenticated API", async () => {
     const operation = "8506fd36-60f7-4637-9864-ed05cfae2062";

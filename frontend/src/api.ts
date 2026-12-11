@@ -3212,16 +3212,55 @@ export function prepareInitialContractProposal(
   );
 }
 
-export function prepareContractAmendment(
+// Store only an operation UUID and payload fingerprint, never commercial content.
+// A tab-scoped pending operation survives reload and reauthentication in that tab.
+const pendingAmendmentPreparations = new Map<string, Promise<{ proposal_id: string; revision: number; proposal_sha256: string }>>();
+
+function canonicalAmendmentPayload(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalAmendmentPayload);
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+      .map(([key, child]) => [key, canonicalAmendmentPayload(child)]));
+  }
+  return value;
+}
+
+export async function prepareContractAmendment(
   scope: ContractScanScope, dossierId: string,
   candidate: ({ reason: string; notes: string; lines: { inventory_item_id: string; quantity: number; notes: string }[] }
     | { request_id: string }
     | { request: HahitantsoaEventDraftAmendmentRequestCreatePayload; lines: { inventory_item_id: string; quantity: number; notes: string }[] }) & { corrective?: boolean },
   signal?: AbortSignal,
 ) {
-  return postAuthenticatedJson<{ proposal_id: string; revision: number; proposal_sha256: string }>(
-    `${contractScanPath(scope, dossierId)}prepare-amendment/`, candidate, signal,
-  );
+  const payload = JSON.stringify(canonicalAmendmentPayload(candidate));
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload));
+  const fingerprint = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const session = await getSession(signal);
+  if (!session.authenticated) throw new Error("Session expirée. Reconnectez-vous.");
+  const storageKey = `erp:amendment-preparation:v1:${session.user.id}:${scope}:${dossierId}:${fingerprint}`;
+  const inFlight = pendingAmendmentPreparations.get(storageKey);
+  if (inFlight) return inFlight;
+  const recoverOperation = () => {
+    const id = localStorage.getItem(storageKey) ?? crypto.randomUUID();
+    // Persist before sending so a reopened tab can recover a lost response.
+    localStorage.setItem(storageKey, id);
+    return id;
+  };
+  const pending = Promise.resolve().then(async () => {
+    const operationId = navigator.locks
+      ? await navigator.locks.request(storageKey, recoverOperation)
+      : recoverOperation();
+    const result = await postAuthenticatedJson<{ proposal_id: string; revision: number; proposal_sha256: string }>(
+      `${contractScanPath(scope, dossierId)}prepare-amendment/`,
+      { ...JSON.parse(payload), operation_id: operationId }, signal,
+    );
+    if (localStorage.getItem(storageKey) === operationId) localStorage.removeItem(storageKey);
+    return result;
+  }).finally(() => {
+    pendingAmendmentPreparations.delete(storageKey);
+  });
+  pendingAmendmentPreparations.set(storageKey, pending);
+  return pending;
 }
 
 export type ContractWorkflow = {
