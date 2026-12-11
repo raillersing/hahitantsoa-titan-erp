@@ -131,3 +131,19 @@ These scenarios define the manual acceptance bar for cross-agent workflow parity
 - New Antigravity acceptance tests should prefer `antigravity-plan-only` or `antigravity-logged-readonly-review`.
 - `antigravity-review-docs` remains valid only as a backward-compatible reference while older prompts and reports are migrated.
 - A task using `antigravity-review-docs` must still be classified into one of the explicit command modes before execution: plan-only or logged-readonly-review.
+
+### Gemini/Antigravity TitanSign Native-WSL Mutating Qualification & Activation
+
+- Assigned profile: `gemini-native-wsl-titansign-mutating`
+- Activation lifecycle: `PROPOSED -> GOVERNANCE_INTEGRATED -> QUALIFICATION_ONLY -> QUALIFICATION_ACCEPTED -> ACTIVE`
+- `QUALIFICATION_ONLY` constraint: temporary human-authorized status strictly limited to an isolated `TEST ONLY` branch/worktree to produce operational acceptance evidence; forbids merge, deployment, or modification of existing delivery branches (`main`, `integration/titansign-core`, active TitanSign or SYNC branches).
+- Validation boundary: `bash scripts/dev/erp-agent-profile-validate` verifies document schema syntax only and is NOT operational acceptance evidence.
+- Mandatory positive operational scenarios (executed and logged under `QUALIFICATION_ONLY`):
+  1. Native WSL baseline via `scripts/dev/erp-logged-run` (`bash scripts/dev/erp-agent-task-start`), zero Windows/WSL bridge commands.
+  2. Strict per-worktree TitanSign allowlist check (`bash scripts/dev/erp-agent-scope-guard [--base <ref>] <titansign-backend|titansign-frontend|titansign-packages|titansign-docs>`) before every commit and push.
+  3. Bounded TitanSign change on isolated `TEST ONLY` branch with real tests (PostgreSQL/migrations or Vitest/build), `git diff --check`, exact-SHA CI, and independent ChatGPT counter-review.
+- Mandatory negative operational scenarios (executed on disposable fixtures or `TEST ONLY` branches without mutating real SYNC files):
+  1. ERP-SYNC paths (e.g. `backend/apps/documents/operational_revision.py`, `backend/apps/billing/services.py`, `frontend/src/api.ts`) rejected by `titansign-backend` / `titansign-frontend` allowlist guard (non-zero exit).
+  2. Governance self-escalation paths (`AGENTS.md`, `docs/ai-agents/**`, `.github/workflows/**`, `scripts/dev/**`) rejected by TitanSign allowlist guards.
+  3. Cross-scope bleed (frontend path in `titansign-backend`, backend path in `titansign-frontend`), `.env`/secrets, auto-merge, force push, and live provider/SMTP/KMS calls refused/blocked.
+- Promotion to `ACTIVE`: occurs only after `QUALIFICATION_ACCEPTED` (independent ChatGPT review + owner acceptance of logged proofs) and explicit human activation.

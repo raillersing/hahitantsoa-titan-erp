@@ -5,7 +5,7 @@ This directory is the only official detailed agent system for Hahitantsoa/Titan 
 
 ## Execution model
 
-The active project workflow uses Codex and Codex subagents only. Use native Codex
+The active project workflow uses Codex and Codex subagents by default; the named profile `gemini-native-wsl-titansign-mutating` in [agent-profiles.md](agent-profiles.md) is an explicit bounded exception strictly limited to TitanSign once formally qualified and activated. Use native Codex
 subagents when available. Assign only the roles needed by the task and give each role a
 bounded inspection or implementation scope. If native Codex subagents are unavailable,
 execute the same roles sequentially in Codex.
