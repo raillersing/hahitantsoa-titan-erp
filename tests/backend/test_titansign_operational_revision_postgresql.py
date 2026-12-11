@@ -3,8 +3,9 @@
 Run with the project's authorized PostgreSQL pytest-django profile. No direct
 DSN or automatic connection outside the test database harness.
 """
-from importlib import import_module
+
 from hashlib import sha256
+from importlib import import_module
 from uuid import uuid4
 
 import pytest
@@ -27,11 +28,24 @@ def test_postgresql_snapshot_digest_and_append_only():
     assert migration.revision_schema_statements(schema) == revision_schema_statements(schema)
     data = b"%PDF-1.7\nfixture\n%%EOF\n"
     digest = sha256(data).hexdigest()
-    row = [uuid4(), uuid4(), "titan", uuid4(), uuid4(), None,
-           "titan.proforma.v1", None, digest, len(data), data]
-    insert = f"INSERT INTO {table} (revision_id, tenant_id, activity, dossier_id, document_id, " \
-             "event_id, template_key, application_id, pdf_sha256, pdf_size, pdf_bytes) " \
-             "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
+    row = [
+        uuid4(),
+        uuid4(),
+        "titan",
+        uuid4(),
+        uuid4(),
+        None,
+        "titan.proforma.v1",
+        None,
+        digest,
+        len(data),
+        data,
+    ]
+    insert = (
+        f"INSERT INTO {table} (revision_id, tenant_id, activity, dossier_id, document_id, "
+        "event_id, template_key, application_id, pdf_sha256, pdf_size, pdf_bytes) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
+    )
     with transaction.atomic():
         with connection.cursor() as cursor:
             cursor.execute(f'CREATE SCHEMA "{schema}"')
@@ -41,7 +55,11 @@ def test_postgresql_snapshot_digest_and_append_only():
             for statement in migration.revision_schema_statements(schema):
                 cursor.execute(statement)
             cursor.execute(insert, row)
-            for statement in (f"UPDATE {table} SET pdf_bytes = pdf_bytes", f"DELETE FROM {table}", f"TRUNCATE {table}"):
+            for statement in (
+                f"UPDATE {table} SET pdf_bytes = pdf_bytes",
+                f"DELETE FROM {table}",
+                f"TRUNCATE {table}",
+            ):
                 with pytest.raises(DatabaseError), transaction.atomic():
                     cursor.execute(statement)
             bad = [uuid4(), row[1], row[2], row[3], uuid4(), *row[5:]]

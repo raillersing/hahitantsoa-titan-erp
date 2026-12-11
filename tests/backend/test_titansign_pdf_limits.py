@@ -30,6 +30,8 @@ from apps.signatures.pdf_limits import (
 )
 from apps.signatures.trust.verification_report import (
     MAX_PDF_BYTES as TRUST_DEFAULT,
+)
+from apps.signatures.trust.verification_report import (
     Check,
     TrustInputError,
     TrustRecord,
@@ -55,29 +57,46 @@ def artifacts(final=FINAL):
     scope = TrustScope(uuid4(), uuid4(), uuid4())
     original, signed = fingerprint(ORIGINAL), fingerprint(final)
     manifest = json.dumps(
-        ["titansign-finalization-binding-v1", str(scope.tenant_id), str(scope.request_id),
-         str(scope.revision_id), original.sha256_hex, "b" * 64, signed.sha256_hex,
-         [[str(uuid4()), "client", str(uuid4()), "c" * 64]]],
+        [
+            "titansign-finalization-binding-v1",
+            str(scope.tenant_id),
+            str(scope.request_id),
+            str(scope.revision_id),
+            original.sha256_hex,
+            "b" * 64,
+            signed.sha256_hex,
+            [[str(uuid4()), "client", str(uuid4()), "c" * 64]],
+        ],
         separators=(",", ":"),
     ).encode("ascii")
     record = TrustRecord(scope, original, signed, "b" * 64, sha256(manifest).hexdigest(), True)
-    readback_scope = PDFReadbackScope(scope.tenant_id, scope.request_id, scope.revision_id,
-                                      original.sha256_hex, signed.sha256_hex)
-    refs = tuple(PDFArtifactRef(scope.tenant_id, scope.request_id, scope.revision_id, kind, fp)
-                 for kind, fp in (("original", original), ("final", signed)))
+    readback_scope = PDFReadbackScope(
+        scope.tenant_id, scope.request_id, scope.revision_id, original.sha256_hex, signed.sha256_hex
+    )
+    refs = tuple(
+        PDFArtifactRef(scope.tenant_id, scope.request_id, scope.revision_id, kind, fp)
+        for kind, fp in (("original", original), ("final", signed))
+    )
     objects = dict(zip(map(pdf_artifact_key, refs), (ORIGINAL, final), strict=True))
     opener = Mock(side_effect=lambda key: BytesIO(objects[key]))
     source = PDFReadbackSource(*refs, opener)
-    trust_options = dict(expected_scope=scope, record=record, original_pdf=ORIGINAL,
-                         final_pdf=final, manifest_bytes=manifest)
+    trust_options = dict(
+        expected_scope=scope,
+        record=record,
+        original_pdf=ORIGINAL,
+        final_pdf=final,
+        manifest_bytes=manifest,
+    )
     return readback_scope, source, trust_options
 
 
 def test_shared_default_and_units():
-    assert resolve_pdf_limit() == DEFAULT_MAX_PDF_BYTES == MAX_PDF_BYTES == TRUST_DEFAULT == 104857600
+    assert (
+        resolve_pdf_limit() == DEFAULT_MAX_PDF_BYTES == MAX_PDF_BYTES == TRUST_DEFAULT == 104857600
+    )
 
 
-@pytest.mark.parametrize("value", ["1", str(16*MIB), str(100*MIB), str(150*MIB)])
+@pytest.mark.parametrize("value", ["1", str(16 * MIB), str(100 * MIB), str(150 * MIB)])
 def test_deployment_configuration(monkeypatch, value):
     monkeypatch.setenv(PDF_LIMIT_ENV, value)
     assert resolve_pdf_limit() == int(value)
@@ -85,8 +104,21 @@ def test_deployment_configuration(monkeypatch, value):
 
 @pytest.mark.parametrize(
     "value",
-    ["", "0", "-1", "+1", "1.5", "100MiB", " 100", "100 ",
-     "01", "１２", "1\n", str(maxsize), "9" * 100],
+    [
+        "",
+        "0",
+        "-1",
+        "+1",
+        "1.5",
+        "100MiB",
+        " 100",
+        "100 ",
+        "01",
+        "１２",
+        "1\n",
+        str(maxsize),
+        "9" * 100,
+    ],
 )
 def test_invalid_deployment_configuration_fails_closed(monkeypatch, value):
     scope, source, trust = artifacts()
@@ -113,10 +145,10 @@ def test_invalid_tenant_config_fails_closed(value):
 
 
 def test_tenant_can_restrict_but_not_exceed_deployment(monkeypatch):
-    monkeypatch.setenv(PDF_LIMIT_ENV, str(120*MIB))
-    assert resolve_pdf_limit(tenant_max_pdf_bytes=200*MIB) == 120*MIB
-    assert resolve_pdf_limit(tenant_max_pdf_bytes=80*MIB) == 80*MIB
-    assert resolve_pdf_limit(tenant_max_pdf_bytes=None) == 120*MIB
+    monkeypatch.setenv(PDF_LIMIT_ENV, str(120 * MIB))
+    assert resolve_pdf_limit(tenant_max_pdf_bytes=200 * MIB) == 120 * MIB
+    assert resolve_pdf_limit(tenant_max_pdf_bytes=80 * MIB) == 80 * MIB
+    assert resolve_pdf_limit(tenant_max_pdf_bytes=None) == 120 * MIB
 
 
 @pytest.mark.parametrize("tenant", [False, True])
@@ -132,10 +164,10 @@ def test_both_readback_and_trust_accept_exact_cap_and_refuse_one_extra_byte(monk
     assert verify_document(**trust).final_integrity is Check.PASS
     source.open_immutable.reset_mock()
     if tenant:
-        source = replace(source, tenant_max_pdf_bytes=cap-1)
-        trust["tenant_max_pdf_bytes"] = cap-1
+        source = replace(source, tenant_max_pdf_bytes=cap - 1)
+        trust["tenant_max_pdf_bytes"] = cap - 1
     else:
-        monkeypatch.setenv(PDF_LIMIT_ENV, str(cap-1))
+        monkeypatch.setenv(PDF_LIMIT_ENV, str(cap - 1))
     with pytest.raises(SignatureLifecycleError):
         read_verified_pdf_pair(scope, source)
     with pytest.raises(TrustInputError):
@@ -145,7 +177,7 @@ def test_both_readback_and_trust_accept_exact_cap_and_refuse_one_extra_byte(monk
 
 def test_tenant_does_not_override_deployment_bound(monkeypatch):
     scope, source, trust = artifacts()
-    monkeypatch.setenv(PDF_LIMIT_ENV, str(len(FINAL)-1))
+    monkeypatch.setenv(PDF_LIMIT_ENV, str(len(FINAL) - 1))
     source = replace(source, tenant_max_pdf_bytes=DEFAULT_MAX_PDF_BYTES)
     with pytest.raises(SignatureLifecycleError):
         read_verified_pdf_pair(scope, source)
@@ -155,7 +187,7 @@ def test_tenant_does_not_override_deployment_bound(monkeypatch):
 
 
 def test_17_mib_no_longer_rejected_and_sha256_matches():
-    content = b"%PDF-1.7\n" + b"x"*(17*MIB) + b"\n%%EOF\n"
+    content = b"%PDF-1.7\n" + b"x" * (17 * MIB) + b"\n%%EOF\n"
     scope, source, trust = artifacts(content)
     original, final = read_verified_pdf_pair(scope, source)
     assert original == ORIGINAL and final == content
@@ -223,20 +255,23 @@ def test_budget_snapshot_not_reread_mid_operation(monkeypatch):
         return original_opener(key)
 
     assert read_verified_pdf_pair(scope, replace(source, open_immutable=change_config)) == (
-        ORIGINAL, FINAL
+        ORIGINAL,
+        FINAL,
     )
     with pytest.raises(SignatureLifecycleError):
         read_verified_pdf_pair(scope, source)
 
 
-@pytest.mark.parametrize("tail", [b"", b"\n", b"\x00\t\r\n\f ", b" "*(2*PDF_READ_CHUNK_BYTES+1)])
+@pytest.mark.parametrize(
+    "tail", [b"", b"\n", b"\x00\t\r\n\f ", b" " * (2 * PDF_READ_CHUNK_BYTES + 1)]
+)
 def test_bounded_envelope_matches_previous_whitespace_rules(tail):
     assert has_basic_pdf_envelope(b"%PDF-2.0\n%%EOF" + tail)
     assert not has_basic_pdf_envelope(b"%PDF-2.0\n%%EOX" + tail)
 
 
 def test_eof_marker_crosses_chunk_boundary():
-    assert has_basic_pdf_envelope(b"%PDF-1.7\n%%EOF" + b" "*(PDF_READ_CHUNK_BYTES-2))
+    assert has_basic_pdf_envelope(b"%PDF-1.7\n%%EOF" + b" " * (PDF_READ_CHUNK_BYTES - 2))
 
 
 @pytest.mark.parametrize(

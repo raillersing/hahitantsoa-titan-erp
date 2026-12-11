@@ -37,7 +37,7 @@ def _utc(value):
         if not isinstance(value, datetime) or value.utcoffset() is None:
             raise ValueError
         return value.astimezone(UTC)
-    except (OverflowError, TypeError, ValueError):
+    except OverflowError, TypeError, ValueError:
         raise InvitationError(_ERROR) from None
 
 
@@ -55,10 +55,19 @@ class InvitationScope:
 
     def __post_init__(self):
         if (
-            not all(_uuid(v) for v in (self.invitation_id, self.tenant_id,
-                                      self.request_id, self.revision_id, self.participant_id))
-            or not all(_digest(v) for v in (self.document_sha256, self.policy_sha256,
-                                          self.consent_sha256))
+            not all(
+                _uuid(v)
+                for v in (
+                    self.invitation_id,
+                    self.tenant_id,
+                    self.request_id,
+                    self.revision_id,
+                    self.participant_id,
+                )
+            )
+            or not all(
+                _digest(v) for v in (self.document_sha256, self.policy_sha256, self.consent_sha256)
+            )
             or not isinstance(self.recipient_ref, str)
             or not _REF.fullmatch(self.recipient_ref)
         ):
@@ -121,19 +130,36 @@ class CurrentAccess:
 
 
 def _token_digest(scope, issued_at, expires_at, token):
-    return hashlib.sha256(json.dumps([
-        "titansign-remote-invitation-v1", str(scope.invitation_id), str(scope.tenant_id),
-        str(scope.request_id), str(scope.revision_id), str(scope.participant_id),
-        scope.document_sha256, scope.policy_sha256, scope.consent_sha256,
-        scope.recipient_ref, _utc(issued_at).isoformat(timespec="microseconds"),
-        _utc(expires_at).isoformat(timespec="microseconds"), token,
-    ], ensure_ascii=True, separators=(",", ":")).encode("ascii")).hexdigest()
+    return hashlib.sha256(
+        json.dumps(
+            [
+                "titansign-remote-invitation-v1",
+                str(scope.invitation_id),
+                str(scope.tenant_id),
+                str(scope.request_id),
+                str(scope.revision_id),
+                str(scope.participant_id),
+                scope.document_sha256,
+                scope.policy_sha256,
+                scope.consent_sha256,
+                scope.recipient_ref,
+                _utc(issued_at).isoformat(timespec="microseconds"),
+                _utc(expires_at).isoformat(timespec="microseconds"),
+                token,
+            ],
+            ensure_ascii=True,
+            separators=(",", ":"),
+        ).encode("ascii")
+    ).hexdigest()
 
 
 def issue_invitation(scope, *, now, request_expires_at, lifetime_seconds=MAX_LIFETIME_SECONDS):
     """Caller authorizes the recipient and locks the current request before issuance."""
-    if (type(scope) is not InvitationScope or type(lifetime_seconds) is not int
-            or not 0 < lifetime_seconds <= MAX_LIFETIME_SECONDS):
+    if (
+        type(scope) is not InvitationScope
+        or type(lifetime_seconds) is not int
+        or not 0 < lifetime_seconds <= MAX_LIFETIME_SECONDS
+    ):
         raise InvitationError(_ERROR)
     issued, deadline = _utc(now), _utc(request_expires_at)
     if deadline <= issued:
@@ -141,20 +167,19 @@ def issue_invitation(scope, *, now, request_expires_at, lifetime_seconds=MAX_LIF
     # Avoid overflow when the current request expires sooner than the desired TTL.
     expires = issued + min(deadline - issued, timedelta(seconds=lifetime_seconds))
     token = secrets.token_hex(32)
-    return IssuedInvitation(Invitation(scope, _token_digest(scope, issued, expires, token),
-                                       issued, expires), token)
+    return IssuedInvitation(
+        Invitation(scope, _token_digest(scope, issued, expires, token), issued, expires), token
+    )
 
 
 def require_invitation_token(invitation, *, token, now):
     """Reject invalid, expired or terminal links before expensive identity checks."""
-    if (type(invitation) is not Invitation or invitation.state != "issued"
-            or not _digest(token)):
+    if type(invitation) is not Invitation or invitation.state != "issued" or not _digest(token):
         raise InvitationError(_ERROR)
     instant = _utc(now)
     if not invitation.issued_at <= instant < invitation.expires_at:
         raise InvitationError(_ERROR)
-    expected = _token_digest(invitation.scope, invitation.issued_at,
-                             invitation.expires_at, token)
+    expected = _token_digest(invitation.scope, invitation.issued_at, invitation.expires_at, token)
     if not secrets.compare_digest(expected, invitation.token_sha256):
         raise InvitationError(_ERROR)
     return instant
@@ -163,14 +188,23 @@ def require_invitation_token(invitation, *, token, now):
 def require_redeemable(invitation, *, token, access, now):
     """Check token, current authorization, verified identity and exact consent."""
     instant = require_invitation_token(invitation, token=token, now=now)
-    if (type(access) is not CurrentAccess or type(access.scope) is not InvitationScope
-            or instant >= _utc(access.request_expires_at)
-            or access.scope != invitation.scope
-            or access.authenticated_recipient_ref != invitation.scope.recipient_ref
-            or access.accepted_consent_sha256 != invitation.scope.consent_sha256
-            or any(flag is not True for flag in (access.identity_verified,
-                       access.remote_authorized, access.participant_eligible,
-                       access.consent_accepted))):
+    if (
+        type(access) is not CurrentAccess
+        or type(access.scope) is not InvitationScope
+        or instant >= _utc(access.request_expires_at)
+        or access.scope != invitation.scope
+        or access.authenticated_recipient_ref != invitation.scope.recipient_ref
+        or access.accepted_consent_sha256 != invitation.scope.consent_sha256
+        or any(
+            flag is not True
+            for flag in (
+                access.identity_verified,
+                access.remote_authorized,
+                access.participant_eligible,
+                access.consent_accepted,
+            )
+        )
+    ):
         raise InvitationError(_ERROR)
     return instant
 

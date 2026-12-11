@@ -269,7 +269,7 @@ def verify_document(
         try:
             roles = _parse_manifest(record, manifest_bytes)
             manifest = Check.PASS
-        except (ValueError, TypeError, RecursionError, OverflowError):
+        except ValueError, TypeError, RecursionError, OverflowError:
             manifest = Check.FAIL
     evidence = Check.NOT_CHECKED
     pdf = _pdf_checks(Check.NOT_CHECKED)

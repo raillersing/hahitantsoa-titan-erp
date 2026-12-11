@@ -24,9 +24,13 @@ _LOCAL = re.compile(r"[A-Za-z0-9_+%'-]+(?:\.[A-Za-z0-9_+%'-]+)*")
 
 
 def _dns(host):
-    return (isinstance(host, str) and len(host) <= 253 and "." in host
-            and all(_LABEL.fullmatch(label) for label in host.split("."))
-            and any(c.isalpha() for c in host.split(".")[-1]))
+    return (
+        isinstance(host, str)
+        and len(host) <= 253
+        and "." in host
+        and all(_LABEL.fullmatch(label) for label in host.split("."))
+        and any(c.isalpha() for c in host.split(".")[-1])
+    )
 
 
 def _origin(value):
@@ -35,8 +39,7 @@ def _origin(value):
     try:
         parsed = urlsplit(value)
         host = parsed.hostname
-        if (parsed.scheme != "https" or not _dns(host)
-                or value != f"https://{host}"):
+        if parsed.scheme != "https" or not _dns(host) or value != f"https://{host}":
             raise ValueError
     except ValueError:
         raise InvitationError(_ERROR) from None
@@ -71,11 +74,16 @@ class InvitationMessage:
 
 def prepare_invitation_message(*, issued, current, recipient, public_origin, now):
     """Compose a plain-text message; no sending, HTTP calls or state changes."""
-    if (type(issued) is not IssuedInvitation or type(current) is not Invitation
-            or current != issued.invitation or type(recipient) is not NotificationRecipient
-            or type(recipient.scope) is not InvitationScope
-            or recipient.scope != current.scope or recipient.delivery_authorized is not True
-            or recipient.mailbox_verified is not True):
+    if (
+        type(issued) is not IssuedInvitation
+        or type(current) is not Invitation
+        or current != issued.invitation
+        or type(recipient) is not NotificationRecipient
+        or type(recipient.scope) is not InvitationScope
+        or recipient.scope != current.scope
+        or recipient.delivery_authorized is not True
+        or recipient.mailbox_verified is not True
+    ):
         raise InvitationError(_ERROR)
     require_invitation_token(current, token=issued.token, now=now)
     origin = _origin(public_origin)
@@ -83,10 +91,10 @@ def prepare_invitation_message(*, issued, current, recipient, public_origin, now
     scope = current.scope
     # Fragments are not sent in HTTP GET requests. The proposed FE route is
     # not yet implemented. Never put tokens in query strings or server paths.
-    link = (f"{origin}/sign/remote/{scope.tenant_id}/{scope.invitation_id}"
-            f"#token={issued.token}")
+    link = f"{origin}/sign/remote/{scope.tenant_id}/{scope.invitation_id}#token={issued.token}"
     return InvitationMessage(
-        mailbox, "TitanSign — Invitation à signer",
+        mailbox,
+        "TitanSign — Invitation à signer",
         "Une demande de signature vous est destinée.\n\n"
         f"Ouvrir votre invitation : {link}\n\n"
         f"Expiration (UTC) : {current.expires_at.isoformat()}\n"

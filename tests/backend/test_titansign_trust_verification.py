@@ -50,25 +50,43 @@ def case(monkeypatch):
         fingerprint(original).sha256_hex,
         "b" * 64,
         fingerprint(final).sha256_hex,
-        [[str(uuid4()), "operator", str(uuid4()), "c" * 64],
-         [str(uuid4()), "client", str(uuid4()), "d" * 64]],
+        [
+            [str(uuid4()), "operator", str(uuid4()), "c" * 64],
+            [str(uuid4()), "client", str(uuid4()), "d" * 64],
+        ],
     ]
     manifest = encode(payload)
-    record = TrustRecord(scope, fingerprint(original), fingerprint(final), "b" * 64,
-                         sha256(manifest).hexdigest(), True)
-    return dict(expected_scope=scope, record=record, original_pdf=original, final_pdf=final,
-                manifest_bytes=manifest)
+    record = TrustRecord(
+        scope,
+        fingerprint(original),
+        fingerprint(final),
+        "b" * 64,
+        sha256(manifest).hexdigest(),
+        True,
+    )
+    return dict(
+        expected_scope=scope,
+        record=record,
+        original_pdf=original,
+        final_pdf=final,
+        manifest_bytes=manifest,
+    )
 
 
 @pytest.fixture
 def passing(case):
-    return dict(**case, verify_evidence=Mock(return_value=Check.PASS),
-                verify_pdf=Mock(return_value=PDFChecks(*([Check.PASS] * 5))))
+    return dict(
+        **case,
+        verify_evidence=Mock(return_value=Check.PASS),
+        verify_pdf=Mock(return_value=PDFChecks(*([Check.PASS] * 5))),
+    )
 
 
 def test_integrity_only_is_not_trust(case):
     report = verify_document(**case)
-    assert report.original_integrity is report.final_integrity is report.manifest_binding is Check.PASS
+    assert (
+        report.original_integrity is report.final_integrity is report.manifest_binding is Check.PASS
+    )
     assert report.evidence_authenticity is Check.NOT_CHECKED
     assert report.outcome is Outcome.INCOMPLETE
     assert public_result(report) == {"status": "not_confirmed"}
@@ -82,15 +100,20 @@ def test_success_requires_independent_verifiers(passing):
     assert args[0] is passing["record"]
     assert [role.role for role in args[1]] == ["operator", "client"]
     passing["verify_pdf"].assert_called_once_with(
-        passing["record"], passing["original_pdf"], passing["final_pdf"])
+        passing["record"], passing["original_pdf"], passing["final_pdf"]
+    )
 
 
 @pytest.mark.parametrize("side", ["original", "final"])
-@pytest.mark.parametrize("value", [None, b"", b"%PDF-1.7\nchanged\n%%EOF", b"not pdf", bytearray(b"x"), "pdf"])
+@pytest.mark.parametrize(
+    "value", [None, b"", b"%PDF-1.7\nchanged\n%%EOF", b"not pdf", bytearray(b"x"), "pdf"]
+)
 def test_modified_or_missing_pdf(passing, side, value):
     passing[f"{side}_pdf"] = value
     report = verify_document(**passing)
-    assert getattr(report, f"{side}_integrity") is (Check.UNAVAILABLE if value is None else Check.FAIL)
+    assert getattr(report, f"{side}_integrity") is (
+        Check.UNAVAILABLE if value is None else Check.FAIL
+    )
     assert report.outcome is (Outcome.INCOMPLETE if value is None else Outcome.FAILED)
     passing["verify_pdf"].assert_not_called()
     passing["verify_evidence"].assert_not_called()
@@ -113,14 +136,20 @@ def test_foreign_record_is_refused_before_callbacks(passing, field):
     passing["verify_pdf"].assert_not_called()
 
 
-@pytest.mark.parametrize("field,value", [
-    ("policy_sha256", "x" * 64), ("manifest_sha256", "A" * 64),
-    ("timestamp_required", 1), ("timestamp_required", None),
-    ("original", ArtifactFingerprint("a" * 64, True)),
-    ("final", ArtifactFingerprint("a" * 64, MAX_PDF_BYTES + 1)),
-    ("final", ArtifactFingerprint("a" * 64, 0)),
-    ("original", None), ("scope", None),
-])
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("policy_sha256", "x" * 64),
+        ("manifest_sha256", "A" * 64),
+        ("timestamp_required", 1),
+        ("timestamp_required", None),
+        ("original", ArtifactFingerprint("a" * 64, True)),
+        ("final", ArtifactFingerprint("a" * 64, MAX_PDF_BYTES + 1)),
+        ("final", ArtifactFingerprint("a" * 64, 0)),
+        ("original", None),
+        ("scope", None),
+    ],
+)
 def test_invalid_trusted_record(passing, field, value):
     passing["record"] = replace(passing["record"], **{field: value})
     with pytest.raises(TrustInputError):
@@ -138,15 +167,30 @@ def test_manifest_scope_substitution_even_with_matching_digest(passing, index):
     payload = json.loads(passing["manifest_bytes"])
     payload[index] = "foreign"
     passing["manifest_bytes"] = encode(payload)
-    passing["record"] = replace(passing["record"], manifest_sha256=sha256(passing["manifest_bytes"]).hexdigest())
+    passing["record"] = replace(
+        passing["record"], manifest_sha256=sha256(passing["manifest_bytes"]).hexdigest()
+    )
     report = verify_document(**passing)
     assert report.manifest_binding is Check.FAIL
     assert report.outcome is Outcome.FAILED
     passing["verify_evidence"].assert_not_called()
 
 
-@pytest.mark.parametrize("mutation", ["empty", "duplicate_role", "duplicate_participant", "duplicate_evidence",
-    "null_uuid", "uppercase_uuid", "unknown_field", "bad_digest", "bad_role", "too_many"])
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "empty",
+        "duplicate_role",
+        "duplicate_participant",
+        "duplicate_evidence",
+        "null_uuid",
+        "uppercase_uuid",
+        "unknown_field",
+        "bad_digest",
+        "bad_role",
+        "too_many",
+    ],
+)
 def test_invalid_manifest_roles(passing, mutation):
     payload = json.loads(passing["manifest_bytes"])
     roles = payload[7]
@@ -171,12 +215,16 @@ def test_invalid_manifest_roles(passing, mutation):
     elif mutation == "too_many":
         roles.extend([roles[0]] * 31)
     passing["manifest_bytes"] = encode(payload)
-    passing["record"] = replace(passing["record"], manifest_sha256=sha256(passing["manifest_bytes"]).hexdigest())
+    passing["record"] = replace(
+        passing["record"], manifest_sha256=sha256(passing["manifest_bytes"]).hexdigest()
+    )
     assert verify_document(**passing).manifest_binding is Check.FAIL
 
 
-@pytest.mark.parametrize("content", [b"", b"null", b"{\"x\":1}", b"\xff", b"[" * 1200 + b"]" * 1200,
-                                     b"x" * (MAX_MANIFEST_BYTES + 1)])
+@pytest.mark.parametrize(
+    "content",
+    [b"", b"null", b'{"x":1}', b"\xff", b"[" * 1200 + b"]" * 1200, b"x" * (MAX_MANIFEST_BYTES + 1)],
+)
 def test_malformed_manifest_even_if_digest_matches(passing, content):
     passing["manifest_bytes"] = content
     passing["record"] = replace(passing["record"], manifest_sha256=sha256(content).hexdigest())
@@ -197,10 +245,15 @@ def test_missing_manifest(case):
     assert report.outcome is Outcome.INCOMPLETE
 
 
-@pytest.mark.parametrize("field", ["correspondence", "cryptographic_signature", "certificate_chain", "revocation", "timestamp"])
+@pytest.mark.parametrize(
+    "field",
+    ["correspondence", "cryptographic_signature", "certificate_chain", "revocation", "timestamp"],
+)
 @pytest.mark.parametrize("verdict", [Check.FAIL, Check.UNAVAILABLE, Check.NOT_CHECKED])
 def test_independent_pdf_verdicts(passing, field, verdict):
-    passing["verify_pdf"].return_value = replace(passing["verify_pdf"].return_value, **{field: verdict})
+    passing["verify_pdf"].return_value = replace(
+        passing["verify_pdf"].return_value, **{field: verdict}
+    )
     result = verify_document(**passing)
     assert getattr(result.pdf, field) is verdict
     assert result.outcome is (Outcome.FAILED if verdict is Check.FAIL else Outcome.INCOMPLETE)
@@ -210,9 +263,13 @@ def test_independent_pdf_verdicts(passing, field, verdict):
 @pytest.mark.parametrize("verdict", [Check.NOT_CHECKED, Check.UNAVAILABLE, Check.FAIL])
 def test_optional_timestamp_policy(passing, verdict):
     passing["record"] = replace(passing["record"], timestamp_required=False)
-    passing["verify_pdf"].return_value = replace(passing["verify_pdf"].return_value, timestamp=verdict)
+    passing["verify_pdf"].return_value = replace(
+        passing["verify_pdf"].return_value, timestamp=verdict
+    )
     result = verify_document(**passing)
-    assert result.outcome is (Outcome.FAILED if verdict is Check.FAIL else Outcome.ALL_CHECKS_PASSED)
+    assert result.outcome is (
+        Outcome.FAILED if verdict is Check.FAIL else Outcome.ALL_CHECKS_PASSED
+    )
 
 
 @pytest.mark.parametrize("value", [None, True, "pass", {"status": "pass"}])
@@ -223,7 +280,9 @@ def test_invalid_validator_result(passing, callback, value):
 
 
 def test_pdf_checks_reject_string_status(passing):
-    passing["verify_pdf"].return_value = replace(passing["verify_pdf"].return_value, correspondence="pass")
+    passing["verify_pdf"].return_value = replace(
+        passing["verify_pdf"].return_value, correspondence="pass"
+    )
     assert verify_document(**passing).outcome is Outcome.INCOMPLETE
 
 
@@ -253,7 +312,9 @@ def test_lookup_tokens_are_opaque_and_redacted():
     assert public_result(None) == {"status": "not_confirmed"}
 
 
-@pytest.mark.parametrize("value", [None, True, "", "a" * 63, "a" * 65, "A" * 64, "g" * 64, b"a" * 64])
+@pytest.mark.parametrize(
+    "value", [None, True, "", "a" * 63, "a" * 65, "A" * 64, "g" * 64, b"a" * 64]
+)
 def test_malformed_token_is_refused(value):
     with pytest.raises(ValueError):
         lookup_digest(value)
@@ -271,7 +332,9 @@ def test_manifest_tampering_without_rehash(passing):
 @pytest.mark.parametrize("side", ["original", "final"])
 def test_matching_digest_wrong_size(passing, side):
     ref = getattr(passing["record"], side)
-    passing["record"] = replace(passing["record"], **{side: replace(ref, size_bytes=ref.size_bytes + 1)})
+    passing["record"] = replace(
+        passing["record"], **{side: replace(ref, size_bytes=ref.size_bytes + 1)}
+    )
     assert getattr(verify_document(**passing), f"{side}_integrity") is Check.FAIL
 
 

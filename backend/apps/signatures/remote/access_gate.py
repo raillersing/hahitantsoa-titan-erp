@@ -42,7 +42,7 @@ def attempt_schema_statements(schema):
 
 
 def _source(peer):
-    if not isinstance(peer, str) or len(peer) > 45 or '%' in peer:
+    if not isinstance(peer, str) or len(peer) > 45 or "%" in peer:
         raise InvitationError(_ERROR)
     try:
         address = ipaddress.ip_address(peer)
@@ -53,21 +53,27 @@ def _source(peer):
             address = address.ipv4_mapped
         else:
             # Aggregate IPv6 privacy addresses within one /64.
-            return b'6:' + address.packed[:8]
-    return b'4:' + address.packed
+            return b"6:" + address.packed[:8]
+    return b"4:" + address.packed
 
 
 def attempt_buckets(*, peer, tenant_id, invitation_id, key):
     """Return domain-separated pseudonyms; never hash or retain the token."""
-    if (type(key) is not bytes or not 32 <= len(key) <= 64
-            or any(not isinstance(v, UUID) or not v.int for v in (tenant_id, invitation_id))):
+    if (
+        type(key) is not bytes
+        or not 32 <= len(key) <= 64
+        or any(not isinstance(v, UUID) or not v.int for v in (tenant_id, invitation_id))
+    ):
         raise InvitationError(_ERROR)
     source = _source(peer)
-    prefix = b'titansign-remote-attempt-v1\x00'
+    prefix = b"titansign-remote-attempt-v1\x00"
     return (
-        hmac.new(key, prefix + b'source\x00' + source, hashlib.sha256).hexdigest(),
-        hmac.new(key, prefix + b'target\x00' + source + tenant_id.bytes + invitation_id.bytes,
-                 hashlib.sha256).hexdigest(),
+        hmac.new(key, prefix + b"source\x00" + source, hashlib.sha256).hexdigest(),
+        hmac.new(
+            key,
+            prefix + b"target\x00" + source + tenant_id.bytes + invitation_id.bytes,
+            hashlib.sha256,
+        ).hexdigest(),
     )
 
 
@@ -75,13 +81,13 @@ def _autocommit_db(using):
     from django.db import connections
 
     db = connections[using]
-    if db.vendor != 'postgresql' or db.in_atomic_block or not db.get_autocommit():
+    if db.vendor != "postgresql" or db.in_atomic_block or not db.get_autocommit():
         raise InvitationError(_ERROR)
     return db
 
 
 def _window(cursor):
-    cursor.execute('SELECT floor(extract(epoch FROM clock_timestamp()) / 60)::bigint * 60')
+    cursor.execute("SELECT floor(extract(epoch FROM clock_timestamp()) / 60)::bigint * 60")
     value = cursor.fetchone()[0]
     if type(value) is not int or value < 0 or value % WINDOW_SECONDS:
         raise InvitationError(_ERROR)
@@ -91,12 +97,14 @@ def _window(cursor):
 def _charge(cursor, table, bucket, window, limit):
     # PostgreSQL serializes concurrent updates to the same unique row. Saturate
     # rather than overflow; no read/modify/write race outside the database.
-    cursor.execute(f'INSERT INTO {table} AS current_attempt '
-                   '(bucket_sha256, window_start, hits) VALUES (%s, %s, 1) '
-                   'ON CONFLICT (bucket_sha256, window_start) DO UPDATE '
-                   'SET hits = current_attempt.hits + 1 '
-                   'WHERE current_attempt.hits < %s RETURNING hits',
-                   [bucket, window, limit])
+    cursor.execute(
+        f"INSERT INTO {table} AS current_attempt "
+        "(bucket_sha256, window_start, hits) VALUES (%s, %s, 1) "
+        "ON CONFLICT (bucket_sha256, window_start) DO UPDATE "
+        "SET hits = current_attempt.hits + 1 "
+        "WHERE current_attempt.hits < %s RETURNING hits",
+        [bucket, window, limit],
+    )
     row = cursor.fetchone()
     if row is None:
         return False
@@ -105,7 +113,7 @@ def _charge(cursor, table, bucket, window, limit):
     return True
 
 
-def charge_attempt(*, peer, tenant_id, invitation_id, key, schema, using='default'):
+def charge_attempt(*, peer, tenant_id, invitation_id, key, schema, using="default"):
     """Commit counters BEFORE any lookup, including attempts on unknown IDs.
 
     No nested transaction: rejection/rollback of the later exchange must not
@@ -115,8 +123,9 @@ def charge_attempt(*, peer, tenant_id, invitation_id, key, schema, using='defaul
     from django.db import transaction
 
     table = _table(schema)
-    source, target = attempt_buckets(peer=peer, tenant_id=tenant_id,
-                                     invitation_id=invitation_id, key=key)
+    source, target = attempt_buckets(
+        peer=peer, tenant_id=tenant_id, invitation_id=invitation_id, key=key
+    )
     db = _autocommit_db(using)
     with transaction.atomic(using=using):
         with db.cursor() as cursor:
@@ -126,8 +135,18 @@ def charge_attempt(*, peer, tenant_id, invitation_id, key, schema, using='defaul
             return _charge(cursor, table, target, window, TARGET_LIMIT)
 
 
-def throttled_exchange(*, peer, tenant_id, invitation_id, token, key, schema,
-                       resolve_current_access, create_capture_session, using='default'):
+def throttled_exchange(
+    *,
+    peer,
+    tenant_id,
+    invitation_id,
+    token,
+    key,
+    schema,
+    resolve_current_access,
+    create_capture_session,
+    using="default",
+):
     """Public service boundary candidate; always invoke before token lookup.
 
     Route must be POST, rate limited at ingress, no-store and non-atomic at
@@ -136,17 +155,28 @@ def throttled_exchange(*, peer, tenant_id, invitation_id, token, key, schema,
     """
     from django.db import transaction
 
-    if not charge_attempt(peer=peer, tenant_id=tenant_id, invitation_id=invitation_id,
-                          key=key, schema=schema, using=using):
+    if not charge_attempt(
+        peer=peer,
+        tenant_id=tenant_id,
+        invitation_id=invitation_id,
+        key=key,
+        schema=schema,
+        using=using,
+    ):
         raise InvitationError(_ERROR)
     with transaction.atomic(using=using):
-        return exchange_invitation(tenant_id=tenant_id, invitation_id=invitation_id,
-                                   token=token, schema=schema, using=using,
-                                   resolve_current_access=resolve_current_access,
-                                   create_capture_session=create_capture_session)
+        return exchange_invitation(
+            tenant_id=tenant_id,
+            invitation_id=invitation_id,
+            token=token,
+            schema=schema,
+            using=using,
+            resolve_current_access=resolve_current_access,
+            create_capture_session=create_capture_session,
+        )
 
 
-def purge_old_attempts(*, schema, batch_size=1000, using='default'):
+def purge_old_attempts(*, schema, batch_size=1000, using="default"):
     """Bounded maintenance, retaining current and previous two windows.
 
     Dedicated maintenance grants required. Schedule repeated calls separately;
@@ -160,10 +190,13 @@ def purge_old_attempts(*, schema, batch_size=1000, using='default'):
     with transaction.atomic(using=using):
         with db.cursor() as cursor:
             cutoff = _window(cursor) - 2 * WINDOW_SECONDS
-            cursor.execute(f'WITH expired AS (SELECT bucket_sha256, window_start FROM {table} '
-                           'WHERE window_start < %s ORDER BY window_start, bucket_sha256 '
-                           'LIMIT %s FOR UPDATE SKIP LOCKED) '
-                           f'DELETE FROM {table} AS a USING expired AS e '
-                           'WHERE a.bucket_sha256 = e.bucket_sha256 '
-                           'AND a.window_start = e.window_start', [cutoff, batch_size])
+            cursor.execute(
+                f"WITH expired AS (SELECT bucket_sha256, window_start FROM {table} "
+                "WHERE window_start < %s ORDER BY window_start, bucket_sha256 "
+                "LIMIT %s FOR UPDATE SKIP LOCKED) "
+                f"DELETE FROM {table} AS a USING expired AS e "
+                "WHERE a.bucket_sha256 = e.bucket_sha256 "
+                "AND a.window_start = e.window_start",
+                [cutoff, batch_size],
+            )
             return cursor.rowcount

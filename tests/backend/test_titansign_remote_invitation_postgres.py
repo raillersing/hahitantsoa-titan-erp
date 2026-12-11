@@ -41,7 +41,12 @@ import django
 django.setup()
 from django.db import connection, connections, DatabaseError, transaction
 from django.utils import timezone
-from apps.signatures.remote.invitation import CurrentAccess, InvitationError, InvitationScope, issue_invitation
+from apps.signatures.remote.invitation import (
+    CurrentAccess,
+    InvitationError,
+    InvitationScope,
+    issue_invitation,
+)
 from apps.signatures.remote.invitation_store import (
     exchange_invitation, invitation_schema_statements, stage_invitation,
 )
@@ -63,9 +68,12 @@ try:
     def resolve(current, alias):
         assert current == scope
         # Fixture lock models the required request-before-invitation ordering.
+        lock_key = int.from_bytes(scope.request_id.bytes[:8], 'big', signed=True)
         with connections[alias].cursor() as cursor:
-            cursor.execute('SELECT pg_catalog.pg_advisory_xact_lock(%s)', [int.from_bytes(scope.request_id.bytes[:8], 'big', signed=True)])
-        return CurrentAccess(scope, scope.recipient_ref, True, True, True, True, scope.consent_sha256, deadline)
+            cursor.execute('SELECT pg_catalog.pg_advisory_xact_lock(%s)', [lock_key])
+        return CurrentAccess(
+            scope, scope.recipient_ref, True, True, True, True, scope.consent_sha256, deadline
+        )
     def create(current, alias):
         assert current == scope
         session = uuid4()

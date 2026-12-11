@@ -4,6 +4,7 @@ No business state writes. All callers must be authorized server services in the
 same PostgreSQL transaction as issuance, holding the dossier/event/document
 locks. The feature is disabled unless explicitly enabled after qualification.
 """
+
 from __future__ import annotations
 
 import re
@@ -28,8 +29,10 @@ from apps.signatures.pdf_limits import (
 _ERROR = "signature_operational_revision_invalid"
 _SCHEMA = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
-_COLUMNS = ("revision_id, tenant_id, activity, dossier_id, document_id, event_id, "
-            "template_key, application_id, pdf_sha256, pdf_size")
+_COLUMNS = (
+    "revision_id, tenant_id, activity, dossier_id, document_id, event_id, "
+    "template_key, application_id, pdf_sha256, pdf_size"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,8 +56,12 @@ def _fail():
 
 
 def _table(schema):
-    if (not isinstance(schema, str) or not _SCHEMA.fullmatch(schema)
-            or schema in {"public", "information_schema"} or schema.startswith("pg_")):
+    if (
+        not isinstance(schema, str)
+        or not _SCHEMA.fullmatch(schema)
+        or schema in {"public", "information_schema"}
+        or schema.startswith("pg_")
+    ):
         _fail()
     return f'"{schema}"."titansign_operational_revision"'
 
@@ -81,8 +88,10 @@ def revision_schema_statements(schema: str) -> tuple[str, ...]:
             CHECK (pdf_size = pg_catalog.octet_length(pdf_bytes)),
             CHECK (pdf_sha256 = pg_catalog.encode(pg_catalog.sha256(pdf_bytes), 'hex'))
         )""",
-        f"CREATE TRIGGER ts_operational_revision_append_only BEFORE UPDATE OR DELETE OR TRUNCATE "
-        f'ON {table} FOR EACH STATEMENT EXECUTE FUNCTION "{schema}"."ts_reject_evidence_mutation"()',
+        "CREATE TRIGGER ts_operational_revision_append_only "
+        "BEFORE UPDATE OR DELETE OR TRUNCATE "
+        f"ON {table} FOR EACH STATEMENT "
+        f'EXECUTE FUNCTION "{schema}"."ts_reject_evidence_mutation"()',
         f"ALTER TABLE {table} ENABLE ALWAYS TRIGGER ts_operational_revision_append_only",
     )
 
@@ -100,8 +109,12 @@ def _db(using, tenant_id):
     except ValueError:
         _fail()
     schema = getattr(settings, "TITANSIGN_SCHEMA", None)
-    if (configured != tenant_id or db.vendor != "postgresql" or not db.in_atomic_block
-            or getattr(settings, "TITANSIGN_OPERATIONAL_FREEZE_ENABLED", False) is not True):
+    if (
+        configured != tenant_id
+        or db.vendor != "postgresql"
+        or not db.in_atomic_block
+        or getattr(settings, "TITANSIGN_OPERATIONAL_FREEZE_ENABLED", False) is not True
+    ):
         _fail()
     return db, _table(schema)
 
@@ -109,26 +122,47 @@ def _db(using, tenant_id):
 def _metadata(target, template_key, application_id, digest):
     validate_target(target)
     route = ROUTES.get(template_key) if isinstance(template_key, str) else None
-    if (route is None or route.activity not in (target.activity, "shared")
-            or (route.operation is None) != (target.event_id is None)
-            or (application_id is not None and (
-                not isinstance(application_id, UUID) or not application_id.int))
-            or (route.current_contract and application_id is None)
-            or not isinstance(digest, str) or not _DIGEST.fullmatch(digest)):
+    if (
+        route is None
+        or route.activity not in (target.activity, "shared")
+        or (route.operation is None) != (target.event_id is None)
+        or (
+            application_id is not None
+            and (not isinstance(application_id, UUID) or not application_id.int)
+        )
+        or (route.current_contract and application_id is None)
+        or not isinstance(digest, str)
+        or not _DIGEST.fullmatch(digest)
+    ):
         _fail()
-    return (target.revision_id, target.tenant_id, target.activity, target.dossier_id,
-            target.document_id, target.event_id, template_key, application_id, digest)
+    return (
+        target.revision_id,
+        target.tenant_id,
+        target.activity,
+        target.dossier_id,
+        target.document_id,
+        target.event_id,
+        template_key,
+        application_id,
+        digest,
+    )
 
 
 def _validate_bytes(data, digest, limit):
-    if (type(data) is not bytes or not 0 < len(data) <= limit
-            or sha256(data).hexdigest() != digest or not has_basic_pdf_envelope(data)):
+    if (
+        type(data) is not bytes
+        or not 0 < len(data) <= limit
+        or sha256(data).hexdigest() != digest
+        or not has_basic_pdf_envelope(data)
+    ):
         _fail()
 
 
 def _select_metadata(cursor, table, target):
-    cursor.execute(f"SELECT {_COLUMNS} FROM {table} WHERE tenant_id = %s AND revision_id = %s",
-                   [target.tenant_id, target.revision_id])
+    cursor.execute(
+        f"SELECT {_COLUMNS} FROM {table} WHERE tenant_id = %s AND revision_id = %s",
+        [target.tenant_id, target.revision_id],
+    )
     return cursor.fetchone()
 
 
@@ -141,9 +175,11 @@ def resolve_revision_target(*, target, template_key, application_id, digest, usi
     expected = _metadata(target, template_key, application_id, digest)
     db, table = _db(using, target.tenant_id)
     with db.cursor() as cursor:
-        cursor.execute(f"SELECT {_COLUMNS} FROM {table} WHERE tenant_id = %s "
-                       "AND document_id = %s AND pdf_sha256 = %s",
-                       [target.tenant_id, target.document_id, digest])
+        cursor.execute(
+            f"SELECT {_COLUMNS} FROM {table} WHERE tenant_id = %s "
+            "AND document_id = %s AND pdf_sha256 = %s",
+            [target.tenant_id, target.document_id, digest],
+        )
         row = cursor.fetchone()
     if row is None:
         return target
@@ -152,8 +188,9 @@ def resolve_revision_target(*, target, template_key, application_id, digest, usi
     return replace(target, revision_id=row[0])
 
 
-def load_operational_revision(*, target, template_key, application_id, digest,
-                              tenant_max_pdf_bytes=None, using="default"):
+def load_operational_revision(
+    *, target, template_key, application_id, digest, tenant_max_pdf_bytes=None, using="default"
+):
     """Read only an exact authorized binding; check size before loading bytea."""
     expected = _metadata(target, template_key, application_id, digest)
     limit = resolve_pdf_limit(tenant_max_pdf_bytes=tenant_max_pdf_bytes)
@@ -164,9 +201,11 @@ def load_operational_revision(*, target, template_key, application_id, digest,
             return None
         if tuple(row[:9]) != expected or type(row[9]) is not int or not 0 < row[9] <= limit:
             _fail()
-        cursor.execute(f"SELECT pdf_bytes FROM {table} WHERE tenant_id = %s AND revision_id = %s "
-                       "AND pdf_size = %s AND pg_catalog.octet_length(pdf_bytes) = %s",
-                       [target.tenant_id, target.revision_id, row[9], row[9]])
+        cursor.execute(
+            f"SELECT pdf_bytes FROM {table} WHERE tenant_id = %s AND revision_id = %s "
+            "AND pdf_size = %s AND pg_catalog.octet_length(pdf_bytes) = %s",
+            [target.tenant_id, target.revision_id, row[9], row[9]],
+        )
         payload = cursor.fetchone()
     if payload is None or not isinstance(payload[0], (bytes, memoryview)):
         _fail()
@@ -182,18 +221,26 @@ def store_operational_revision(revision, *, tenant_max_pdf_bytes=None, using="de
     if not isinstance(revision, OperationalRevision):
         _fail()
     target = revision.target
-    expected = _metadata(target, revision.template_key, revision.application_id, revision.pdf_sha256)
+    expected = _metadata(
+        target, revision.template_key, revision.application_id, revision.pdf_sha256
+    )
     limit = resolve_pdf_limit(tenant_max_pdf_bytes=tenant_max_pdf_bytes)
     _validate_bytes(revision.pdf_bytes, revision.pdf_sha256, limit)
     db, table = _db(using, target.tenant_id)
     with db.cursor() as cursor:
-        cursor.execute(f"INSERT INTO {table} ({_COLUMNS}, pdf_bytes) "
-                       "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
-                       "ON CONFLICT DO NOTHING",
-                       [*expected, len(revision.pdf_bytes), revision.pdf_bytes])
+        cursor.execute(
+            f"INSERT INTO {table} ({_COLUMNS}, pdf_bytes) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+            "ON CONFLICT DO NOTHING",
+            [*expected, len(revision.pdf_bytes), revision.pdf_bytes],
+        )
     persisted = load_operational_revision(
-        target=target, template_key=revision.template_key, application_id=revision.application_id,
-        digest=revision.pdf_sha256, tenant_max_pdf_bytes=tenant_max_pdf_bytes, using=using,
+        target=target,
+        template_key=revision.template_key,
+        application_id=revision.application_id,
+        digest=revision.pdf_sha256,
+        tenant_max_pdf_bytes=tenant_max_pdf_bytes,
+        using=using,
     )
     if persisted != revision:
         _fail()
@@ -204,8 +251,13 @@ def read_source_pdf(*, document, open_private, tenant_max_pdf_bytes=None):
     """Read the current ERP artifact via a canonical document-owned key only."""
     digest = document.pdf_content_checksum
     document_id = document.pk
-    if (not isinstance(document_id, UUID) or not document_id.int or not isinstance(digest, str)
-            or not _DIGEST.fullmatch(digest) or not callable(open_private)):
+    if (
+        not isinstance(document_id, UUID)
+        or not document_id.int
+        or not isinstance(digest, str)
+        or not _DIGEST.fullmatch(digest)
+        or not callable(open_private)
+    ):
         _fail()
     keys = {f"documents/{document_id}/{digest[:12]}.pdf", f"documents/{document_id}/{digest}.pdf"}
     if not isinstance(document.pdf_storage_path, str) or document.pdf_storage_path not in keys:
@@ -234,58 +286,94 @@ def read_source_pdf(*, document, open_private, tenant_max_pdf_bytes=None):
     return content
 
 
-def issue_persisted_operational_request(*, actor, target, policies, approved_template_policies,
-                                        resolve_signing_inputs, read_page_count,
-                                        tenant_max_pdf_bytes=None, using="default"):
+def issue_persisted_operational_request(
+    *,
+    actor,
+    target,
+    policies,
+    approved_template_policies,
+    resolve_signing_inputs,
+    read_page_count,
+    tenant_max_pdf_bytes=None,
+    using="default",
+):
     """Use the real issuance adapter with the durable resolver, not caller PDF bytes.
 
     `target.revision_id` is a server-allocated candidate UUID, never a client
-    identity. The durable resolver reuses an existing UUID under the dossier lock. `resolve_signing_inputs` is a
-    server policy/identity resolver, not a request payload. Existing snapshots
-    are reused only for the exact same binding. No network or storage writes.
+    identity. The durable resolver reuses an existing UUID under the dossier
+    lock. `resolve_signing_inputs` is a server policy/identity resolver, not a
+    request payload. Existing snapshots are reused only for the exact same
+    binding. No network or storage writes.
     """
     from django.conf import settings
     from django.core.files.storage import default_storage
 
-    if (getattr(settings, "TITANSIGN_OPERATIONAL_FREEZE_ENABLED", False) is not True
-            or not callable(resolve_signing_inputs)):
+    if getattr(settings, "TITANSIGN_OPERATIONAL_FREEZE_ENABLED", False) is not True or not callable(
+        resolve_signing_inputs
+    ):
         _fail()
 
     def resolve_id(locked_target, document, application_id, alias):
         if locked_target != target or alias != using:
             _fail()
         return resolve_revision_target(
-            target=locked_target, template_key=document.template_key, application_id=application_id,
-            digest=document.pdf_content_checksum, using=alias,
+            target=locked_target,
+            template_key=document.template_key,
+            application_id=application_id,
+            digest=document.pdf_content_checksum,
+            using=alias,
         )
 
     def resolve(locked_target, document, application_id, alias):
         if replace(locked_target, revision_id=target.revision_id) != target or alias != using:
             _fail()
         revision = load_operational_revision(
-            target=locked_target, template_key=document.template_key, application_id=application_id,
-            digest=document.pdf_content_checksum, tenant_max_pdf_bytes=tenant_max_pdf_bytes,
+            target=locked_target,
+            template_key=document.template_key,
+            application_id=application_id,
+            digest=document.pdf_content_checksum,
+            tenant_max_pdf_bytes=tenant_max_pdf_bytes,
             using=alias,
         )
         if revision is None:
-            content = read_source_pdf(document=document, open_private=lambda key: default_storage.open(key, "rb"),
-                                      tenant_max_pdf_bytes=tenant_max_pdf_bytes)
+            content = read_source_pdf(
+                document=document,
+                open_private=lambda key: default_storage.open(key, "rb"),
+                tenant_max_pdf_bytes=tenant_max_pdf_bytes,
+            )
             revision = store_operational_revision(
-                OperationalRevision(locked_target, document.template_key, application_id,
-                                    document.pdf_content_checksum, content),
-                tenant_max_pdf_bytes=tenant_max_pdf_bytes, using=alias,
+                OperationalRevision(
+                    locked_target,
+                    document.template_key,
+                    application_id,
+                    document.pdf_content_checksum,
+                    content,
+                ),
+                tenant_max_pdf_bytes=tenant_max_pdf_bytes,
+                using=alias,
             )
         inputs = resolve_signing_inputs(locked_target, document, alias)
         if not isinstance(inputs, OperationalSigningInputs):
             _fail()
         return FrozenOperationalDocument(
-            locked_target, revision.template_key, revision.application_id, revision.pdf_sha256,
-            revision.pdf_bytes, inputs.policy_key, inputs.participants, inputs.available_methods,
+            locked_target,
+            revision.template_key,
+            revision.application_id,
+            revision.pdf_sha256,
+            revision.pdf_bytes,
+            inputs.policy_key,
+            inputs.participants,
+            inputs.available_methods,
         )
 
     return issue_operational_request(
-        actor=actor, target=target, policies=policies,
-        approved_template_policies=approved_template_policies, resolve_frozen_document=resolve,
-        read_page_count=read_page_count, resolve_revision_target=resolve_id,
-        tenant_max_pdf_bytes=tenant_max_pdf_bytes, using=using,
+        actor=actor,
+        target=target,
+        policies=policies,
+        approved_template_policies=approved_template_policies,
+        resolve_frozen_document=resolve,
+        read_page_count=read_page_count,
+        resolve_revision_target=resolve_id,
+        tenant_max_pdf_bytes=tenant_max_pdf_bytes,
+        using=using,
     )

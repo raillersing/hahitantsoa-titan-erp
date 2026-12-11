@@ -100,19 +100,34 @@ def _db(using):
 
 def _values(record):
     s = record.scope
-    return (s.invitation_id, s.tenant_id, s.request_id, s.revision_id, s.participant_id,
-            s.document_sha256, s.policy_sha256, s.consent_sha256, s.recipient_ref,
-            record.token_sha256, record.issued_at, record.expires_at, record.state,
-            record.closed_at, record.session_id)
+    return (
+        s.invitation_id,
+        s.tenant_id,
+        s.request_id,
+        s.revision_id,
+        s.participant_id,
+        s.document_sha256,
+        s.policy_sha256,
+        s.consent_sha256,
+        s.recipient_ref,
+        record.token_sha256,
+        record.issued_at,
+        record.expires_at,
+        record.state,
+        record.closed_at,
+        record.session_id,
+    )
 
 
 def _load(db, table, tenant_id, invitation_id, *, lock):
     if any(not isinstance(v, UUID) or not v.int for v in (tenant_id, invitation_id)):
         raise InvitationError(_ERROR)
     with db.cursor() as cursor:
-        cursor.execute(f"SELECT {_COLUMNS} FROM {table} "
-                       "WHERE tenant_id = %s AND invitation_id = %s"
-                       + (" FOR UPDATE" if lock else ""), [tenant_id, invitation_id])
+        cursor.execute(
+            f"SELECT {_COLUMNS} FROM {table} "
+            "WHERE tenant_id = %s AND invitation_id = %s" + (" FOR UPDATE" if lock else ""),
+            [tenant_id, invitation_id],
+        )
         row = cursor.fetchone()
     if row is None:
         raise InvitationError(_ERROR)
@@ -121,12 +136,19 @@ def _load(db, table, tenant_id, invitation_id, *, lock):
 
 def _update(db, table, previous, closed):
     with db.cursor() as cursor:
-        cursor.execute(f"UPDATE {table} SET state = %s, closed_at = %s, session_id = %s "
-                       "WHERE tenant_id = %s AND invitation_id = %s AND state = 'issued' "
-                       "AND token_sha256 = %s",
-                       [closed.state, closed.closed_at, closed.session_id,
-                        previous.scope.tenant_id, previous.scope.invitation_id,
-                        previous.token_sha256])
+        cursor.execute(
+            f"UPDATE {table} SET state = %s, closed_at = %s, session_id = %s "
+            "WHERE tenant_id = %s AND invitation_id = %s AND state = 'issued' "
+            "AND token_sha256 = %s",
+            [
+                closed.state,
+                closed.closed_at,
+                closed.session_id,
+                previous.scope.tenant_id,
+                previous.scope.invitation_id,
+                previous.token_sha256,
+            ],
+        )
         if cursor.rowcount != 1:
             raise InvitationError(_ERROR)
 
@@ -137,14 +159,26 @@ def stage_invitation(record, *, schema, using="default"):
     if type(record) is not Invitation or record.state != "issued":
         raise InvitationError(_ERROR)
     with db.cursor() as cursor:
-        cursor.execute(f"INSERT INTO {table} ({_COLUMNS}) VALUES ("
-                       + ",".join(["%s"] * 15) + ") ON CONFLICT DO NOTHING", _values(record))
+        cursor.execute(
+            f"INSERT INTO {table} ({_COLUMNS}) VALUES ("
+            + ",".join(["%s"] * 15)
+            + ") ON CONFLICT DO NOTHING",
+            _values(record),
+        )
         if cursor.rowcount != 1:
             raise InvitationError(_ERROR)
 
 
-def exchange_invitation(*, tenant_id, invitation_id, token, schema, resolve_current_access,
-                        create_capture_session, using="default"):
+def exchange_invitation(
+    *,
+    tenant_id,
+    invitation_id,
+    token,
+    schema,
+    resolve_current_access,
+    create_capture_session,
+    using="default",
+):
     """Atomically exchange once for a session, with no signature or ERP mutation."""
     from django.db import transaction
     from django.utils import timezone
@@ -163,8 +197,9 @@ def exchange_invitation(*, tenant_id, invitation_id, token, schema, resolve_curr
         require_redeemable(current, token=token, access=access, now=timezone.now())
         session_id = create_capture_session(current.scope, using)
         # A slow factory may cross the invitation deadline. Roll back its work.
-        closed = redeem_invitation(current, token=token, access=access,
-                                    now=timezone.now(), session_id=session_id)
+        closed = redeem_invitation(
+            current, token=token, access=access, now=timezone.now(), session_id=session_id
+        )
         if transaction.get_rollback(using=using):
             raise InvitationError(_ERROR)
         _update(db, table, current, closed)

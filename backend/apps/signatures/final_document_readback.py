@@ -72,9 +72,7 @@ def _effective_limit(tenant_max_pdf_bytes: int | None) -> int:
         raise SignatureLifecycleError("signature_pdf_limit_invalid") from None
 
 
-def pdf_artifact_key(
-    reference: PDFArtifactRef, *, tenant_max_pdf_bytes: int | None = None
-) -> str:
+def pdf_artifact_key(reference: PDFArtifactRef, *, tenant_max_pdf_bytes: int | None = None) -> str:
     """Derive keys from server-owned scoped metadata and the effective budget."""
     return _pdf_artifact_key(reference, _effective_limit(tenant_max_pdf_bytes))
 

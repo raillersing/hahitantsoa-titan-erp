@@ -30,32 +30,64 @@ def candidate():
     tenant = uuid4()
     now = datetime(2026, 12, 9, tzinfo=UTC)
     policy = SignaturePolicySnapshot(
-        "contract", 1, "v1", 120,
+        "contract",
+        1,
+        "v1",
+        120,
         (SignatureRoleRule("client", frozenset({"connect"})),),
         (SignatureField(1, 0, 0, 100, 100, "client"),),
     )
     scope = ChallengeScope(
-        uuid4(), str(tenant), str(uuid4()), str(uuid4()), str(uuid4()),
-        "wacom_commercial", "a" * 64, "b" * 64,
+        uuid4(),
+        str(tenant),
+        str(uuid4()),
+        str(uuid4()),
+        str(uuid4()),
+        "wacom_commercial",
+        "a" * 64,
+        "b" * 64,
     )
     facts = ProviderFacts(
-        tenant, "wacom_commercial", 1, True, True, True, True, True,
-        now - timedelta(seconds=1), now + timedelta(minutes=1), 1,
+        tenant,
+        "wacom_commercial",
+        1,
+        True,
+        True,
+        True,
+        True,
+        True,
+        now - timedelta(seconds=1),
+        now + timedelta(minutes=1),
+        1,
     )
     artifact = b"synthetic-original-provider-proof\x00\xff"
     selection = require_provider_selection(
-        tenant_id=tenant, role_rule=policy.ordered_roles[0],
-        requested_provider=scope.provider, facts=facts, now=now,
+        tenant_id=tenant,
+        role_rule=policy.ordered_roles[0],
+        requested_provider=scope.provider,
+        facts=facts,
+        now=now,
     )
     policy_digest = frozen_policy_digest(policy, page_count=1)
     claims = CommercialProofClaims(
-        scope, selection.selection_sha256, policy_digest, "opaque-proof-1",
-        sha256(artifact).hexdigest(), len(artifact),
+        scope,
+        selection.selection_sha256,
+        policy_digest,
+        "opaque-proof-1",
+        sha256(artifact).hexdigest(),
+        len(artifact),
     )
     return dict(
-        scope=scope, issued_selection_sha256=selection.selection_sha256,
-        expected_policy_sha256=policy_digest, frozen_policy=policy, page_count=1,
-        role="client", facts=facts, now=now, evidence_id=uuid4(), artifact=artifact,
+        scope=scope,
+        issued_selection_sha256=selection.selection_sha256,
+        expected_policy_sha256=policy_digest,
+        frozen_policy=policy,
+        page_count=1,
+        role="client",
+        facts=facts,
+        now=now,
+        evidence_id=uuid4(),
+        artifact=artifact,
         verify_original_proof=Mock(return_value=claims),
     )
 
@@ -92,10 +124,15 @@ def test_wrong_provider_scope_refused(candidate, provider):
     candidate["verify_original_proof"].assert_not_called()
 
 
-@pytest.mark.parametrize("field,value", [
-    ("configuration_version", 2), ("remaining_uses", 0),
-    ("provider", "native_web"), ("tenant_id", UUID(int=1)),
-])
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("configuration_version", 2),
+        ("remaining_uses", 0),
+        ("provider", "native_web"),
+        ("tenant_id", UUID(int=1)),
+    ],
+)
 def test_changed_selection_or_quota_refused(candidate, field, value):
     candidate["facts"] = replace(candidate["facts"], **{field: value})
     with pytest.raises((ProviderSelectionError, SignatureLifecycleError)):
@@ -116,12 +153,19 @@ def test_invalid_license_time(candidate, boundary):
     candidate["verify_original_proof"].assert_not_called()
 
 
-@pytest.mark.parametrize("field,value", [
-    ("session_id", UUID(int=1)), ("tenant_id", str(UUID(int=1))),
-    ("request_id", "other"), ("revision_id", "other"), ("participant_id", "other"),
-    ("provider", "native_web"), ("capabilities_sha256", "c" * 64),
-    ("document_sha256", "c" * 64),
-])
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("session_id", UUID(int=1)),
+        ("tenant_id", str(UUID(int=1))),
+        ("request_id", "other"),
+        ("revision_id", "other"),
+        ("participant_id", "other"),
+        ("provider", "native_web"),
+        ("capabilities_sha256", "c" * 64),
+        ("document_sha256", "c" * 64),
+    ],
+)
 def test_each_proof_scope_component_is_checked(candidate, field, value):
     verifier = candidate["verify_original_proof"]
     verifier.return_value = replace(
@@ -131,12 +175,22 @@ def test_each_proof_scope_component_is_checked(candidate, field, value):
         prepare_wacom_commercial_evidence(**candidate)
 
 
-@pytest.mark.parametrize("field,value", [
-    ("selection_sha256", "0" * 64), ("policy_sha256", "0" * 64),
-    ("proof_id", ""), ("proof_id", "a" * 129), ("proof_id", "name@example.invalid"),
-    ("proof_id", None), ("artifact_sha256", "0" * 64), ("artifact_sha256", "invalid"),
-    ("artifact_size", 0), ("artifact_size", True), ("artifact_size", 1),
-])
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("selection_sha256", "0" * 64),
+        ("policy_sha256", "0" * 64),
+        ("proof_id", ""),
+        ("proof_id", "a" * 129),
+        ("proof_id", "name@example.invalid"),
+        ("proof_id", None),
+        ("artifact_sha256", "0" * 64),
+        ("artifact_sha256", "invalid"),
+        ("artifact_size", 0),
+        ("artifact_size", True),
+        ("artifact_size", 1),
+    ],
+)
 def test_claims_mismatch_or_invalid_metadata(candidate, field, value):
     verifier = candidate["verify_original_proof"]
     verifier.return_value = replace(verifier.return_value, **{field: value})
@@ -175,11 +229,17 @@ def test_provider_failure_does_not_expose_payload(candidate):
     assert exc.value.__suppress_context__
 
 
-@pytest.mark.parametrize("field,value", [
-    ("issued_selection_sha256", "0" * 64), ("expected_policy_sha256", "0" * 64),
-    ("page_count", 2), ("role", "unassigned"), ("evidence_id", UUID(int=0)),
-    ("verify_original_proof", None),
-])
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("issued_selection_sha256", "0" * 64),
+        ("expected_policy_sha256", "0" * 64),
+        ("page_count", 2),
+        ("role", "unassigned"),
+        ("evidence_id", UUID(int=0)),
+        ("verify_original_proof", None),
+    ],
+)
 def test_invalid_issued_context_refused(candidate, field, value):
     verifier = candidate["verify_original_proof"]
     candidate[field] = value
@@ -235,7 +295,9 @@ def test_artifact_size_limit_inclusive(candidate):
     artifact = b"x" * MAX_ARTIFACT_BYTES
     verifier = candidate["verify_original_proof"]
     verifier.return_value = replace(
-        verifier.return_value, artifact_size=len(artifact), artifact_sha256=sha256(artifact).hexdigest()
+        verifier.return_value,
+        artifact_size=len(artifact),
+        artifact_sha256=sha256(artifact).hexdigest(),
     )
     candidate["artifact"] = artifact
     result = prepare_wacom_commercial_evidence(**candidate)

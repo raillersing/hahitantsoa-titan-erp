@@ -104,9 +104,7 @@ def _aware(value: object) -> bool:
 
 def _owner(row, target: OperationalTarget) -> bool:
     expected = (
-        (target.dossier_id, None)
-        if target.activity == "titan"
-        else (None, target.dossier_id)
+        (target.dossier_id, None) if target.activity == "titan" else (None, target.dossier_id)
     )
     return (row.reservation_draft_id, row.hahitantsoa_event_draft_id) == expected
 
@@ -177,7 +175,11 @@ def validate_locked_document(
         or document.effective_contract_application_id != effective_id
         or not all(
             _aware(v) and v <= now
-            for v in (draft.contract_signed_at, draft.required_deposit_received_at, draft.confirmed_at)
+            for v in (
+                draft.contract_signed_at,
+                draft.required_deposit_received_at,
+                draft.confirmed_at,
+            )
         )
     ):
         _fail()
@@ -227,9 +229,9 @@ def validate_frozen_document(
         or (effective_id is not None and not _uuid(effective_id))
         or frozen.pdf_sha256 != document.pdf_content_checksum
         or type(frozen.pdf_bytes) is not bytes
-        or not 0 < len(frozen.pdf_bytes) <= resolve_pdf_limit(
-            tenant_max_pdf_bytes=tenant_max_pdf_bytes
-        )
+        or not 0
+        < len(frozen.pdf_bytes)
+        <= resolve_pdf_limit(tenant_max_pdf_bytes=tenant_max_pdf_bytes)
         or sha256(frozen.pdf_bytes).hexdigest() != frozen.pdf_sha256
         or not has_basic_pdf_envelope(frozen.pdf_bytes)
         or not isinstance(frozen.policy_key, str)
@@ -314,6 +316,7 @@ def issue_operational_request(
         else (HahitantsoaEventDraft, "hahitantsoa_event_draft_id")
     )
     owner = {owner_field: target.dossier_id}
+
     def authorize(route: DocumentRoute) -> None:
         caps = capabilities_for_persisted_actor(actor=actor)
         # Conservative initial policy: sensitive-write capability for all
@@ -337,8 +340,12 @@ def issue_operational_request(
         )
         effective_id = effective.pk if effective is not None else None
         route = validate_locked_document(
-            target=target, draft=draft, document=document, event=event,
-            effective_id=effective_id, now=timezone.now(),
+            target=target,
+            draft=draft,
+            document=document,
+            event=event,
+            effective_id=effective_id,
+            now=timezone.now(),
         )
         authorize(route)
         definition = get_document_template_definition(document.template_key)
@@ -402,8 +409,12 @@ def issue_operational_request(
             ):
                 _fail()
             return AuthorizedRevision(
-                core_target, frozen.policy_key, frozen.pdf_sha256,
-                pages, frozen.participants, frozen.available_methods,
+                core_target,
+                frozen.policy_key,
+                frozen.pdf_sha256,
+                pages,
+                frozen.participants,
+                frozen.available_methods,
             )
 
         request = issue_erp_request(

@@ -1,4 +1,5 @@
 """Dedicated PostgreSQL qualification; isolated generated schema only."""
+
 import os
 import subprocess
 import sys
@@ -7,14 +8,18 @@ import pytest
 
 
 def test_access_gate_postgresql():
-    port = os.environ.get('TITANSIGN_TEST_POSTGRES_PORT', '5432')
-    if (os.environ.get('POSTGRES_DB') != 'titansign_ci_schema'
-            or os.environ.get('POSTGRES_USER') != 'titansign_ci'
-            or os.environ.get('POSTGRES_HOST') != 'localhost'
-            or not port.isascii() or not port.isdecimal() or not 1 <= int(port) <= 65535
-            or os.environ.get('POSTGRES_PORT') != port):
-        pytest.skip('Requires dedicated TitanSign CI PostgreSQL')
-    script = r'''
+    port = os.environ.get("TITANSIGN_TEST_POSTGRES_PORT", "5432")
+    if (
+        os.environ.get("POSTGRES_DB") != "titansign_ci_schema"
+        or os.environ.get("POSTGRES_USER") != "titansign_ci"
+        or os.environ.get("POSTGRES_HOST") != "localhost"
+        or not port.isascii()
+        or not port.isdecimal()
+        or not 1 <= int(port) <= 65535
+        or os.environ.get("POSTGRES_PORT") != port
+    ):
+        pytest.skip("Requires dedicated TitanSign CI PostgreSQL")
+    script = r"""
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -92,7 +97,8 @@ try:
 finally:
     with connection.cursor() as cursor:
         cursor.execute(f'DROP SCHEMA "{schema}" CASCADE')
-'''
-    result = subprocess.run([sys.executable, '-c', script], capture_output=True,
-                            text=True, timeout=90, check=False)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=90, check=False
+    )
     assert result.returncode == 0, result.stdout + result.stderr

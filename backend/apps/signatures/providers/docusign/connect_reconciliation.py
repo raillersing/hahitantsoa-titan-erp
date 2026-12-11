@@ -28,9 +28,7 @@ _EVENTS = frozenset(
 _STATUSES = frozenset({"created", "sent", "delivered", "completed", "declined", "voided"})
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _CONFIG = re.compile(r"[1-9][0-9]{0,18}")
-_TIMESTAMP = re.compile(
-    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,7})?Z"
-)
+_TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,7})?Z")
 _ERROR = "signature_connect_reconciliation_invalid"
 _MAX_GENERATION = 2**63 - 1
 
@@ -97,26 +95,41 @@ class EnvelopeBinding:
 
 
 def _validate_binding(binding: EnvelopeBinding) -> None:
-    if not isinstance(binding, EnvelopeBinding) or any(
-        not isinstance(value, UUID) or not value.int
-        for value in (binding.tenant_id, binding.request_id, binding.revision_id,
-                      binding.account_id, binding.envelope_id)
-    ) or type(binding.document_sha256) is not str or not _DIGEST.fullmatch(
-        binding.document_sha256
-    ) or type(binding.configuration_id) is not str or not _CONFIG.fullmatch(
-        binding.configuration_id
-    ) or type(binding.configuration_version) is not int or not (
-        0 < binding.configuration_version <= _MAX_GENERATION
+    if (
+        not isinstance(binding, EnvelopeBinding)
+        or any(
+            not isinstance(value, UUID) or not value.int
+            for value in (
+                binding.tenant_id,
+                binding.request_id,
+                binding.revision_id,
+                binding.account_id,
+                binding.envelope_id,
+            )
+        )
+        or type(binding.document_sha256) is not str
+        or not _DIGEST.fullmatch(binding.document_sha256)
+        or type(binding.configuration_id) is not str
+        or not _CONFIG.fullmatch(binding.configuration_id)
+        or type(binding.configuration_version) is not int
+        or not (0 < binding.configuration_version <= _MAX_GENERATION)
     ):
         raise ConnectReconciliationError(_ERROR)
 
 
 def binding_digest(binding: EnvelopeBinding) -> str:
     _validate_binding(binding)
-    fields = ["titansign-docusign-envelope-v1", str(binding.tenant_id),
-              str(binding.request_id), str(binding.revision_id), binding.document_sha256,
-              str(binding.account_id), str(binding.envelope_id), binding.configuration_id,
-              binding.configuration_version]
+    fields = [
+        "titansign-docusign-envelope-v1",
+        str(binding.tenant_id),
+        str(binding.request_id),
+        str(binding.revision_id),
+        binding.document_sha256,
+        str(binding.account_id),
+        str(binding.envelope_id),
+        binding.configuration_id,
+        binding.configuration_version,
+    ]
     return hashlib.sha256(json.dumps(fields, separators=(",", ":")).encode("ascii")).hexdigest()
 
 
@@ -161,12 +174,14 @@ def admit_connect_notice(
         if type(event) is not str or event not in _EVENTS or value.get("apiVersion") != "v2.1":
             raise ConnectReconciliationError(_ERROR)
         data = value["data"]
-        if (_uuid(data["accountId"]) != binding.account_id
-                or _uuid(data["envelopeId"]) != binding.envelope_id
-                or _config(value["configurationId"]) != binding.configuration_id):
+        if (
+            _uuid(data["accountId"]) != binding.account_id
+            or _uuid(data["envelopeId"]) != binding.envelope_id
+            or _config(value["configurationId"]) != binding.configuration_id
+        ):
             raise ConnectReconciliationError(_ERROR)
         generated = _timestamp(value["generatedDateTime"])
-    except (KeyError, TypeError, ValueError, RecursionError):
+    except KeyError, TypeError, ValueError, RecursionError:
         raise ConnectReconciliationError(_ERROR) from None
     return ReconciliationHint(binding_digest(binding), auth.body_sha256, event, generated)
 
@@ -179,9 +194,13 @@ class ReconciliationCursor:
 
 
 def _validate_cursor(cursor: ReconciliationCursor, digest: str) -> None:
-    if (not isinstance(cursor, ReconciliationCursor) or cursor.binding_sha256 != digest
-            or type(cursor.requested) is not int or type(cursor.processed) is not int
-            or not 0 <= cursor.processed <= cursor.requested <= _MAX_GENERATION):
+    if (
+        not isinstance(cursor, ReconciliationCursor)
+        or cursor.binding_sha256 != digest
+        or type(cursor.requested) is not int
+        or type(cursor.processed) is not int
+        or not 0 <= cursor.processed <= cursor.requested <= _MAX_GENERATION
+    ):
         raise ConnectReconciliationError(_ERROR)
 
 
@@ -201,10 +220,15 @@ def request_refresh(
     """
     digest = binding_digest(binding)
     _validate_cursor(cursor, digest)
-    if (not isinstance(hint, ReconciliationHint) or hint.binding_sha256 != digest
-            or type(hint.body_sha256) is not str or not _DIGEST.fullmatch(hint.body_sha256)
-            or type(hint.event) is not str or hint.event not in _EVENTS
-            or type(already_recorded) is not bool):
+    if (
+        not isinstance(hint, ReconciliationHint)
+        or hint.binding_sha256 != digest
+        or type(hint.body_sha256) is not str
+        or not _DIGEST.fullmatch(hint.body_sha256)
+        or type(hint.event) is not str
+        or hint.event not in _EVENTS
+        or type(already_recorded) is not bool
+    ):
         raise ConnectReconciliationError(_ERROR)
     _timestamp(hint.generated_at)
     if already_recorded:
@@ -217,6 +241,7 @@ def request_refresh(
 @dataclass(frozen=True, slots=True)
 class AuthoritativeEnvelopeStatus:
     """Only an authorized server API client may construct this observation."""
+
     binding_sha256: str
     fetched_generation: int
     account_id: UUID
@@ -247,18 +272,26 @@ def finish_refresh(
     """
     digest = binding_digest(binding)
     _validate_cursor(cursor, digest)
-    if (type(fetched_generation) is not int or not 0 < fetched_generation <= cursor.requested
-            or not isinstance(observation, AuthoritativeEnvelopeStatus)
-            or observation.binding_sha256 != digest
-            or type(observation.fetched_generation) is not int
-            or observation.fetched_generation != fetched_generation
-            or observation.account_id != binding.account_id
-            or observation.envelope_id != binding.envelope_id
-            or type(observation.status) is not str or observation.status not in _STATUSES):
+    if (
+        type(fetched_generation) is not int
+        or not 0 < fetched_generation <= cursor.requested
+        or not isinstance(observation, AuthoritativeEnvelopeStatus)
+        or observation.binding_sha256 != digest
+        or type(observation.fetched_generation) is not int
+        or observation.fetched_generation != fetched_generation
+        or observation.account_id != binding.account_id
+        or observation.envelope_id != binding.envelope_id
+        or type(observation.status) is not str
+        or observation.status not in _STATUSES
+    ):
         raise ConnectReconciliationError(_ERROR)
     if fetched_generation != cursor.requested or fetched_generation <= cursor.processed:
         return ReconciliationResult(cursor, "stale_refresh")
-    disposition = {"completed": "verify_evidence_required", "declined": "review_declined",
-                   "voided": "review_voided"}.get(observation.status, "awaiting_provider")
-    return ReconciliationResult(ReconciliationCursor(digest, cursor.requested, fetched_generation),
-                                disposition)
+    disposition = {
+        "completed": "verify_evidence_required",
+        "declined": "review_declined",
+        "voided": "review_voided",
+    }.get(observation.status, "awaiting_provider")
+    return ReconciliationResult(
+        ReconciliationCursor(digest, cursor.requested, fetched_generation), disposition
+    )

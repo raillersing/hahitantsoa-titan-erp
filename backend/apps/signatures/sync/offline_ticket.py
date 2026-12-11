@@ -39,7 +39,7 @@ def _utc(value):
         if not isinstance(value, datetime) or value.utcoffset() is None:
             raise ValueError
         return value.astimezone(UTC)
-    except (OverflowError, ValueError, TypeError):
+    except OverflowError, ValueError, TypeError:
         raise OfflineTicketError(_ERROR) from None
 
 
@@ -61,12 +61,29 @@ class OfflineScope:
     capabilities_sha256: str
 
     def __post_init__(self):
-        if (not all(_uuid(v) for v in (self.tenant_id, self.request_id, self.revision_id,
-                                     self.participant_id, self.device_id))
-                or type(self.provider) is not str or self.provider not in _PROVIDERS
-                or not all(type(v) is str and _HEX.fullmatch(v) for v in (
-                    self.document_sha256, self.policy_sha256, self.consent_sha256,
-                    self.capabilities_sha256))):
+        if (
+            not all(
+                _uuid(v)
+                for v in (
+                    self.tenant_id,
+                    self.request_id,
+                    self.revision_id,
+                    self.participant_id,
+                    self.device_id,
+                )
+            )
+            or type(self.provider) is not str
+            or self.provider not in _PROVIDERS
+            or not all(
+                type(v) is str and _HEX.fullmatch(v)
+                for v in (
+                    self.document_sha256,
+                    self.policy_sha256,
+                    self.consent_sha256,
+                    self.capabilities_sha256,
+                )
+            )
+        ):
             raise OfflineTicketError(_ERROR)
 
 
@@ -79,8 +96,12 @@ class OfflineTicket:
     expires_at: datetime
 
     def __post_init__(self):
-        if (not _uuid(self.ticket_id) or type(self.scope) is not OfflineScope
-                or type(self.key_id) is not str or not _KEY.fullmatch(self.key_id)):
+        if (
+            not _uuid(self.ticket_id)
+            or type(self.scope) is not OfflineScope
+            or type(self.key_id) is not str
+            or not _KEY.fullmatch(self.key_id)
+        ):
             raise OfflineTicketError(_ERROR)
         issued, expires = _utc(self.issued_at), _utc(self.expires_at)
         if not timedelta(0) < expires - issued <= timedelta(seconds=MAX_TTL_SECONDS):
@@ -97,20 +118,37 @@ class SignedOfflineTicket:
 
 def _canonical(ticket):
     s = ticket.scope
-    return json.dumps([
-        str(ticket.ticket_id), str(s.tenant_id), str(s.request_id), str(s.revision_id),
-        str(s.participant_id), str(s.device_id), s.provider, s.document_sha256,
-        s.policy_sha256, s.consent_sha256, s.capabilities_sha256, ticket.key_id,
-        ticket.issued_at.isoformat(timespec="microseconds"),
-        ticket.expires_at.isoformat(timespec="microseconds"),
-    ], ensure_ascii=True, separators=(",", ":")).encode("ascii")
+    return json.dumps(
+        [
+            str(ticket.ticket_id),
+            str(s.tenant_id),
+            str(s.request_id),
+            str(s.revision_id),
+            str(s.participant_id),
+            str(s.device_id),
+            s.provider,
+            s.document_sha256,
+            s.policy_sha256,
+            s.consent_sha256,
+            s.capabilities_sha256,
+            ticket.key_id,
+            ticket.issued_at.isoformat(timespec="microseconds"),
+            ticket.expires_at.isoformat(timespec="microseconds"),
+        ],
+        ensure_ascii=True,
+        separators=(",", ":"),
+    ).encode("ascii")
 
 
-def issue_offline_ticket(*, scope, ticket_id, key_id, signing_key, now,
-                         request_expires_at, ttl_seconds=MAX_TTL_SECONDS):
+def issue_offline_ticket(
+    *, scope, ticket_id, key_id, signing_key, now, request_expires_at, ttl_seconds=MAX_TTL_SECONDS
+):
     """Server-only; caller must authorize scope and durably register ticket ID."""
-    if (type(ttl_seconds) is not int or not 0 < ttl_seconds <= MAX_TTL_SECONDS
-            or not isinstance(signing_key, Ed25519PrivateKey)):
+    if (
+        type(ttl_seconds) is not int
+        or not 0 < ttl_seconds <= MAX_TTL_SECONDS
+        or not isinstance(signing_key, Ed25519PrivateKey)
+    ):
         raise OfflineTicketError(_ERROR)
     issued, deadline = _utc(now), _utc(request_expires_at)
     if deadline <= issued:
@@ -121,15 +159,21 @@ def issue_offline_ticket(*, scope, ticket_id, key_id, signing_key, now,
     return SignedOfflineTicket(payload, signing_key.sign(_DOMAIN + payload))
 
 
-def verify_offline_ticket(signed, *, expected_scope, expected_key_id, pinned_key, now,
-                          request_expires_at):
+def verify_offline_ticket(
+    signed, *, expected_scope, expected_key_id, pinned_key, now, request_expires_at
+):
     """Authenticate canonical claims at a trusted instant; no replay consumption."""
-    if (type(signed) is not SignedOfflineTicket or type(signed.payload) is not bytes
-            or not 0 < len(signed.payload) <= MAX_TICKET_BYTES
-            or type(signed.signature) is not bytes or len(signed.signature) != 64
-            or not isinstance(pinned_key, Ed25519PublicKey)
-            or type(expected_scope) is not OfflineScope
-            or type(expected_key_id) is not str or not _KEY.fullmatch(expected_key_id)):
+    if (
+        type(signed) is not SignedOfflineTicket
+        or type(signed.payload) is not bytes
+        or not 0 < len(signed.payload) <= MAX_TICKET_BYTES
+        or type(signed.signature) is not bytes
+        or len(signed.signature) != 64
+        or not isinstance(pinned_key, Ed25519PublicKey)
+        or type(expected_scope) is not OfflineScope
+        or type(expected_key_id) is not str
+        or not _KEY.fullmatch(expected_key_id)
+    ):
         raise OfflineTicketError(_ERROR)
     try:
         pinned_key.verify(signed.signature, _DOMAIN + signed.payload)
@@ -137,23 +181,35 @@ def verify_offline_ticket(signed, *, expected_scope, expected_key_id, pinned_key
         if type(values) is not list or len(values) != 14 or any(type(v) is not str for v in values):
             raise ValueError
         scope = OfflineScope(*(UUID(v) for v in values[1:6]), *values[6:11])
-        ticket = OfflineTicket(UUID(values[0]), scope, values[11],
-                               datetime.fromisoformat(values[12]), datetime.fromisoformat(values[13]))
+        ticket = OfflineTicket(
+            UUID(values[0]),
+            scope,
+            values[11],
+            datetime.fromisoformat(values[12]),
+            datetime.fromisoformat(values[13]),
+        )
         instant, deadline = _utc(now), _utc(request_expires_at)
-        if (signed.payload != _canonical(ticket) or scope != expected_scope
-                or ticket.key_id != expected_key_id
-                or not ticket.issued_at <= instant < min(ticket.expires_at, deadline)
-                or ticket.expires_at > deadline):
+        if (
+            signed.payload != _canonical(ticket)
+            or scope != expected_scope
+            or ticket.key_id != expected_key_id
+            or not ticket.issued_at <= instant < min(ticket.expires_at, deadline)
+            or ticket.expires_at > deadline
+        ):
             raise ValueError
         return ticket
-    except (InvalidSignature, ValueError, TypeError, OverflowError, RecursionError):
+    except InvalidSignature, ValueError, TypeError, OverflowError, RecursionError:
         raise OfflineTicketError(_ERROR) from None
 
 
 def ticket_fingerprint(signed):
     """Bind local ciphertext to exact signed ticket bytes; not verification."""
-    if (type(signed) is not SignedOfflineTicket or type(signed.payload) is not bytes
-            or not 0 < len(signed.payload) <= MAX_TICKET_BYTES
-            or type(signed.signature) is not bytes or len(signed.signature) != 64):
+    if (
+        type(signed) is not SignedOfflineTicket
+        or type(signed.payload) is not bytes
+        or not 0 < len(signed.payload) <= MAX_TICKET_BYTES
+        or type(signed.signature) is not bytes
+        or len(signed.signature) != 64
+    ):
         raise OfflineTicketError(_ERROR)
     return sha256(_DOMAIN + signed.payload + signed.signature).digest()

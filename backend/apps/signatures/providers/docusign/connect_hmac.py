@@ -59,7 +59,7 @@ def _parse_signatures(headers: tuple[tuple[str, str], ...]) -> tuple[bytes, ...]
         indices.add(index)
         try:
             digest = base64.b64decode(value, validate=True)
-        except (ValueError, binascii.Error):
+        except ValueError, binascii.Error:
             raise ConnectAuthenticationError(_ERROR) from None
         if len(digest) != 32 or base64.b64encode(digest).decode("ascii") != value:
             raise ConnectAuthenticationError(_ERROR)

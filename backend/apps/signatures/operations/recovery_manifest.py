@@ -54,7 +54,8 @@ def _uuid(value):
 def canonical_manifest(manifest):
     if (
         type(manifest) is not BackupManifest
-        or not _uuid(manifest.snapshot_id) or not _uuid(manifest.tenant_id)
+        or not _uuid(manifest.snapshot_id)
+        or not _uuid(manifest.tenant_id)
         or type(manifest.artifacts) is not tuple
         or not 2 <= len(manifest.artifacts) <= MAX_ARTIFACTS
     ):
@@ -63,11 +64,15 @@ def canonical_manifest(manifest):
     counts = dict.fromkeys(_KINDS, 0)
     for artifact in manifest.artifacts:
         if (
-            type(artifact) is not BackupArtifact or not _uuid(artifact.artifact_id)
-            or artifact.artifact_id in seen or type(artifact.kind) is not str
-            or artifact.kind not in _KINDS or type(artifact.size_bytes) is not int
+            type(artifact) is not BackupArtifact
+            or not _uuid(artifact.artifact_id)
+            or artifact.artifact_id in seen
+            or type(artifact.kind) is not str
+            or artifact.kind not in _KINDS
+            or type(artifact.size_bytes) is not int
             or not 0 < artifact.size_bytes < 2**63
-            or type(artifact.sha256_hex) is not str or not _DIGEST.fullmatch(artifact.sha256_hex)
+            or type(artifact.sha256_hex) is not str
+            or not _DIGEST.fullmatch(artifact.sha256_hex)
         ):
             raise RecoveryError("backup_manifest_invalid")
         seen.add(artifact.artifact_id)
@@ -76,14 +81,29 @@ def canonical_manifest(manifest):
         raise RecoveryError("backup_manifest_invalid")
     rows = sorted(manifest.artifacts, key=lambda a: a.artifact_id.hex)
     return json.dumps(
-        ["titansign-recovery-manifest-v1", str(manifest.tenant_id), str(manifest.snapshot_id),
-         [[str(a.artifact_id), a.kind, a.size_bytes, a.sha256_hex] for a in rows]],
-        separators=(",", ":"), ensure_ascii=True,
+        [
+            "titansign-recovery-manifest-v1",
+            str(manifest.tenant_id),
+            str(manifest.snapshot_id),
+            [[str(a.artifact_id), a.kind, a.size_bytes, a.sha256_hex] for a in rows],
+        ],
+        separators=(",", ":"),
+        ensure_ascii=True,
     ).encode("ascii")
 
 
-def verify_backup(*, manifest, signature, pinned_key, expected_tenant, expected_snapshot,
-                  expected_manifest_sha256, available_ids, open_artifact, max_total_bytes):
+def verify_backup(
+    *,
+    manifest,
+    signature,
+    pinned_key,
+    expected_tenant,
+    expected_snapshot,
+    expected_manifest_sha256,
+    available_ids,
+    open_artifact,
+    max_total_bytes,
+):
     """Check exact authenticated inventory and all bytes in bounded chunks.
 
     open_artifact must return a private immutable binary context manager for the
@@ -92,18 +112,23 @@ def verify_backup(*, manifest, signature, pinned_key, expected_tenant, expected_
     """
     data = canonical_manifest(manifest)
     if (
-        not _uuid(expected_tenant) or not _uuid(expected_snapshot)
-        or manifest.tenant_id != expected_tenant or manifest.snapshot_id != expected_snapshot
+        not _uuid(expected_tenant)
+        or not _uuid(expected_snapshot)
+        or manifest.tenant_id != expected_tenant
+        or manifest.snapshot_id != expected_snapshot
         or type(expected_manifest_sha256) is not str
         or not _DIGEST.fullmatch(expected_manifest_sha256)
         or not compare_digest(sha256(data).hexdigest(), expected_manifest_sha256)
         or not isinstance(pinned_key, Ed25519PublicKey)
-        or type(signature) is not bytes or len(signature) != 64
-        or type(available_ids) is not frozenset or len(available_ids) > MAX_ARTIFACTS
+        or type(signature) is not bytes
+        or len(signature) != 64
+        or type(available_ids) is not frozenset
+        or len(available_ids) > MAX_ARTIFACTS
         or any(not _uuid(a) for a in available_ids)
         or available_ids != frozenset(a.artifact_id for a in manifest.artifacts)
         or not callable(open_artifact)
-        or type(max_total_bytes) is not int or max_total_bytes <= 0
+        or type(max_total_bytes) is not int
+        or max_total_bytes <= 0
     ):
         raise RecoveryError("backup_inventory_invalid")
     total = sum(a.size_bytes for a in manifest.artifacts)

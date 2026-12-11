@@ -27,11 +27,13 @@ DEADLINE = NOW + timedelta(hours=2)
 
 @pytest.fixture
 def fixture():
-    scope = InvitationScope(uuid4(), uuid4(), uuid4(), uuid4(), uuid4(),
-                            "a" * 64, "b" * 64, "c" * 64, "customer-123")
+    scope = InvitationScope(
+        uuid4(), uuid4(), uuid4(), uuid4(), uuid4(), "a" * 64, "b" * 64, "c" * 64, "customer-123"
+    )
     issued = issue_invitation(scope, now=NOW, request_expires_at=DEADLINE)
-    access = CurrentAccess(scope, "customer-123", True, True, True, True,
-                           scope.consent_sha256, DEADLINE)
+    access = CurrentAccess(
+        scope, "customer-123", True, True, True, True, scope.consent_sha256, DEADLINE
+    )
     return issued, access
 
 
@@ -57,8 +59,9 @@ def test_issue_and_redeem(fixture):
         redeem_invitation(record, token=issued.token, access=access, now=NOW, session_id=uuid4())
 
 
-@pytest.mark.parametrize("field", ["invitation_id", "tenant_id", "request_id", "revision_id",
-                                  "participant_id"])
+@pytest.mark.parametrize(
+    "field", ["invitation_id", "tenant_id", "request_id", "revision_id", "participant_id"]
+)
 def test_identity_substitution(fixture, field):
     issued, access = fixture
     with pytest.raises(InvitationError):
@@ -72,8 +75,9 @@ def test_digest_substitution(fixture, field):
         redeem(issued, replace(access, scope=replace(access.scope, **{field: "d" * 64})))
 
 
-@pytest.mark.parametrize("field", ["identity_verified", "remote_authorized", "participant_eligible",
-                                  "consent_accepted"])
+@pytest.mark.parametrize(
+    "field", ["identity_verified", "remote_authorized", "participant_eligible", "consent_accepted"]
+)
 @pytest.mark.parametrize("value", [False, None, 1, "true"])
 def test_requires_independent_access_checks(fixture, field, value):
     issued, access = fixture
@@ -81,26 +85,39 @@ def test_requires_independent_access_checks(fixture, field, value):
         redeem(issued, replace(access, **{field: value}))
 
 
-@pytest.mark.parametrize("field,value", [("authenticated_recipient_ref", "customer-456"),
-                                         ("accepted_consent_sha256", "d" * 64),
-                                         ("request_expires_at", NOW),
-                                         ("request_expires_at", NOW.replace(tzinfo=None))])
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("authenticated_recipient_ref", "customer-456"),
+        ("accepted_consent_sha256", "d" * 64),
+        ("request_expires_at", NOW),
+        ("request_expires_at", NOW.replace(tzinfo=None)),
+    ],
+)
 def test_wrong_recipient_consent_or_request_expiry(fixture, field, value):
     issued, access = fixture
     with pytest.raises(InvitationError):
         redeem(issued, replace(access, **{field: value}))
 
 
-@pytest.mark.parametrize("token", [None, "", "f" * 63, "f" * 65, "F" * 64, "g" * 64, "0" * 64,
-                                   b"0" * 64])
+@pytest.mark.parametrize(
+    "token", [None, "", "f" * 63, "f" * 65, "F" * 64, "g" * 64, "0" * 64, b"0" * 64]
+)
 def test_invalid_token(fixture, token):
     issued, access = fixture
     with pytest.raises(InvitationError, match="^remote_invitation_unavailable$"):
         redeem(issued, access, token=token)
 
 
-@pytest.mark.parametrize("instant", [NOW - timedelta(microseconds=1), DEADLINE,
-                                     DEADLINE + timedelta(seconds=1), NOW.replace(tzinfo=None)])
+@pytest.mark.parametrize(
+    "instant",
+    [
+        NOW - timedelta(microseconds=1),
+        DEADLINE,
+        DEADLINE + timedelta(seconds=1),
+        NOW.replace(tzinfo=None),
+    ],
+)
 def test_reject_clock_and_expiry(fixture, instant):
     issued, access = fixture
     with pytest.raises(InvitationError):
@@ -123,12 +140,16 @@ def test_invalid_ttl(fixture, ttl):
 @pytest.mark.parametrize("ttl", [1, 60, 3600, 86400])
 def test_ttl_capped_by_request(fixture, ttl):
     _, access = fixture
-    issued = issue_invitation(access.scope, now=NOW, request_expires_at=DEADLINE, lifetime_seconds=ttl)
+    issued = issue_invitation(
+        access.scope, now=NOW, request_expires_at=DEADLINE, lifetime_seconds=ttl
+    )
     assert issued.invitation.expires_at == min(NOW + timedelta(seconds=ttl), DEADLINE)
 
 
-@pytest.mark.parametrize("when,state", [(NOW, "revoked"), (DEADLINE, "expired"),
-                                       (DEADLINE + timedelta(seconds=1), "expired")])
+@pytest.mark.parametrize(
+    "when,state",
+    [(NOW, "revoked"), (DEADLINE, "expired"), (DEADLINE + timedelta(seconds=1), "expired")],
+)
 def test_close_and_never_reopen(fixture, when, state):
     issued, access = fixture
     closed = close_invitation(issued.invitation, now=when)
@@ -146,9 +167,14 @@ def test_session_must_have_real_uuid(fixture, session_id):
         redeem(issued, access, session_id=session_id)
 
 
-@pytest.mark.parametrize("field,value", [("token_sha256", "f" * 64),
-                                         ("expires_at", DEADLINE + timedelta(minutes=1)),
-                                         ("issued_at", NOW - timedelta(minutes=1))])
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("token_sha256", "f" * 64),
+        ("expires_at", DEADLINE + timedelta(minutes=1)),
+        ("issued_at", NOW - timedelta(minutes=1)),
+    ],
+)
 def test_stored_token_bound_to_lifetime(fixture, field, value):
     issued, access = fixture
     changed = replace(issued.invitation, **{field: value})
@@ -209,12 +235,19 @@ def exchange(fixture, monkeypatch):
     transaction = SimpleNamespace(atomic=atomic, get_rollback=lambda using: state["rollback"])
     monkeypatch.setitem(sys.modules, "django", SimpleNamespace())
     monkeypatch.setitem(sys.modules, "django.db", SimpleNamespace(transaction=transaction))
-    monkeypatch.setitem(sys.modules, "django.utils", SimpleNamespace(timezone=SimpleNamespace(now=clock)))
+    monkeypatch.setitem(
+        sys.modules, "django.utils", SimpleNamespace(timezone=SimpleNamespace(now=clock))
+    )
     monkeypatch.setattr(store, "_load", load)
     monkeypatch.setattr(store, "_update", update)
-    args = dict(tenant_id=record.scope.tenant_id, invitation_id=record.scope.invitation_id,
-                token=issued.token, schema="ts_test", resolve_current_access=resolve,
-                create_capture_session=create)
+    args = dict(
+        tenant_id=record.scope.tenant_id,
+        invitation_id=record.scope.invitation_id,
+        token=issued.token,
+        schema="ts_test",
+        resolve_current_access=resolve,
+        create_capture_session=create,
+    )
     return args, state, events, clock, access
 
 
@@ -222,8 +255,15 @@ def test_exchange_order_and_replay(exchange):
     args, state, events, _, _ = exchange
     session = store.exchange_invitation(**args)
     assert state["record"].session_id == session == state["session"]
-    assert events == ["begin", "read_invitation", "lock_core_and_authorize", "lock_invitation",
-                      "create_session", "consume", "commit"]
+    assert events == [
+        "begin",
+        "read_invitation",
+        "lock_core_and_authorize",
+        "lock_invitation",
+        "create_session",
+        "consume",
+        "commit",
+    ]
     events.clear()
     with pytest.raises(InvitationError):
         store.exchange_invitation(**args)

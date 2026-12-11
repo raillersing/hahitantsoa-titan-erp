@@ -41,9 +41,13 @@ def encrypt_capture(*, signed_ticket, key, capture_bytes):
 
 
 def decrypt_capture(*, signed_ticket, key, envelope):
-    if (type(envelope) is not EncryptedCapture or type(envelope.nonce) is not bytes
-            or len(envelope.nonce) != 12 or type(envelope.ciphertext) is not bytes
-            or not 16 < len(envelope.ciphertext) <= MAX_CAPTURE_BYTES + 16):
+    if (
+        type(envelope) is not EncryptedCapture
+        or type(envelope.nonce) is not bytes
+        or len(envelope.nonce) != 12
+        or type(envelope.ciphertext) is not bytes
+        or not 16 < len(envelope.ciphertext) <= MAX_CAPTURE_BYTES + 16
+    ):
         raise OfflineTicketError(_ERROR)
     aad = _DOMAIN + ticket_fingerprint(signed_ticket)
     try:

@@ -1,12 +1,14 @@
 """Isolated repository composition; SQL execution is simulated except opt-in PG test."""
+
+import sys
 from dataclasses import replace
 from hashlib import sha256
 from io import BytesIO
-import sys
 from types import ModuleType, SimpleNamespace
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
+from test_titansign_operational_issuance import HASH, PDF, make
 
 from apps.signatures.lifecycle import SignatureLifecycleError
 from apps.signatures.operational_revision_store import (
@@ -18,7 +20,6 @@ from apps.signatures.operational_revision_store import (
     revision_schema_statements,
     store_operational_revision,
 )
-from test_titansign_operational_issuance import PDF, HASH, composed, make
 
 ERROR = "signature_operational_revision_invalid"
 
@@ -44,7 +45,17 @@ def test_read_exact_canonical_source(full, tmp_path):
     assert opened == [d.pdf_storage_path]
 
 
-@pytest.mark.parametrize("path", ["../secret.pdf", "/tmp/file.pdf", "http://example.test/x", "documents/elsewhere/file.pdf", "", None])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "../secret.pdf",
+        "/tmp/file.pdf",
+        "http://example.test/x",
+        "documents/elsewhere/file.pdf",
+        "",
+        None,
+    ],
+)
 def test_bad_path_refused_before_open(path):
     d = make().doc
     d.pdf_storage_path = path
@@ -52,7 +63,9 @@ def test_bad_path_refused_before_open(path):
         read_source_pdf(document=d, open_private=lambda _: pytest.fail("storage opened"))
 
 
-@pytest.mark.parametrize("data", [b"", PDF[:-1], PDF+b"x", PDF.replace(b"synthetic", b"modified!"), b"not a pdf"])
+@pytest.mark.parametrize(
+    "data", [b"", PDF[:-1], PDF + b"x", PDF.replace(b"synthetic", b"modified!"), b"not a pdf"]
+)
 def test_source_corruption(data):
     d = make().doc
     set_path(d)
@@ -68,7 +81,7 @@ def test_matching_digest_does_not_accept_non_pdf():
         read_source_pdf(document=d, open_private=lambda _: BytesIO(b"bad"))
 
 
-@pytest.mark.parametrize("limit,accepted", [(len(PDF), True), (len(PDF)-1, False)])
+@pytest.mark.parametrize("limit,accepted", [(len(PDF), True), (len(PDF) - 1, False)])
 def test_bounded_storage_reads(limit, accepted):
     d = make().doc
     set_path(d)
@@ -80,11 +93,18 @@ def test_bounded_storage_reads(limit, accepted):
             return super().read(size)
 
     if accepted:
-        assert read_source_pdf(document=d, open_private=lambda _: Stream(PDF), tenant_max_pdf_bytes=limit) == PDF
+        assert (
+            read_source_pdf(
+                document=d, open_private=lambda _: Stream(PDF), tenant_max_pdf_bytes=limit
+            )
+            == PDF
+        )
     else:
         with pytest.raises(SignatureLifecycleError, match=ERROR):
-            read_source_pdf(document=d, open_private=lambda _: Stream(PDF), tenant_max_pdf_bytes=limit)
-    assert all(0 < n <= min(limit+1, 65536) for n in reads)
+            read_source_pdf(
+                document=d, open_private=lambda _: Stream(PDF), tenant_max_pdf_bytes=limit
+            )
+    assert all(0 < n <= min(limit + 1, 65536) for n in reads)
 
 
 def test_bad_stream_and_missing_object():
@@ -93,7 +113,7 @@ def test_bad_stream_and_missing_object():
 
     class Bad(BytesIO):
         def read(self, size):
-            return b"x" * (size+1)
+            return b"x" * (size + 1)
 
     def missing(key):
         raise FileNotFoundError("private path")
@@ -103,7 +123,9 @@ def test_bad_stream_and_missing_object():
             read_source_pdf(document=d, open_private=opener)
 
 
-@pytest.mark.parametrize("schema", ["public", "information_schema", "pg_temp", "a.b", 'x";DROP', "UPPER", "", None])
+@pytest.mark.parametrize(
+    "schema", ["public", "information_schema", "pg_temp", "a.b", 'x";DROP', "UPPER", "", None]
+)
 def test_schema_rejection(schema):
     with pytest.raises(SignatureLifecycleError, match=ERROR):
         revision_schema_statements(schema)
@@ -146,7 +168,9 @@ def durable(composed, monkeypatch):
             self.result = None
             if sql.startswith("INSERT"):
                 row = tuple(params)
-                if not any(r[0] == row[0] or (r[1], r[4], r[8]) == (row[1], row[4], row[8]) for r in rows()):
+                if not any(
+                    r[0] == row[0] or (r[1], r[4], r[8]) == (row[1], row[4], row[8]) for r in rows()
+                ):
                     c.writes.append(("revision", row))
                 return
             if "AND document_id = %s AND pdf_sha256 = %s" in sql:
@@ -179,13 +203,20 @@ def durable(composed, monkeypatch):
     args["resolve_signing_inputs"] = lambda *a: OperationalSigningInputs(
         c.x.frozen.policy_key, c.x.frozen.participants, c.x.frozen.available_methods
     )
-    revision = OperationalRevision(c.x.t, c.x.doc.template_key, c.x.doc.effective_contract_application_id, HASH, PDF)
+    revision = OperationalRevision(
+        c.x.t, c.x.doc.template_key, c.x.doc.effective_contract_application_id, HASH, PDF
+    )
     return SimpleNamespace(c=c, db=db, args=args, revision=revision, opened=opened, queries=queries)
 
 
 def load(durable, **changes):
     r = durable.revision
-    args = dict(target=r.target, template_key=r.template_key, application_id=r.application_id, digest=r.pdf_sha256)
+    args = dict(
+        target=r.target,
+        template_key=r.template_key,
+        application_id=r.application_id,
+        digest=r.pdf_sha256,
+    )
     args.update(changes)
     return load_operational_revision(**args)
 
@@ -228,7 +259,15 @@ def test_cross_tenant_read_refused(durable):
         load(d, target=replace(d.revision.target, tenant_id=uuid4()))
 
 
-@pytest.mark.parametrize("change", ["new_revision_same_pdf", "new_pdf_same_revision", "other_tenant_same_revision", "wrong_application"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "new_revision_same_pdf",
+        "new_pdf_same_revision",
+        "other_tenant_same_revision",
+        "wrong_application",
+    ],
+)
 def test_conflicting_insert_refused(durable, change):
     d = durable
     r = store_operational_revision(d.revision)
@@ -267,11 +306,13 @@ def test_limit_checked_before_blob_fetch(durable):
     store_operational_revision(d.revision)
     d.queries.clear()
     with pytest.raises(SignatureLifecycleError, match=ERROR):
-        load(d, tenant_max_pdf_bytes=len(PDF)-1)
+        load(d, tenant_max_pdf_bytes=len(PDF) - 1)
     assert len(d.queries) == 1 and not d.queries[0].startswith("SELECT pdf_bytes")
 
 
-@pytest.mark.parametrize("case", ["disabled", "no_transaction", "invalid_schema", "not_postgres", "wrong_alias"])
+@pytest.mark.parametrize(
+    "case", ["disabled", "no_transaction", "invalid_schema", "not_postgres", "wrong_alias"]
+)
 def test_repository_disabled_or_wrong_context(durable, case):
     d = durable
     args = {}
@@ -290,7 +331,18 @@ def test_repository_disabled_or_wrong_context(durable, case):
     assert not d.queries
 
 
-@pytest.mark.parametrize("case", ["policy", "permission", "page_count", "policy_writer", "invalid_inputs", "exception", "wrong_tenant"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "policy",
+        "permission",
+        "page_count",
+        "policy_writer",
+        "invalid_inputs",
+        "exception",
+        "wrong_tenant",
+    ],
+)
 def test_no_orphan_on_issuance_failure(durable, case):
     d = durable
     if case == "policy":
@@ -300,8 +352,10 @@ def test_no_orphan_on_issuance_failure(durable, case):
     elif case == "page_count":
         d.args["read_page_count"] = lambda data: 0
     elif case == "policy_writer":
+
         def fail(*a, **k):
             raise RuntimeError("writer failure")
+
         d.c.storage.store_request_policy = fail
     elif case == "invalid_inputs":
         d.args["resolve_signing_inputs"] = lambda *a: None
@@ -328,7 +382,9 @@ def test_fresh_server_uuid_reuses_existing_revision(durable):
 
 def test_existing_revision_with_conflicting_event_not_reused(durable):
     d = durable
-    store_operational_revision(replace(d.revision, target=replace(d.revision.target, event_id=uuid4())))
+    store_operational_revision(
+        replace(d.revision, target=replace(d.revision.target, event_id=uuid4()))
+    )
     with pytest.raises(SignatureLifecycleError, match=ERROR):
         issue_persisted_operational_request(**d.args)
     assert len(d.c.writes) == 1 and d.opened == []
@@ -337,7 +393,12 @@ def test_existing_revision_with_conflicting_event_not_reused(durable):
 def test_cannot_insert_new_tenant_even_with_new_revision(durable):
     d = durable
     with pytest.raises(SignatureLifecycleError, match=ERROR):
-        store_operational_revision(replace(d.revision, target=replace(d.revision.target, tenant_id=uuid4(), revision_id=uuid4())))
+        store_operational_revision(
+            replace(
+                d.revision,
+                target=replace(d.revision.target, tenant_id=uuid4(), revision_id=uuid4()),
+            )
+        )
     assert not d.c.writes and not d.queries
 
 
@@ -345,8 +406,12 @@ def test_new_pdf_can_have_new_revision_without_rewriting_previous(durable):
     d = durable
     first = store_operational_revision(d.revision)
     data = PDF.replace(b"synthetic", b"different")
-    second = replace(first, target=replace(first.target, revision_id=uuid4()),
-                     pdf_sha256=sha256(data).hexdigest(), pdf_bytes=data)
+    second = replace(
+        first,
+        target=replace(first.target, revision_id=uuid4()),
+        pdf_sha256=sha256(data).hexdigest(),
+        pdf_bytes=data,
+    )
     assert store_operational_revision(second) == second
     assert load(d) == first and len(d.c.writes) == 2
 
