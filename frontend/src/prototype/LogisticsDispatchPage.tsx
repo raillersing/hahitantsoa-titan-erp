@@ -373,7 +373,7 @@ export default function LogisticsDispatchPage({ onNavigate }: { onNavigate: (sco
         )}
 
         <div className="divide-y divide-slate-100" data-tutorial="dispatch-list">
-          {filteredData.map(evt => {
+          {filteredData.map((evt, evtIndex) => {
             const statusInfo = statusConfig[evt.status] || { label: evt.status, className: "" };
             return (
               <div key={evt.id} className="p-6">
@@ -486,7 +486,10 @@ export default function LogisticsDispatchPage({ onNavigate }: { onNavigate: (sco
                   </div>
                 )}
                 
-                <div className="mt-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4" data-tutorial="dispatch-handover-btn">
+                <div
+                  className="mt-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                  data-tutorial={evtIndex === 0 ? "dispatch-handover-btn" : undefined}
+                >
                   <div className="flex gap-2">
                     {evt.event_type === "handover" && evt.status === "completed" && evt.signature_required && !evt.signature_received && evt.signature_status !== "received" && (
                       <button
