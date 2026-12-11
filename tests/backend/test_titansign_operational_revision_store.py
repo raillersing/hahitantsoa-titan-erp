@@ -4,11 +4,11 @@ import sys
 from dataclasses import replace
 from hashlib import sha256
 from io import BytesIO
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from test_titansign_operational_issuance import HASH, PDF, make
+from test_titansign_operational_issuance import HASH, PDF, composed, make  # noqa: F401
 
 from apps.signatures.lifecycle import SignatureLifecycleError
 from apps.signatures.operational_revision_store import (
@@ -141,7 +141,7 @@ def test_ddl_guard_contract():
 
 
 @pytest.fixture
-def durable(composed, monkeypatch):
+def durable(composed, monkeypatch):  # noqa: F811
     """Real prior issuer, real new resolver; fake cursor and transaction storage."""
     c = composed
     db = sys.modules["django.db"].connections["default"]
@@ -195,9 +195,10 @@ def durable(composed, monkeypatch):
         opened.append(key)
         return BytesIO(PDF)
 
-    storage = ModuleType("django.core.files.storage")
-    storage.default_storage = SimpleNamespace(open=open_pdf)
-    monkeypatch.setitem(sys.modules, storage.__name__, storage)
+    monkeypatch.setattr(
+        "django.core.files.storage.default_storage",
+        SimpleNamespace(open=open_pdf),
+    )
     args = dict(c.args)
     del args["resolve_frozen_document"]
     args["resolve_signing_inputs"] = lambda *a: OperationalSigningInputs(
