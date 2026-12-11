@@ -9,9 +9,9 @@ No rendering, filesystem access, network calls or storage writes are performed.
 import re
 from collections.abc import Callable
 from contextlib import AbstractContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from io import BytesIO
-from typing import BinaryIO
+from typing import BinaryIO, Literal
 from uuid import UUID
 
 from apps.documents.revision_integrity import (
@@ -137,3 +137,20 @@ def read_verified_pdf_pair(
         ):
             raise SignatureLifecycleError(_ERROR)
     return _read(source.original, source), _read(source.final, source)
+
+
+@dataclass(frozen=True, slots=True)
+class PDFIntegrityReport:
+    """Internal byte integrity evidence for the exact original and final artifacts."""
+
+    original: ArtifactFingerprint
+    final: ArtifactFingerprint
+    pades: Literal["not_assessed"] = field(init=False, default="not_assessed")
+    certificate_trust: Literal["not_assessed"] = field(init=False, default="not_assessed")
+    trusted_timestamp: Literal["not_assessed"] = field(init=False, default="not_assessed")
+
+
+def verify_pdf_integrity(scope: PDFReadbackScope, source: PDFReadbackSource) -> PDFIntegrityReport:
+    """Return a report only after both scoped, authorized storage reads verify."""
+    read_verified_pdf_pair(scope, source)
+    return PDFIntegrityReport(original=source.original.fingerprint, final=source.final.fingerprint)

@@ -13,6 +13,7 @@ from apps.signatures.final_document_readback import (
     PDFReadbackSource,
     pdf_artifact_key,
     read_verified_pdf_pair,
+    verify_pdf_integrity,
 )
 from apps.signatures.lifecycle import SignatureLifecycleError
 
@@ -115,3 +116,24 @@ def test_oversized_stream_chunk_rejected(pair):
 
     with pytest.raises(SignatureLifecycleError, match="signature_pdf_readback_invalid"):
         read_verified_pdf_pair(scope, replace(source, open_immutable=lambda key: BadStream()))
+
+
+def test_integrity_report_distinguishes_unassessed_cryptographic_trust(pair):
+    scope, source, objects, opened = pair
+    report = verify_pdf_integrity(scope, source)
+    assert report.original == fingerprint(objects[pdf_artifact_key(source.original)])
+    assert report.final == fingerprint(objects[pdf_artifact_key(source.final)])
+    assert (report.pades, report.certificate_trust, report.trusted_timestamp) == (
+        "not_assessed",
+        "not_assessed",
+        "not_assessed",
+    )
+    assert opened == list(objects)
+
+
+def test_integrity_report_is_unavailable_after_final_artifact_change(pair):
+    scope, source, objects, _ = pair
+    key = pdf_artifact_key(source.final)
+    objects[key] = objects[key].replace(b"final", b"other")
+    with pytest.raises(SignatureLifecycleError, match="signature_pdf_readback_invalid"):
+        verify_pdf_integrity(scope, source)
