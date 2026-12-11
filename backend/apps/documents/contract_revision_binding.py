@@ -414,7 +414,15 @@ def generate_initial_render_bound_proposal(*, scope, dossier_id, document_id, ac
 
 
 def _generate_bound_proposal(
-    *, scope, draft, document, actor, predecessor=None, candidate=None, replaces_initial=None
+    *,
+    scope,
+    draft,
+    document,
+    actor,
+    predecessor=None,
+    candidate=None,
+    replaces_initial=None,
+    preparation_operation=None,
 ):
     lines = lock_contract_business_lines(draft=draft) if candidate is None else candidate.lines
     selected_draft = draft if candidate is None else candidate.draft
@@ -447,6 +455,8 @@ def _generate_bound_proposal(
     if candidate is not None:
         content["amendment_request"] = candidate.request
         content["amendment_base_snapshot"] = candidate.base_snapshot
+    if preparation_operation is not None:
+        content["preparation_operation"] = preparation_operation
     return persist_contract_revision_proposal(
         scope=scope,
         dossier_id=draft.pk,

@@ -40,7 +40,7 @@ SCOPE = "hahitantsoa"
 
 @transaction.atomic
 def prepare_hahitantsoa_signed_amendment(
-    *, dossier_id, request_id, actor, corrective: bool = False
+    *, dossier_id, request_id, actor, corrective: bool = False, preparation_operation=None
 ):
     require_reservation_sensitive_actor(actor=actor)
     draft = HahitantsoaEventDraft.objects.select_for_update().get(pk=dossier_id)
@@ -76,6 +76,7 @@ def prepare_hahitantsoa_signed_amendment(
         actor=actor,
         predecessor=receipt.proposal,
         candidate=candidate,
+        preparation_operation=preparation_operation,
     )
 
 

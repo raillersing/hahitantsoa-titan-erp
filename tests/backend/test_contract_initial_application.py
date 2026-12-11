@@ -1,13 +1,16 @@
 """Isolated database qualification of the paper-review to initial marker transition."""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from decimal import Decimal
 from hashlib import sha256
+from threading import Barrier
 from uuid import uuid4
 
 import pytest
 from django.core.files.base import ContentFile
 from django.core.files.storage import FileSystemStorage
+from django.db import connection, connections
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -33,6 +36,7 @@ from apps.documents.services import (
     create_document_instance_from_reservation_draft,
     generate_document_instance_pdf,
 )
+from apps.hahitantsoa.commercial_terms import get_hahitantsoa_commercial_terms
 from apps.hahitantsoa.models import HahitantsoaEventDraft
 from apps.hahitantsoa.services import (
     apply_hahitantsoa_event_draft_amendment_request,
@@ -47,7 +51,7 @@ from apps.reservations.confirmation import mark_reservation_draft_contract_signe
 from apps.reservations.models import ReservationDraft, ReservationDraftLine
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
     "scope,confirmed_titan", [("titan", False), ("titan", True), ("hahitantsoa", False)]
 )
@@ -55,6 +59,27 @@ from apps.reservations.models import ReservationDraft, ReservationDraftLine
 def test_initial_paper_application_atomic_and_idempotent(
     scope, confirmed_titan, origin, tmp_path, monkeypatch, settings, django_user_model
 ):
+    def prepare_concurrently(url, body):
+        if origin != "new" or connection.vendor != "postgresql":
+            return api.post(url, body, format="json")
+        barrier = Barrier(2)
+
+        def submit():
+            try:
+                client = APIClient()
+                client.force_authenticate(user=actor)
+                barrier.wait(timeout=10)
+                return client.post(url, body, format="json")
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            first, second = (executor.submit(submit) for _ in range(2))
+            response, duplicate = first.result(timeout=90), second.result(timeout=90)
+        assert response.status_code == duplicate.status_code == 201
+        assert response.data == duplicate.data
+        return response
+
     storage = FileSystemStorage(location=str(tmp_path))
     monkeypatch.setattr("apps.documents.runtime.default_storage", storage)
     monkeypatch.setattr("django.core.files.storage.default_storage", storage)
@@ -121,6 +146,8 @@ def test_initial_paper_application_atomic_and_idempotent(
         payload = {"document_id": str(document.pk)}
     elif origin == "proforma":
         payload = {"proforma_id": str(proforma.pk)}
+    if origin == "new":
+        settings.TITAN_CONTRACT_VALIDITY_DAYS = 24
     api = APIClient()
     api.force_authenticate(user=actor)
     prepare_url = f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/prepare-initial/"
@@ -152,11 +179,24 @@ def test_initial_paper_application_atomic_and_idempotent(
     assert projection[str(document.pk)]["state"] == "proposed"
     document.refresh_from_db()
     original_digest = document.pdf_content_checksum
+    original_validity = document.valid_until
+    if origin != "prepared":
+        days = (
+            (24 if origin == "new" else 15)
+            if scope == "titan"
+            else get_hahitantsoa_commercial_terms().contract_validity_days
+        )
+        # The PDF preserves the validity fixed during preparation, before issuance.
+        assert original_validity.timestamp() == pytest.approx(
+            (document.issued_at + timedelta(days=days)).timestamp(), abs=120
+        )
+    settings.TITAN_CONTRACT_VALIDITY_DAYS = 31
     with pytest.raises(DocumentRuntimeGenerationError, match="parcours versionné"):
         generate_document_instance_html(document_instance=document, actor=actor, force=True)
     retrieved = generate_document_instance_pdf(document_instance=document, actor=actor)
     assert retrieved.pk == document.pk
     assert retrieved.pdf_content_checksum == original_digest
+    assert retrieved.valid_until == original_validity
     with pytest.raises(ValueError, match="approved application receipt"):
         if scope == "titan":
             mark_reservation_draft_contract_signed(reservation_draft=draft, actor=actor)
@@ -219,6 +259,8 @@ def test_initial_paper_application_atomic_and_idempotent(
     assert draft.contract_signed_at is None
     assert ContractRevisionApplication.objects.count() == 0
 
+    if origin == "new":
+        settings.TITAN_CONTRACT_VALIDITY_DAYS = 24
     api = APIClient()
     api.force_authenticate(user=actor)
     url = f"/api/v1/documents/contract-scans/{scope}/{draft.pk}/{proposal.pk}/apply-initial/"
@@ -343,7 +385,9 @@ def test_initial_paper_application_atomic_and_idempotent(
         }
         assert api.post(prepare_amend_url, invalid_request, format="json").status_code == 400
         assert draft.amendment_requests.count() == 1
+        operation = str(uuid4())
         new_request = {
+            "operation_id": operation,
             "request": {
                 "reason": "Impossible amount",
                 "changed_space_rental_amount": "0.00",
@@ -353,8 +397,35 @@ def test_initial_paper_application_atomic_and_idempotent(
         }
         assert api.post(prepare_amend_url, new_request, format="json").status_code == 409
         assert draft.amendment_requests.count() == 1
-        prepared = api.post(prepare_amend_url, request_body, format="json")
+        request_body["operation_id"] = operation
+        existing_request_id = request.pk
+        if origin == "new":
+            request_body = {
+                "operation_id": operation,
+                "request": {
+                    "reason": "Changement de salle et tarif négocié",
+                    "changed_venue_name": "Salle annexe",
+                    "changed_space_rental_amount": "150.00",
+                },
+                "lines": [],
+            }
+        prepared = prepare_concurrently(prepare_amend_url, request_body)
         assert prepared.status_code == 201
+        if origin == "new":
+            assert draft.amendment_requests.count() == 2
+            request = draft.amendment_requests.exclude(pk=existing_request_id).get()
+        before = (draft.document_instances.count(), draft.amendment_requests.count())
+        replay = api.post(prepare_amend_url, request_body, format="json")
+        assert replay.status_code == 201
+        assert replay.data == prepared.data
+        other_operator = APIClient()
+        other_operator.force_authenticate(user=reviewer)
+        assert (
+            other_operator.post(prepare_amend_url, request_body, format="json").status_code == 409
+        )
+        assert (draft.document_instances.count(), draft.amendment_requests.count()) == before
+        conflict = api.post(prepare_amend_url, {**request_body, "corrective": True}, format="json")
+        assert conflict.status_code == 409
         amendment = ContractRevisionProposal.objects.get(pk=prepared.data["proposal_id"])
         draft.refresh_from_db()
         request.refresh_from_db()
@@ -479,8 +550,18 @@ def test_initial_paper_application_atomic_and_idempotent(
         assert api.post(prepare_amend_url, request, format="json").status_code == 404
         settings.CONTRACT_AMENDMENT_API_ENABLED = True
         assert api.get(workflow_url).data["amendment_mode"] == "versioned"
-        prepared = api.post(prepare_amend_url, request, format="json")
+        request_body = {**request, "operation_id": str(uuid4())}
+        prepared = prepare_concurrently(prepare_amend_url, request_body)
         assert prepared.status_code == 201
+        before = draft.document_instances.count()
+        replay = api.post(prepare_amend_url, request_body, format="json")
+        assert replay.status_code == 201
+        assert replay.data == prepared.data
+        assert draft.document_instances.count() == before
+        conflict = api.post(
+            prepare_amend_url, {**request_body, "reason": "Conflict"}, format="json"
+        )
+        assert conflict.status_code == 409
         amendment = ContractRevisionProposal.objects.get(pk=prepared.data["proposal_id"])
         alternative = prepare_titan_signed_amendment(
             dossier_id=draft.pk,

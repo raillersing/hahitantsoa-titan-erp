@@ -42,7 +42,9 @@ SCOPE = "titan"
 
 
 @transaction.atomic
-def prepare_titan_signed_amendment(*, dossier_id, request, actor, corrective: bool = False):
+def prepare_titan_signed_amendment(
+    *, dossier_id, request, actor, corrective: bool = False, preparation_operation=None
+):
     """Persist only the proposed document and snapshot; never mutate live business data."""
     require_reservation_sensitive_actor(actor=actor)
     draft = ReservationDraft.objects.select_for_update().get(pk=dossier_id)
@@ -74,6 +76,7 @@ def prepare_titan_signed_amendment(*, dossier_id, request, actor, corrective: bo
         actor=actor,
         predecessor=receipt.proposal,
         candidate=candidate,
+        preparation_operation=preparation_operation,
     )
 
 

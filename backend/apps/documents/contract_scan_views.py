@@ -1,5 +1,9 @@
 """Staff-only paper scan qualification API; disabled until explicit deployment approval."""
 
+import hashlib
+import json
+from uuid import UUID
+
 from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.db import IntegrityError, transaction
@@ -15,6 +19,7 @@ from apps.documents.contract_hahitantsoa_amendment import (
 )
 from apps.documents.contract_initial_application import apply_initial_approved_paper_contract
 from apps.documents.contract_revision_binding import prepare_initial_contract_proposal
+from apps.documents.contract_revision_proposals import _scope_model, read_proposal_chain
 from apps.documents.contract_scan_review import (
     inspect_paper_scan_for_review,
     list_paper_scan_targets,
@@ -30,6 +35,7 @@ from apps.hahitantsoa.serializers import (
     HahitantsoaEventDraftAmendmentRequestCreateSerializer,
     HahitantsoaEventDraftAmendmentRequestLineCreateSerializer,
 )
+from apps.identity.authorization import require_reservation_sensitive_actor
 from apps.identity.permissions import HasReservationSensitiveAccess
 
 
@@ -244,6 +250,7 @@ class AmendmentLineInputSerializer(serializers.Serializer):
 
 
 class TitanAmendmentInputSerializer(serializers.Serializer):
+    operation_id = serializers.UUIDField(required=False)
     reason = serializers.CharField(max_length=255)
     notes = serializers.CharField(max_length=5000, allow_blank=True)
     lines = AmendmentLineInputSerializer(many=True, allow_empty=False, max_length=500)
@@ -251,6 +258,7 @@ class TitanAmendmentInputSerializer(serializers.Serializer):
 
 
 class HahitantsoaAmendmentInputSerializer(serializers.Serializer):
+    operation_id = serializers.UUIDField(required=False)
     request_id = serializers.UUIDField(required=False)
     request = HahitantsoaEventDraftAmendmentRequestCreateSerializer(required=False)
     lines = HahitantsoaEventDraftAmendmentRequestLineCreateSerializer(
@@ -261,7 +269,7 @@ class HahitantsoaAmendmentInputSerializer(serializers.Serializer):
     def validate(self, attrs):
         existing = "request_id" in attrs
         new = "request" in attrs and "lines" in attrs
-        non_flag_keys = {key for key in attrs if key != "corrective"}
+        non_flag_keys = set(attrs) - {"corrective", "operation_id"}
         if existing == new or (existing and non_flag_keys != {"request_id"}):
             raise serializers.ValidationError("Supply an existing or complete new request.")
         if new:
@@ -327,9 +335,48 @@ class InitialContractProposalAPIView(APIView):
 class AmendmentContractProposalAPIView(InitialContractProposalAPIView):
     activation_setting = "CONTRACT_AMENDMENT_API_ENABLED"
 
+    @transaction.atomic
     def prepare(self, *, scope, dossier_id, request):
+        require_reservation_sensitive_actor(actor=request.user)
+        if not isinstance(request.data, dict):
+            raise serializers.ValidationError("A JSON object is required.")
+        payload = dict(request.data)
+        operation_id = payload.pop("operation_id", None)
+        operation = None
+        if operation_id is not None:
+            try:
+                key = str(UUID(str(operation_id)))
+                encoded = json.dumps(
+                    payload,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    ensure_ascii=False,
+                    allow_nan=False,
+                ).encode("utf-8")
+            except (TypeError, ValueError) as error:
+                raise serializers.ValidationError("Invalid preparation operation.") from error
+            operation = {"id": key, "request_sha256": hashlib.sha256(encoded).hexdigest()}
+            model, _ = _scope_model(scope)
+            draft = model.objects.select_for_update().get(pk=dossier_id)
+            if draft.is_deleted or draft.status in {"cancelled", "archived"}:
+                raise ValueError("Inactive dossier.")
+            matches = []
+            for proposal in draft.contract_revision_proposals.filter(revision_number__gt=1):
+                content = json.loads(bytes(proposal.canonical_content))["content"]
+                recorded = content.get("preparation_operation")
+                if recorded is not None and recorded.get("id") == key:
+                    verified = read_proposal_chain(
+                        scope=scope, dossier_id=draft.pk, proposal=proposal
+                    )[-1]["content"]["preparation_operation"]
+                    if verified != operation or proposal.created_by_id != request.user.pk:
+                        raise ValueError("Conflicting preparation operation.")
+                    matches.append(proposal)
+            if len(matches) > 1:
+                raise ValueError("Ambiguous preparation operation.")
+            if matches:
+                return matches[0]
         if scope == "titan":
-            serializer = TitanAmendmentInputSerializer(data=request.data)
+            serializer = TitanAmendmentInputSerializer(data=payload)
             serializer.is_valid(raise_exception=True)
             validated = dict(serializer.validated_data)
             corrective = bool(validated.pop("corrective", False))
@@ -338,8 +385,9 @@ class AmendmentContractProposalAPIView(InitialContractProposalAPIView):
                 request=validated,
                 actor=request.user,
                 corrective=corrective,
+                preparation_operation=operation,
             )
-        serializer = HahitantsoaAmendmentInputSerializer(data=request.data)
+        serializer = HahitantsoaAmendmentInputSerializer(data=payload)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         corrective = bool(data.get("corrective", False))
@@ -349,6 +397,7 @@ class AmendmentContractProposalAPIView(InitialContractProposalAPIView):
                 request_id=data["request_id"],
                 actor=request.user,
                 corrective=corrective,
+                preparation_operation=operation,
             )
         with transaction.atomic():
             draft = HahitantsoaEventDraft.objects.select_for_update().get(pk=dossier_id)
@@ -371,6 +420,7 @@ class AmendmentContractProposalAPIView(InitialContractProposalAPIView):
                 request_id=amendment.pk,
                 actor=request.user,
                 corrective=corrective,
+                preparation_operation=operation,
             )
 
     @extend_schema(

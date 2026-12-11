@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -101,6 +103,13 @@ class ProformaActionError(ValueError):
     def __init__(self, message: str, *, code: str) -> None:
         super().__init__(message)
         self.code = code
+
+
+def get_titan_contract_validity_days() -> int:
+    days = getattr(settings, "TITAN_CONTRACT_VALIDITY_DAYS", 15)
+    if type(days) is not int or not 1 <= days <= 365:
+        raise ImproperlyConfigured("TITAN_CONTRACT_VALIDITY_DAYS must be between 1 and 365.")
+    return days
 
 
 def build_document_reference(*, public_reference: str, template_key: str) -> str:
@@ -477,7 +486,7 @@ def commercial_document_context_to_document_instance_kwargs(
             proforma_validity_days if context.template.document_type == "proforma" else None
         ),
         "valid_until": (
-            timezone.now() + timedelta(days=15)
+            timezone.now() + timedelta(days=get_titan_contract_validity_days())
             if context.template.document_type in {"contract", "material_contract"}
             else None
         ),
@@ -1395,11 +1404,12 @@ def generate_document_instance_pdf(
             if locked_instance.valid_until <= issued_at:
                 raise ValueError("Prepared contract expired during PDF generation.")
         else:
-            validity_days = 15
             if locked_instance.hahitantsoa_event_draft_id is not None:
                 from apps.hahitantsoa.commercial_terms import get_hahitantsoa_commercial_terms
 
                 validity_days = get_hahitantsoa_commercial_terms().contract_validity_days
+            else:
+                validity_days = get_titan_contract_validity_days()
             locked_instance.valid_until = issued_at + timedelta(days=validity_days)
         locked_instance.issued_at = issued_at
         locked_instance.status = DocumentInstanceStatus.ISSUED

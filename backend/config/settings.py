@@ -120,6 +120,11 @@ CONTRACT_INITIAL_APPLICATION_API_ENABLED = get_bool_env(
 )
 CONTRACT_AMENDMENT_API_ENABLED = get_bool_env("CONTRACT_AMENDMENT_API_ENABLED", default=False)
 
+# New Titan contracts only; existing issued validity remains unchanged.
+TITAN_CONTRACT_VALIDITY_DAYS = get_int_env("TITAN_CONTRACT_VALIDITY_DAYS", default=15)
+if not 1 <= TITAN_CONTRACT_VALIDITY_DAYS <= 365:
+    raise ValueError("TITAN_CONTRACT_VALIDITY_DAYS must be between 1 and 365.")
+
 AUTH_PASSWORD_VALIDATORS = [
     {
         "NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator",
