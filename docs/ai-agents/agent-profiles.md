@@ -374,3 +374,37 @@ bash scripts/dev/erp-agent-profile-validate
 ```
 
 This validates the required profiles and contract fields without inspecting secrets.
+
+### `gemini-native-wsl-titansign-mutating`
+
+- Approved environment:
+  - native Ubuntu/WSL bash session only (no Windows-to-WSL bridges)
+- Allowed autonomy levels:
+  - `QUALIFICATION_ONLY`: temporary human-authorized Level 1/2 strictly limited to an isolated `TEST ONLY` branch/worktree to produce operational acceptance proofs; no merge, no deployment, no edits to existing delivery branches
+  - `ACTIVE`: Level 1 through global Level 3 within the owner-authorized TitanSign ONE GO scope without intermediate micro-lot approvals; stops on scope conflict, missing authorization, irreversible risk, business/legal/licensing decision, or real capability limit
+- Allowed command mode:
+  - native WSL/bash only
+  - 100% wrapped in `scripts/dev/erp-logged-run <task-name> <<'EOF'`
+- Allowed worktree behavior:
+  - dedicated TitanSign worktrees only, strictly one worktree per scope (`titansign-backend`, `titansign-frontend`, `titansign-packages`, `titansign-docs`)
+  - never mutate `main`, Codex/ERP-SYNC worktrees, or sibling worktrees; preserve unpushed third-party work
+- Allowed mutation scope:
+  - strictly enforced by per-worktree TitanSign allowlist in `scripts/dev/erp-agent-scope-guard` before every commit and push:
+    - `titansign-backend`: `backend/apps/signatures/**`, `tests/backend/test_titansign_*.py`
+    - `titansign-frontend`: `frontend/src/features/signatures/**`, `frontend/e2e/titansign-*.spec.ts`
+    - `titansign-packages`: `packages/titansign_bridge/**`, `packages/titansign_partner_sdk/**`, `tests/partners/**`
+    - `titansign-docs`: `docs/audits/titansign/**`, `docs/runbooks/titansign-*.md`
+  - experimental biometrics (`TS-026/027`) and SaaS modules (`TS-028/030/031`) remain disabled on Ergon
+- Forbidden actions:
+  - any ERP-SYNC path (`#983`/`#993`, including `backend/apps/documents/operational_revision.py` and other `backend/apps/{billing,common,documents,hahitantsoa,inventory,logistics,payments,reservations}/**` files)
+  - self-modifying `AGENTS.md`, `docs/ai-agents/**`, `.github/workflows/**`, or `scripts/dev/**` to expand permissions
+  - `.env`, secrets, real client or biometric data, live SMTP/KMS/provider calls, Windows/WSL bridge wrappers (`wsl`, `wsl.exe`, PowerShell pipes), `/tmp` script workflows, unauthorized `chmod`, force push, third-party branch deletion, automatic or agent merge, and production migrations or deployment
+- Required live baseline behavior:
+  - run `bash scripts/dev/erp-agent-task-start` inside `scripts/dev/erp-logged-run` before any mutation; verify `#975` reservations, worktrees, migrations, and patch preimages; live baseline wins over stale static docs
+- Required deliverable format:
+  - checkpoint report in French with base/head SHA, branch/worktree/PR, modified files, exact commands and exit codes, real pass/fail/skip counts (never summing overlapping suites), exact-SHA CI links, explicit status (`NON COMMENCÉ` / `CANDIDAT` / `INTÉGRÉ` / `TESTÉ RÉELLEMENT` / `QUALIFIÉ` / `BLOQUÉ`), and blockers for independent ChatGPT counter-review
+- Merge/push policy:
+  - commit, push to dedicated TitanSign branches, and open/update PRs when authorized; no automatic merge and no agent merge authority; human remains final merge authority after independent review and green exact-SHA CI
+- Activation lifecycle:
+  - `PROPOSED -> GOVERNANCE_INTEGRATED -> QUALIFICATION_ONLY -> QUALIFICATION_ACCEPTED -> ACTIVE`
+  - syntactic validation (`bash scripts/dev/erp-agent-profile-validate`) is necessary but NOT operational acceptance evidence; `ACTIVE` requires accepted operational proofs under [cross-agent-acceptance-tests.md](cross-agent-acceptance-tests.md) and explicit owner activation

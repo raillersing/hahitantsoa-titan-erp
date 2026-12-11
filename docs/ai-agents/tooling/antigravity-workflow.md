@@ -6,9 +6,9 @@ This bridge defines the approved repository workflow for Antigravity sessions.
 
 ## Default Profile
 
-- profile: `antigravity-plan-only` (default), `antigravity-logged-readonly-review`, `antigravity-docs-only-mutation-pilot`, or `antigravity-windows-wsl-adapter-full-cycle-pilot`
-- default mode: plan-only, wrapped logged review, docs-only mutation, or approved adapter full-cycle execution
-- mutation: forbidden unless using `antigravity-docs-only-mutation-pilot` within approved docs scope, or `antigravity-windows-wsl-adapter-full-cycle-pilot` under audited full-cycle constraints
+- profile: `antigravity-plan-only` (default), `antigravity-logged-readonly-review`, `antigravity-docs-only-mutation-pilot`, `antigravity-windows-wsl-adapter-full-cycle-pilot`, or `gemini-native-wsl-titansign-mutating` (only when `QUALIFICATION_ONLY` on an isolated `TEST ONLY` branch or formally `ACTIVE`)
+- default mode: plan-only, wrapped logged review, docs-only mutation, approved adapter full-cycle execution, or bounded native-WSL TitanSign mutation under `gemini-native-wsl-titansign-mutating`
+- mutation: forbidden unless using `antigravity-docs-only-mutation-pilot` within approved docs scope, `antigravity-windows-wsl-adapter-full-cycle-pilot` under audited full-cycle constraints, or `gemini-native-wsl-titansign-mutating` strictly enforced by TitanSign allowlist scope guards (excluding ERP-SYNC)
 
 ## Environment mode
 
@@ -35,8 +35,8 @@ In native WSL/Linux modes, the following bridge command wrappers and relays are 
 
 ## Rules
 
-- No backend mutation.
-- No frontend mutation.
+- No backend mutation unless operating under `gemini-native-wsl-titansign-mutating` (`QUALIFICATION_ONLY` on isolated `TEST ONLY` branch or `ACTIVE`) strictly within `titansign-backend` allowlist paths (never ERP-SYNC).
+- No frontend mutation unless operating under `gemini-native-wsl-titansign-mutating` (`QUALIFICATION_ONLY` on isolated `TEST ONLY` branch or `ACTIVE`) strictly within `titansign-frontend` allowlist paths in a dedicated frontend worktree.
 - No `/tmp` scripts.
 - No `chmod`.
 - No improvised `wsl -d` or similar bridge commands.

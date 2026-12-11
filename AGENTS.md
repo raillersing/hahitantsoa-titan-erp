@@ -49,7 +49,7 @@ Never weaken a higher-priority rule to satisfy a lower-priority request.
 The official system is defined in [`docs/ai-agents/README.md`](docs/ai-agents/README.md).
 No other agent roster or prompt collection is authoritative.
 
-- Use Codex and Codex subagents only.
+- Use Codex and Codex subagents by default; the named profile `gemini-native-wsl-titansign-mutating` in [`docs/ai-agents/agent-profiles.md`](docs/ai-agents/agent-profiles.md) is an explicit bounded exception strictly limited to TitanSign once formally qualified and activated.
 - Use native Codex subagents when available.
 - If native Codex subagents are unavailable, execute the same roles sequentially in
   Codex.
@@ -336,3 +336,17 @@ After each PR, record durable lessons when useful: mistakes, false positives, mi
 tests, unclear scope, repeated environment failures, and new guardrails. Improve the
 relevant official agent document later in a separate small PR. See
 [`skill-improvement-loop.md`](docs/ai-agents/skill-improvement-loop.md).
+
+## Bounded TitanSign mutator profile (Gemini/Antigravity)
+
+The named profile `gemini-native-wsl-titansign-mutating` in
+[`docs/ai-agents/agent-profiles.md`](docs/ai-agents/agent-profiles.md) is strictly
+limited to TitanSign and follows the activation lifecycle
+`PROPOSED -> GOVERNANCE_INTEGRATED -> QUALIFICATION_ONLY -> QUALIFICATION_ACCEPTED -> ACTIVE`.
+`QUALIFICATION_ONLY` is a temporary human-authorized status limited to an isolated
+`TEST ONLY` branch/worktree to produce operational acceptance proofs without merge,
+deployment, or edits to existing delivery branches. All repository protections remain
+unchanged: strict per-worktree TitanSign path allowlists (`erp-agent-scope-guard`),
+exclusion of ERP-SYNC, logged heredoc execution, independent ChatGPT counter-review,
+exact-SHA CI, no self-granting of governance permissions, no automatic merge, and no
+production deployment.
