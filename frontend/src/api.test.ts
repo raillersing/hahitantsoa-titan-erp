@@ -66,6 +66,9 @@ describe("amendment preparation operation recovery", () => {
       });
       const { prepareContractAmendment } = await import("./api");
       await expect(prepareContractAmendment("titan", "dossier-1", candidate)).rejects.toThrow("Network response lost");
+      expect(Object.entries(localStorage)).toEqual([
+        [`erp:amendment-preparation:v1:staff-1:titan:dossier-1:${"0".repeat(64)}`, first],
+      ]);
       sessionStorage.clear();
       vi.resetModules();
       const { prepareContractAmendment: prepareAfterReopen } = await import("./api");
