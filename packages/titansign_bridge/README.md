@@ -69,17 +69,22 @@ package; confirm the delivery reservation before importing it into the ERP.
   rights and TS-016 physical acceptance remain mandatory. The test signer is
   ephemeral and synthetic, not a production issuer.
 
-## Isolated tests
+## Isolated tests (reproducible declared environment)
 
-From the candidate root:
+Declared test environment matching the ERP toolchain:
+- Python `3.14` (`python:3.14-slim` / `hahitantsoa_titan_erp_agent_ci_backend:local`)
+- `cryptography>=51.0.1,<52`
+- `pytest>=9.0`
+
+From the repository root:
 
 ```sh
-PYTHONPATH=packages/titansign_bridge python -m pytest -q packages/titansign_bridge/tests/test_bridge_pairing.py
+PYTHONPATH=packages/titansign_bridge python -m pytest -v packages/titansign_bridge/tests/
 ```
 
-Local validation uses Python 3.13.5, cryptography 46.0.4 and pytest 9.0.2;
-ERP pins Python 3.14 and cryptography 51.x. Re-run in the approved environment,
-perform independent security review and qualify the actual transport before
-activation. No new third-party dependency is proposed beyond the cryptography
-library already specified by the ERP; packaging of the eventual bridge remains
-an independent decision.
+This runs both `test_bridge_pairing.py` (83 pairing/anti-replay/loopback tests)
+and `test_synthetic_transport.py` (synthetic loopback transport, disconnect,
+permission refusal, and `DisabledPhysicalWacomAdapter` fail-closed guard).
+Physical Wacom STU hardware, OS drivers, firmware, and commercial SDK licenses
+remain explicitly **OFF / unqualified**. No new third-party dependency is
+proposed beyond `cryptography` already specified by the ERP.
