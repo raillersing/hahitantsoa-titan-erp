@@ -194,3 +194,49 @@ def audit_writer_grant_statements(schema: str, writer_role: str) -> tuple[str, .
 def require_audit_writer_privileges(cursor, *, schema: str, writer_role: str) -> None:
     """Reject unsafe effective privileges on the audit table, including column reads."""
     _require_runtime_privileges(cursor, schema, writer_role, (_AUDIT_TABLE,), allow_read=False)
+
+
+def require_evidence_append_only_guards(cursor, *, schema: str) -> None:
+    """Check the installed definitions, independently of the effective role grants."""
+    evidence_ddl = evidence_guard_statements(schema)
+    audit_ddl = audit_guard_statements(schema)
+    for tables, trigger_name, function_name, ddl in (
+        (_TABLES, "ts_evidence_append_only", "ts_reject_evidence_mutation", evidence_ddl),
+        ((_AUDIT_TABLE,), "ts_audit_append_only", "ts_reject_audit_mutation", audit_ddl),
+    ):
+        # Statement-level BEFORE UPDATE (16), DELETE (8), TRUNCATE (32), BEFORE (2).
+        cursor.execute(
+            """
+            SELECT c.relname, t.tgenabled, t.tgtype, t.tgqual IS NULL, t.tgnargs,
+                   fn.nspname, p.proname, l.lanname, p.prosecdef, p.prosrc,
+                   p.proconfig IS NULL, t.tgisinternal
+            FROM pg_catalog.pg_trigger t
+            JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
+            JOIN pg_catalog.pg_namespace fn ON fn.oid = p.pronamespace
+            JOIN pg_catalog.pg_language l ON l.oid = p.prolang
+            WHERE n.nspname = %s AND t.tgname = %s AND c.relname = ANY(%s)
+              AND c.relkind = 'r' AND t.tgattr = ''::pg_catalog.int2vector
+            """,
+            (schema, trigger_name, list(tables)),
+        )
+        expected = {
+            (
+                table,
+                "O",
+                58,
+                True,
+                0,
+                schema,
+                function_name,
+                "plpgsql",
+                False,
+                ddl[0].split("$$")[1],
+                True,
+                False,
+            )
+            for table in tables
+        }
+        if set(cursor.fetchall()) != expected:
+            raise EvidencePrivilegeError("Evidence append-only guard attestation failed")

@@ -45,6 +45,11 @@ class SignatureRequest(models.Model):
         indexes = [models.Index(fields=["tenant_id", "revision_id"], name="ts_request_scope_idx")]
 
 
+class SignatureRequestPolicy(models.Model):
+    request = models.OneToOneField(SignatureRequest, on_delete=models.PROTECT, primary_key=True)
+    payload = models.TextField(editable=False)
+
+
 class SignatureParticipant(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     request = models.ForeignKey(SignatureRequest, on_delete=models.PROTECT)
