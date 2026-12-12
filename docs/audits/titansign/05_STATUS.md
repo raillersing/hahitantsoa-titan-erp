@@ -1,8 +1,13 @@
 # 05 — Suivi opérationnel TitanSign
 
-Dernière mise à jour : 2026-12-03. Baseline main 9be21d0e4992e15a6f06b9aed6deda47eb418cca (#961 fusionnée). [CI PR #961](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/47178116831) success, 2546 tests backend ; [CI main exacte](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/47182339479) success. Aucun lot TitanSign runtime terminé.
+Dernière mise à jour : 2026-12-12. Baseline `main` : `1ef7b9201924d2eec8d9bf11cf8e4ef49c53494e` (`#994` + `#993` ERP-SYNC + `#995` fusionnées) ; `integration/titansign-core` : `40979f5f89629c921742389bf220393c5dd0fda0`. Profil `gemini-native-wsl-titansign-mutating` qualifié (`QUALIFICATION_ACCEPTED`, PR `TEST ONLY` `#997` fermée sans fusion) et activé (`ACTIVE`, `#975` commentaire `7630645045`).
 
-**Prochaine action : clôture G0 (TS-000/001)** — recette navigateur exacte #956, revue des ADR et contrôle des preuves. TS-004B : [PR brouillon #962](https://github.com/raillersing/hahitantsoa-titan-erp/pull/962), contrat de décision pure du contexte tenant (résolution automatique de l'unique appartenance active, proposition V1), sans intégration/migration ; ne pas fusionner avant G0 et revue ownership. TS-002/003 continuent indépendamment. La queue officielle conserve l'allocation des travaux, notamment le Lot 8 matériel. Ne pas activer de fonctionnalité sensible.
+**Phase 5 TitanSign ONE GO (Ergon-first) — 4 PR candidates ouvertes, non fusionnées, CI vertes (candidats logiciels qualifiés ≠ intégration ERP/production fusionnée)** :
+- **Backend Core + TS-019/020 atomique + TS-023 + TS-025 offline replay + TS-015/021/022/024/029** : [PR #1001](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1001) (`9dd0256d99b1213121aaa4609bf4b8a1a450b6ee`), [CI `48910514580`](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/48910514580) **SUCCESS** (`1614 passed, 2 skipped` `pypdf` optionnel en PG 18 ; Ruff `114/114`, `manage.py check`, `makemigrations` 0 drift ; preuves locales PG 17 : `113/113` Lot A/offline replay + `211/211` TS-019/020 avec `pypdf` — preuves locales non exécutées dans la CI GitHub tant que `pypdf` n'est pas ajouté aux dépendances par son propriétaire).
+- **Frontend Capture (`#979` + cumulatif TS-011/012/016, 14 fichiers exacts)** : [PR #1000](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1000) (`5fa2708dae6436ce7abb162752064181698b892a`), [CI `48853422326`](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/48853422326) **SUCCESS** (`102/102` fichiers Vitest, `1073/1073` tests PASS, `vite build` 5,21 s ; job CI navigateur `skipped` par politique `workflow_dispatch`). Preuves locales au SHA exact `5fa2708d` : Playwright Desktop Chrome `2/2` PASS (`23,5 s`) et compatibilité réelle encodeur TS → parseur Python `#1001` (`8/8` cas nominal/interrompu/annulé/révoqué/falsifié PASS).
+- **Packages Wacom STU Bridge (`TS-014`, 5 fichiers, matériel physique OFF)** : [PR #999](https://github.com/raillersing/hahitantsoa-titan-erp/pull/999) (`1748b3285813dee9e2999a398afeb7964b940e5b`), [CI `48910752978`](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/48910752978) **SUCCESS** (CI ERP de base ; les `87/87` tests spécifiques `packages/titansign_bridge/tests/` ont été exécutés localement en Python 3.14 + `cryptography 51.0.1` et nécessitent un job CI dédié par le propriétaire CI pour exécution distante).
+- **Documentation, contrat partagé ERP-SYNC & évaluations (`TS-017/020`, `TS-023 pyHanko`, `TS-029`, `05_STATUS.md`)** : présente branche `docs/titansign-onego-ergon-status` ([PR #1002](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1002)).
+- **Hors périmètre Ergon / maintenus DÉSACTIVÉS** : biométrie expérimentale (`TS-026/027`), modules SaaS / SDK partenaire public (`TS-028/030/031`), matériel physique/commercial Wacom (`TS-013/014/015`), appels live SMTP/KMS/fournisseurs externes. Aucune fusion automatique, aucun déploiement.
 
 États : TODO, IN_PROGRESS, BLOCKED, REVIEW, MERGED_PENDING_MAIN_CI, DONE. DONE exige PR fusionnée, CI main exacte verte et preuves/cleanup selon gouvernance. Une validation externe peut rester BLOCKED alors que les tâches indépendantes avancent.
 
@@ -12,34 +17,34 @@ Dernière mise à jour : 2026-12-03. Baseline main 9be21d0e4992e15a6f06b9aed6ded
 | TS-001 PRD et ADR | REVIEW | Plan initial en revue ; ADR définitifs après TS-000 |
 | TS-002 Licence et matériel Wacom | BLOCKED | Produit/contrat/matériel client à identifier |
 | TS-003 Menaces et conformité | IN_PROGRESS | [Modèle de menaces initial](08_TS003_THREAT_MODEL_DRAFT.md) ; revue technique et juridique à effectuer après TS-000 |
-| TS-004 Tenant foundation | IN_PROGRESS | [TS-004A classification proposée du schéma réel](10_TS004A_SCHEMA_OWNERSHIP.md) ;  [Inventaire et stratégie préparatoire](09_TS004_TENANT_MODEL_INVENTORY.md) ; brouillon #962 (contrat de contexte isolé, sans modèle ni migration) ; intégration après G0 et revue |
-| TS-005 Document revisions | TODO | 004 |
-| TS-006 Politiques et zones | TODO | 005,001 |
-| TS-007 Signature Core | TODO | 005,006 |
-| TS-008 Evidence Vault | TODO | 007,003 |
-| TS-009 PDF et gel éditeur | TODO | 005,007 |
-| TS-010 Audit/outbox métier | TODO | 007,008,009 |
-| TS-011 Capture web universelle | TODO | 007,008,009 |
-| TS-012 Ink engine | TODO | 011 |
-| TS-013 Wacom STU natif | TODO | 012,002 (droits SDK/matériel),003 (données réelles) |
-| TS-014 Device bridge | TODO | 013 (prototype) |
-| TS-015 Wacom commercial | TODO | 007,008,009,002,003 |
-| TS-016 Recette capture | TODO | 012,013,014,015 |
-| TS-017 Contrat Titan | TODO | 010,011 |
-| TS-018 Contrat Hahitantsoa | TODO | 010,011 |
-| TS-019 Logistique | TODO | 010,011 |
-| TS-020 Autres documents | TODO | 017,018,019,006 |
-| TS-021 Marketplace | TODO | 007,015,004 |
-| TS-022 signotec et DocuSign | TODO | 021,003 (juridique) |
-| TS-023 Trust PDF et Verify | TODO | 008,009,010 |
-| TS-024 Signature distante | TODO | 010,011,023 |
-| TS-025 Offline sync | TODO | 010,012,023 |
-| TS-026 Biométrie statistique | TODO | 003,012 |
-| TS-027 IA et comparaison Wacom | TODO | 026,016 (pour comparaison),003 |
-| TS-028 Entitlements et usage SaaS | TODO | 004,021,010 |
-| TS-029 Exploitation et recovery | TODO | 004,008,010 |
-| TS-030 API/SDK partenaires | TODO | 023,024,028,029 |
-| TS-031 Pilote et SaaS readiness | TODO | 016,020,021,023,028,029 (+022/024/025 si proposés; 027 si biométrie active; 030 si API publique) |
+| TS-004 Tenant foundation | REVIEW | Contrat tenant sur `integration/titansign-core` (`40979f5f`) + réconcilié dans [PR #1001](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1001) ; fusion & activation soumises à contre-revue ChatGPT + décision humaine |
+| TS-005 Document revisions | REVIEW | Révision intégrité + readback PDF 100 Mio (`pdf_limits.py`) réconciliés dans [PR #1001](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1001) (`TESTÉ RÉELLEMENT` PG 18) |
+| TS-006 Politiques et zones | REVIEW | Politiques figées (`#990`, migration `0003`) réconciliées sans `#989` dans [PR #1001](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1001) (`TESTÉ RÉELLEMENT` PG 18) |
+| TS-007 Signature Core | REVIEW | Lifecycle, challenge, consentement, émetteur ERP (`#982/#986`) réconciliés dans [PR #1001](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1001) (`TESTÉ RÉELLEMENT` PG 18) |
+| TS-008 Evidence Vault | REVIEW | Hardening Vault, rétention, gardes append-only (`#984`, migrations `0001–0002`) réconciliés dans [PR #1001](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1001) (`TESTÉ RÉELLEMENT` PG 18) |
+| TS-009 PDF et gel éditeur | REVIEW | Readback PDF immuable + limite configurable 100 Mio (`TS-023 V2`) dans [PR #1001](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1001) |
+| TS-010 Audit/outbox métier | REVIEW | Outbox PostgreSQL unique (`#982/#985`) réutilisée par `operational_finalization.py` (`consume_operational_outbox_event_atomic`, manifeste canonique partagé `finalization_manifest.py`, concurrence 8 threads + rollback crash + `UNPROJECTED -> PROJECTED` prouvés en PG 18 CI `48910514580`) dans [PR #1001](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1001) |
+| TS-011 Capture web universelle | REVIEW | [PR #1000](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1000) (14 fichiers, `1073/1073` Vitest CI `48853422326` + Playwright local `2/2` PASS + compatibilité réelle parseur `#1001` PASS) ; biométrie dynamique OFF ; pas encore monté dans un parcours ERP complet |
+| TS-012 Ink engine | REVIEW | Primitives d’encre & validation dans [PR #1000](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1000) (pression simulée non présentée comme biométrie) |
+| TS-013 Wacom STU natif | BLOCKED | Protocole synthétique dans [PR #1000](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1000) ; matériel physique, pilotes, firmware et licences Wacom non fournis |
+| TS-014 Device bridge | REVIEW | Gate d’appairage Ed25519 + transport synthétique loopback + garde fail-closed `DisabledPhysicalWacomAdapter` dans [PR #999](https://github.com/raillersing/hahitantsoa-titan-erp/pull/999) (`87/87` pytest local Python 3.14 PASS, CI ERP `48910752978` PASS) ; matériel physique & transport OS réel restants |
+| TS-015 Wacom commercial | BLOCKED | Intégration synthétique `wacom_commercial_binding.py` (provider OFF par défaut) dans [PR #1001](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1001) ; SKU, licence et SDK commerciaux réels requis avant activation |
+| TS-016 Recette capture | IN_PROGRESS | Fixture Playwright `e2e/titansign-visual-fixture.spec.ts` PASS (`2/2` local Desktop Chrome) + compatibilité parseur `#1001` PASS ; recette ERP complète & matériel physique Wacom restants |
+| TS-017 Contrat Titan | REVIEW | Préconditions scan papier (`#980`) dans [PR #1001](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1001) + [contrat partagé Codex/Gemini](TS017_020_ERP_SYNC_SHARED_CONTRACT.md) ; raccordement adaptateur ERP-SYNC à exécuter côté Codex |
+| TS-018 Contrat Hahitantsoa | REVIEW | Préconditions scan papier (`#980`) dans [PR #1001](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1001) + [contrat partagé Codex/Gemini](TS017_020_ERP_SYNC_SHARED_CONTRACT.md) ; raccordement adaptateur ERP-SYNC à exécuter côté Codex |
+| TS-019 Logistique | REVIEW | `operational_issuance.py` + `operational_revision_store.py` (migration `0004`) + `operational_finalization.py` (atomique PG + `outbox_store` + `manifest_sha256` canonique) dans [PR #1001](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1001) (CI PG 18 `48910514580` PASS) ; adaptateur ERP-SYNC à monter par Codex |
+| TS-020 Autres documents | REVIEW | Couvert avec TS-019 dans [PR #1001](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1001) ; bons de sortie internes / commandes fournisseurs et règlement intérieur soumis à arbitrage métier |
+| TS-021 Marketplace / Registry | REVIEW | `provider_registry.py` (`#981`) + `provider_capabilities.py` dans [PR #1001](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1001) (sélection explicite, 0 fallback) |
+| TS-022 signotec et DocuSign | REVIEW | `connect_hmac.py` + `connect_reconciliation.py` (mode simulé/isolé uniquement, 0 appel live) dans [PR #1001](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1001) ; validation juridique & sandbox live requises |
+| TS-023 Trust PDF et Verify | REVIEW | `pdf_limits.py` (100 Mio) + `trust/{public_verify,verification_report}.py` dans [PR #1001](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1001) + [évaluation technique `pyHanko 0.38.2`](TS023_PYHANKO_TECHNICAL_EVALUATION.md) (constat critique `intact=False` avec `valid=True`, `bottom_line` obligatoire) ; certificats/PKI production restants |
+| TS-024 Signature distante | REVIEW | `remote/{invitation,invitation_store,access_gate,notification}.py` (mode sandbox isolé, 0 SMTP live, concurrence PG 18 vérifiée) dans [PR #1001](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1001) |
+| TS-025 Offline sync | REVIEW | `signatures/sync/{offline_ticket,offline_envelope,offline_replay_store}.py` (anti-rejeu persistant PostgreSQL append-only + concurrence 8 threads + rollback vérifiés en PG 18 CI `48910514580`) dans [PR #1001](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1001) |
+| TS-026 Biométrie statistique | BLOCKED | **DIFFÉRÉ / DÉSACTIVÉ POUR ERGON** (R&D synthétique hors périmètre actif, G6 & cadre juridique requis) |
+| TS-027 IA et comparaison Wacom | BLOCKED | **DIFFÉRÉ / DÉSACTIVÉ POUR ERGON** (biométrie expérimentale interdite d’activation) |
+| TS-028 Entitlements et usage SaaS | BLOCKED | **DIFFÉRÉ / DÉSACTIVÉ POUR ERGON** (priorité Ergon-first ; aucun clone SaaS) |
+| TS-029 Exploitation et recovery | REVIEW | `operations/recovery_manifest.py` dans [PR #1001](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1001) + runbook `titansign-recovery-candidate.md` + [restauration isolée PG 17 exécutée](TS023_PYHANKO_TECHNICAL_EVALUATION.md) (`dump_sha256=7bc96500...`) ; arbitrage RPO/RTO & test complet stockage privé restants |
+| TS-030 API/SDK partenaires | BLOCKED | **DIFFÉRÉ / DÉSACTIVÉ POUR ERGON** (API publique différée) |
+| TS-031 Pilote et SaaS readiness | BLOCKED | **DIFFÉRÉ / DÉSACTIVÉ POUR ERGON** (priorité Ergon-first) |
 
 G0–G7 : NON VALIDÉS ; preuves partielles de baseline backend/PDF disponibles, pas de recette du moteur TitanSign. La CI du commit de référence est une preuve de baseline GitHub, non une preuve de fonctionnement TitanSign.
 
@@ -69,5 +74,7 @@ G0–G7 : NON VALIDÉS ; preuves partielles de baseline backend/PDF disponibles,
 | 2026-12-03 | Responsable confirme Ergon = unique entreprise actuelle ; Titan et Hahitantsoa = activités ; #962 adapté à la résolution sans sélecteur | 95c6931373977d65ed60a9a5180a4a61b15e3d23 ; 14 scénarios écrits ; CI exacte à confirmer | [Politique V1 proposée](09_TS004_TENANT_MODEL_INVENTORY.md), aucune migration ni attribution automatique, G0 et revues ouverts |
 
 | 2026-12-03 | Responsable confirme finalisation ERP Ergon avant clonage vers SaaS générique location/événementiel ; CI révisée #962 verte | [CI 47186232606](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/47186232606), SHA 95c6931373977d65ed60a9a5180a4a61b15e3d23 ; [stratégie](00_MASTER_PLAN.md) | G0 ouvert ; revue ADR pour répartition des lots ; aucun clone ni activation |
+| 2026-12-11 | Phase 4 TitanSign ONE GO (profil `gemini-native-wsl-titansign-mutating` `ACTIVE`, `#975` `7630645045`) : 4 PR par scope sans fusion auto | [PR #999](https://github.com/raillersing/hahitantsoa-titan-erp/pull/999) (`41e59851`, CI `48853392537` PASS, 83 pytest) ; [PR #1000](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1000) (`5fa2708d`, 14 fichiers, CI `48853422326` PASS, 1073 Vitest + build) ; [PR #1001](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1001) (`affb9620`, CI `48855111687` PASS, 1607 passed / 2 skipped `pypdf` optionnel PG 18) | Contre-revue ChatGPT GPT-6.2 reçue (`7632781309..7632784173`) |
+| 2026-12-12 | Phase 5 corrections & qualifications (Lots A–E) : atomicité PG + manifeste canonique + offline replay `#1001`, Playwright + FE→BE `#1000`, transport synthétique Wacom `#999`, contrat ERP-SYNC + éval `pyHanko 0.38.2` + restore PG 17 `#1002` | [PR #1001](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1001) (`9dd0256d`, CI `48910514580` PASS, `1614 passed, 2 skipped` PG 18) ; [PR #999](https://github.com/raillersing/hahitantsoa-titan-erp/pull/999) (`1748b328`, CI `48910752978` PASS, `87/87` local) ; [PR #1000](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1000) (`5fa2708d`, 14 fichiers, Playwright `2/2` + FE→BE `8/8` local PASS) ; [PR #1002](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1002) actualisée | Nouvelle contre-revue ChatGPT GPT-6.2 sur les SHA actualisés puis fusions humaines ordonnées ; G0–G7 restent NON VALIDÉS |
 
 Ajouter une ligne après chaque lot/PR. Mettre les preuves à jour au SHA réellement fusionné. Ne jamais cocher un gate sans rapport et approbation. Si un lot est bloqué, indiquer propriétaire de la décision, raison et prochain lot indépendant.
