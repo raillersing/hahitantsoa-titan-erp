@@ -4,7 +4,8 @@
 - **Baseline de référence** :
   - `main` : `1ef7b9201924d2eec8d9bf11cf8e4ef49c53494e` (incluant ERP-SYNC `#993` fusionné à `03337b8f1356e096eef487725997010e9edee4cc`)
   - `integration/titansign-core` : `40979f5f89629c921742389bf220393c5dd0fda0`
-  - Candidat TitanSign backend : PR `#1001` (`9dd0256d99b1213121aaa4609bf4b8a1a450b6ee`)
+  - Candidat TitanSign backend : PR `#1001` (`5cca256c62a59de7ec2ca4bd55d36580e5e7beb0`, CI [`49098847684`](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/49098847684))
+  - Candidat TitanSign frontend : PR `#1000` (`1493bfbd826eea16b1abf26f5f3304146aa615dd`, CI [`49098160692`](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/49098160692))
 - **Séparation des responsabilités (source unique de vérité)** :
   - **ERP-SYNC (propriété Codex)** : unique propriétaire de `backend/apps/documents/operational_revision.py` (`OPERATIONAL_CONTRACT_TEMPLATES`, `lock_operational_document_dossier`, `current_operational_application`, `lock_operational_document_revision`), des révisions contractuelles (`ContractRevisionApplication`), des proformas/contrats/avenants/factures/avoirs, des paiements et des écritures logistiques/stock.
   - **TitanSign (propriété Gemini)** : unique propriétaire de `backend/apps/signatures/**` (émission de demandes de signature, gel de révision PDF `operational_revision_store.py`, politique figée `#990`, Vault append-only, finalisation atomique `finalization_transaction.py`, outbox unique `outbox_store.py` et vérification/projection opérationnelle atomique `operational_finalization.py`).
@@ -26,8 +27,15 @@
 
 ---
 
-## Prérequis de mise en œuvre coordonnée
+## Prérequis de mise en œuvre coordonnée (Phase 6 — points de raccordement livrés côté TitanSign)
 
-1. Validation et fusion humaine de `#1001` (dans `integration/titansign-core`), puis alignement de branche avec `main` (contenant `#993`).
-2. Montage explicite, côté ERP-SYNC (tâche Codex dédiée), de l'adaptateur `apply_erp_projection(receipt, using)` consommant `consume_operational_outbox_event_atomic` et des contrats d'interface `references-only/` (`erp_sync_issuance`, `erp_sync_projection`) après arbitrage conjoint.
-3. Qualification E2E intégrée Titan + Hahitantsoa sur PostgreSQL réel (zéro contournement des étapes métier) avant toute clôture des gates **G4/G5**.
+### Déjà implémenté côté TitanSign (périmètre Gemini — PR `#1001` & PR `#1000`)
+1. **Sécurisation Core (Lot C) :** `AdapterUnavailableOutboxError` (attente non consommante sans incrément `attempts` ni quarantaine), interdiction par défaut de `defer_when_unprojected=False`, reprise explicite (`list_unprojected_receipts_pg`, `replay_unprojected_receipt_pg`, `list_quarantined_candidates`, `replay_quarantined_candidate_pg`), migration irréversible `0005_projection_and_offline_replay.py` + `provisioning.py` (rôle runtime moindre privilège `42501`), adaptateur strict offline `trust/pyhanko_verifier.py` (`intact and valid and trusted and bottom_line`, `allow_fetching=False`).
+2. **Surface de raccordement prête à monter (Lot D côté TitanSign) :** `apps.py` (`SignaturesConfig`), `config.py` (tous flags **OFF par défaut**, matériel Wacom physique/fournisseurs externes/biométrie expérimentale/SaaS verrouillés **OFF**), `erp_sync_bridge.py` (`ERPSyncPort`, `invalidate_obsolete_requests_for_document`, `require_request_revision_current`, `enforce_independent_paper_scan_reviewer`, `load_dossier_evidence_history`, `verify_and_read_signed_pdf_for_receipt`), `api_views.py` + `urls.py` (`503 signature_unavailable` par défaut), client REST & composant `CommercialSignaturePanel.tsx` (`#1000`).
+3. **Recette PostgreSQL intégrée (Lot E côté TitanSign) :** `tests/backend/test_titansign_ergon_commercial_acceptance_postgresql.py` qualifiant les 10 parcours Titan & Hahitantsoa sur PostgreSQL réel (migrations `0001..0005`, harnais transactionnel ERP-SYNC).
+
+### Restant côté ERP-SYNC / Infra (périmètre Codex — Lots A, B et D transversal)
+1. **Lot A (Codex + décision humaine) :** fusions humaines ordonnées de `#999`, `#1000`, `#1001`, `#1002` puis alignement `integration/titansign-core` ↔ `main`.
+2. **Lot B (Codex) :** ajout de `pypdf` (et optionnellement `pyhanko`) dans `pyproject.toml`, job CI dédié `packages/titansign_bridge/tests/` et exécution CI reproductible Playwright/FE→BE.
+3. **Lot D transversal (Codex) :** validation formelle de ce contrat (invalidation, permissions, verrous dossier, statut acompte `DEC-009`, reprise `UNPROJECTED`/quarantaine), enregistrement de `apps.signatures` dans `INSTALLED_APPS` (`TITANSIGN_ENABLED = False`), montage de `build_signature_urlpatterns(...)` dans `config/urls.py`, implémentation de `ERPSyncPort` / `CommercialSignatureGateway` sur `backend/apps/documents/operational_revision.py`, et montage de `CommercialSignaturePanel` sur les écrans commerciaux (sans altérer l'UI validée).
+4. **Clôture Gates G0–G7 :** tous maintenus **NON VALIDÉS** tant que les lots Codex A/B/D ne sont pas fusionnés et validés en CI exacte sur `main` avec recette bout-en-bout réelle.
