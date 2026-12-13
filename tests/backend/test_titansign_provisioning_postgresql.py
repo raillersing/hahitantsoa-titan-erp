@@ -199,6 +199,7 @@ try:
         else:
             now = datetime.now(UTC)
             priv = Ed25519PrivateKey.generate()
+            expected_ticket_id = uuid4()
             scope = OfflineScope(
                 tenant_id=tenant_id,
                 request_id=request_id,
@@ -209,14 +210,16 @@ try:
                 document_sha256=orig_sha,
                 policy_sha256=policy_sha,
                 consent_sha256='c' * 64,
+                capabilities_sha256='e' * 64,
             )
             signed_ticket = issue_offline_ticket(
-                ticket_id=uuid4(),
+                ticket_id=expected_ticket_id,
                 scope=scope,
                 key_id='ergon-off-1',
                 signing_key=priv,
                 now=now,
                 request_expires_at=now + timedelta(hours=2),
+                ttl_seconds=600,
             )
             with transaction.atomic():
                 consumed = consume_offline_ticket_once(
@@ -229,7 +232,7 @@ try:
                     now=now + timedelta(seconds=5),
                     request_expires_at=now + timedelta(hours=2),
                 )
-                assert consumed.ticket_id == signed_ticket.ticket.ticket_id
+                assert consumed.ticket_id == expected_ticket_id
 
         # Restricted role MUST fail with 42501 on every forbidden privilege
         proj_tbl = f'"{schema}"."titansign_operational_projection_receipt"'
