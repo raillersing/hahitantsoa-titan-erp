@@ -2,8 +2,9 @@
 
 Every endpoint requires Django session authentication (`SessionAuthentication`
 + `IsAuthenticated`), sets `Cache-Control: no-store, private`, validates
-bounded JSON payloads, and returns `503 signature_unavailable` unless
-`settings.TITANSIGN_ENABLED is True` and a deployment-owned gateway is mounted.
+bounded payloads, never trusts client-supplied PDF hashes, and returns
+`503 signature_unavailable` unless `settings.TITANSIGN_ENABLED is True` and a
+deployment-owned gateway is mounted.
 """
 
 from __future__ import annotations
@@ -11,9 +12,13 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from hashlib import sha256
+from hmac import compare_digest
 from typing import Protocol
 from uuid import UUID
 
+from django.core.exceptions import RequestDataTooBig
+from django.http import HttpResponse, RawPostDataException
 from rest_framework.authentication import SessionAuthentication
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.renderers import JSONRenderer
@@ -27,9 +32,12 @@ from apps.signatures.config import (
 )
 from apps.signatures.employee_capture_http import WireError, _bounded_body, _unique
 from apps.signatures.lifecycle import SignatureLifecycleError
+from apps.signatures.pdf_limits import has_basic_pdf_envelope
 
 _HEX = re.compile(r"[0-9a-f]{64}")
+_LENGTH = re.compile(r"[0-9]{1,8}")
 _MAX_CONTROL_JSON_BYTES = 16 * 1024
+MAX_PAPER_SCAN_PDF_BYTES = 10 * 1024 * 1024
 
 
 def _valid_uuid(value: object) -> bool:
@@ -48,12 +56,6 @@ def _parse_uuid(value: object) -> UUID:
     return parsed
 
 
-def _parse_digest(value: object) -> str:
-    if not isinstance(value, str) or not _HEX.fullmatch(value):
-        raise WireError(400, "signature_invalid_request")
-    return value
-
-
 def _parse_json_object(body: bytes) -> dict:
     try:
         payload = json.loads(body.decode("utf-8"), object_pairs_hook=_unique)
@@ -64,6 +66,34 @@ def _parse_json_object(body: bytes) -> dict:
     return payload
 
 
+def _bounded_pdf_body(request, *, maximum: int) -> bytes:
+    """Read and validate raw `application/pdf` upload bytes server-side."""
+    if request.query_params:
+        raise WireError(400, "signature_invalid_request")
+    if request.content_type.lower().split(";", 1)[0].strip() != "application/pdf":
+        raise WireError(415, "signature_unsupported_media")
+    if request.META.get("HTTP_CONTENT_ENCODING", "identity").lower() != "identity":
+        raise WireError(415, "signature_unsupported_media")
+    length = request.META.get("CONTENT_LENGTH", "")
+    if not isinstance(length, str) or not _LENGTH.fullmatch(length):
+        raise WireError(400, "signature_invalid_request")
+    size = int(length)
+    if size > maximum:
+        raise WireError(413, "signature_body_too_large")
+    if size == 0:
+        raise WireError(400, "signature_invalid_request")
+    try:
+        stream = request.stream
+        raw = stream.read(size + 1) if stream is not None else b""
+    except OSError, ValueError, RequestDataTooBig, RawPostDataException:
+        raise WireError(400, "signature_invalid_request") from None
+    if type(raw) is not bytes or len(raw) != size:
+        raise WireError(400, "signature_invalid_request")
+    if not has_basic_pdf_envelope(raw):
+        raise WireError(400, "signature_invalid_pdf")
+    return raw
+
+
 @dataclass(frozen=True, slots=True)
 class IssuedRequestDTO:
     request_id: UUID
@@ -72,6 +102,14 @@ class IssuedRequestDTO:
     policy_sha256: str
     state: str
     expires_at_iso: str
+
+
+@dataclass(frozen=True, slots=True)
+class UploadedPaperScanDTO:
+    scan_id: UUID
+    scan_sha256: str
+    scan_size_bytes: int
+    status: str = "pending_review"
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,6 +128,13 @@ class VerifiedPDFMetadataDTO:
     signed_pdf_sha256: str
     pades_verified: bool
     pades_reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class AuthorizedPDFDownloadDTO:
+    pdf_bytes: bytes
+    sha256_hex: str
+    filename: str
 
 
 class CommercialSignatureGateway(Protocol):
@@ -121,9 +166,10 @@ class CommercialSignatureGateway(Protocol):
         *,
         actor: object,
         request_id: UUID,
+        pdf_bytes: bytes,
         scan_sha256: str,
         scan_size_bytes: int,
-    ) -> UUID: ...
+    ) -> UploadedPaperScanDTO: ...
 
     def review_paper_scan(
         self,
@@ -142,6 +188,10 @@ class CommercialSignatureGateway(Protocol):
     def verified_pdf_metadata(
         self, *, actor: object, request_id: UUID
     ) -> VerifiedPDFMetadataDTO: ...
+
+    def read_authorized_pdf(
+        self, *, actor: object, request_id: UUID, kind: str
+    ) -> AuthorizedPDFDownloadDTO: ...
 
 
 class _TitanSignAPIView(APIView):
@@ -267,6 +317,8 @@ class InvalidateObsoleteRequestsView(_TitanSignAPIView):
 
 
 class PaperScanUploadView(_TitanSignAPIView):
+    """Upload real signed-paper PDF bytes; server verifies PDF envelope and computes SHA-256."""
+
     http_method_names = ["post", "options"]
 
     def post(self, request, request_id: UUID):
@@ -275,20 +327,28 @@ class PaperScanUploadView(_TitanSignAPIView):
             raise WireError(503, "signature_unavailable")
         if not _valid_uuid(request_id):
             raise WireError(400, "signature_invalid_request")
-        payload = _parse_json_object(_bounded_body(request, maximum=_MAX_CONTROL_JSON_BYTES))
-        if set(payload) != {"scan_sha256", "scan_size_bytes"}:
-            raise WireError(400, "signature_invalid_request")
-        scan_sha256 = _parse_digest(payload["scan_sha256"])
-        size = payload["scan_size_bytes"]
-        if type(size) is not int or size <= 0:
-            raise WireError(400, "signature_invalid_request")
-        scan_id = gateway.upload_paper_scan(
+        pdf_bytes = _bounded_pdf_body(request, maximum=MAX_PAPER_SCAN_PDF_BYTES)
+        computed_sha256 = sha256(pdf_bytes).hexdigest()
+        uploaded = gateway.upload_paper_scan(
             actor=request.user,
             request_id=request_id,
-            scan_sha256=scan_sha256,
-            scan_size_bytes=size,
+            pdf_bytes=pdf_bytes,
+            scan_sha256=computed_sha256,
+            scan_size_bytes=len(pdf_bytes),
         )
-        return Response({"scan_id": str(scan_id), "status": "pending_review"}, status=201)
+        if not isinstance(uploaded, UploadedPaperScanDTO) or not compare_digest(
+            uploaded.scan_sha256, computed_sha256
+        ):
+            raise WireError(503, "signature_unavailable")
+        return Response(
+            {
+                "scan_id": str(uploaded.scan_id),
+                "scan_sha256": uploaded.scan_sha256,
+                "scan_size_bytes": uploaded.scan_size_bytes,
+                "status": uploaded.status,
+            },
+            status=201,
+        )
 
 
 class PaperScanReviewView(_TitanSignAPIView):
@@ -360,3 +420,32 @@ class VerifiedSignedPDFMetadataView(_TitanSignAPIView):
             },
             status=200,
         )
+
+
+class AuthorizedPDFDownloadView(_TitanSignAPIView):
+    """Serve verified private original or signed PDF bytes to an authorized authenticated actor."""
+
+    http_method_names = ["get", "options"]
+
+    def get(self, request, request_id: UUID, kind: str):
+        gateway = self._require_gateway()
+        if not _valid_uuid(request_id) or kind not in {"original", "signed"}:
+            raise WireError(400, "signature_invalid_request")
+        downloaded = gateway.read_authorized_pdf(
+            actor=request.user, request_id=request_id, kind=kind
+        )
+        if (
+            not isinstance(downloaded, AuthorizedPDFDownloadDTO)
+            or type(downloaded.pdf_bytes) is not bytes
+            or not downloaded.pdf_bytes
+            or not _HEX.fullmatch(downloaded.sha256_hex)
+            or not compare_digest(sha256(downloaded.pdf_bytes).hexdigest(), downloaded.sha256_hex)
+            or not has_basic_pdf_envelope(downloaded.pdf_bytes)
+        ):
+            raise WireError(503, "signature_unavailable")
+        safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", downloaded.filename or f"titansign-{kind}.pdf")
+        response = HttpResponse(downloaded.pdf_bytes, content_type="application/pdf", status=200)
+        response["Content-Disposition"] = f'attachment; filename="{safe_name}"'
+        response["X-Content-Type-Options"] = "nosniff"
+        response["X-TitanSign-PDF-SHA256"] = downloaded.sha256_hex
+        return response

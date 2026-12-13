@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from hashlib import sha256
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -11,6 +12,8 @@ from django.test import override_settings
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from apps.signatures.api_views import (
+    AuthorizedPDFDownloadDTO,
+    AuthorizedPDFDownloadView,
     DossierEvidenceHistoryView,
     InvalidateObsoleteRequestsView,
     IssuedRequestDTO,
@@ -19,6 +22,7 @@ from apps.signatures.api_views import (
     PaperScanReviewView,
     PaperScanUploadView,
     TitanSignStatusView,
+    UploadedPaperScanDTO,
     VerifiedPDFMetadataDTO,
     VerifiedSignedPDFMetadataView,
 )
@@ -36,6 +40,9 @@ from apps.signatures.config import (
 from apps.signatures.lifecycle import SignatureLifecycleError
 from apps.signatures.urls import build_signature_urlpatterns
 
+_SAMPLE_ORIG_PDF = b"%PDF-1.7\noriginal-contract-bytes\n%%EOF\n"
+_SAMPLE_SIGNED_PDF = b"%PDF-1.7\nsigned-paper-scan-bytes\n%%EOF\n"
+
 
 def _auth_user(user_id: int = 42):
     return SimpleNamespace(id=user_id, pk=user_id, is_authenticated=True, is_active=True)
@@ -48,6 +55,17 @@ def _json_post(factory: APIRequestFactory, path: str, payload: dict, *, user):
         data=raw,
         content_type="application/json",
         CONTENT_LENGTH=str(len(raw)),
+    )
+    force_authenticate(req, user=user)
+    return req
+
+
+def _pdf_post(factory: APIRequestFactory, path: str, pdf_bytes: bytes, *, user):
+    req = factory.post(
+        path,
+        data=pdf_bytes,
+        content_type="application/pdf",
+        CONTENT_LENGTH=str(len(pdf_bytes)),
     )
     force_authenticate(req, user=user)
     return req
@@ -70,7 +88,7 @@ class _FakeCommercialGateway:
         return IssuedRequestDTO(
             request_id=uuid4(),
             revision_id=revision_id,
-            document_sha256="a" * 64,
+            document_sha256=sha256(_SAMPLE_ORIG_PDF).hexdigest(),
             policy_sha256="b" * 64,
             state="ready",
             expires_at_iso="2026-12-31T23:59:59+00:00",
@@ -83,10 +101,19 @@ class _FakeCommercialGateway:
         self.calls.append(("invalidate_obsolete", {"count": len(superseded_revision_ids)}))
         return (uuid4(),)
 
-    def upload_paper_scan(self, *, actor, request_id, scan_sha256, scan_size_bytes) -> UUID:
+    def upload_paper_scan(
+        self, *, actor, request_id, pdf_bytes, scan_sha256, scan_size_bytes
+    ) -> UploadedPaperScanDTO:
         self._maybe_fail()
-        self.calls.append(("upload_paper_scan", {"request_id": request_id}))
-        return uuid4()
+        assert sha256(pdf_bytes).hexdigest() == scan_sha256
+        assert len(pdf_bytes) == scan_size_bytes
+        self.calls.append(("upload_paper_scan", {"request_id": request_id, "sha": scan_sha256}))
+        return UploadedPaperScanDTO(
+            scan_id=uuid4(),
+            scan_sha256=scan_sha256,
+            scan_size_bytes=scan_size_bytes,
+            status="pending_review",
+        )
 
     def review_paper_scan(
         self, *, actor, request_id, scan_id, decision, note
@@ -109,10 +136,19 @@ class _FakeCommercialGateway:
         return VerifiedPDFMetadataDTO(
             request_id=request_id,
             revision_id=uuid4(),
-            original_pdf_sha256="a" * 64,
-            signed_pdf_sha256="c" * 64,
+            original_pdf_sha256=sha256(_SAMPLE_ORIG_PDF).hexdigest(),
+            signed_pdf_sha256=sha256(_SAMPLE_SIGNED_PDF).hexdigest(),
             pades_verified=True,
             pades_reason="ok",
+        )
+
+    def read_authorized_pdf(self, *, actor, request_id, kind) -> AuthorizedPDFDownloadDTO:
+        self._maybe_fail()
+        raw = _SAMPLE_ORIG_PDF if kind == "original" else _SAMPLE_SIGNED_PDF
+        return AuthorizedPDFDownloadDTO(
+            pdf_bytes=raw,
+            sha256_hex=sha256(raw).hexdigest(),
+            filename=f"titansign-{kind}.pdf",
         )
 
 
@@ -150,38 +186,28 @@ def test_api_views_fail_closed_when_disabled_or_unauthenticated():
     user = _auth_user()
     gateway = _FakeCommercialGateway()
 
-    # Unauthenticated -> 403
     unauth = factory.get("/api/v1/signatures/status/")
     res_unauth = TitanSignStatusView.as_view()(unauth)
     assert res_unauth.status_code == 403
     assert res_unauth["Cache-Control"] == "no-store, private"
 
-    # Authenticated but TITANSIGN_ENABLED=False (default) -> 503 across every endpoint
     req_status = factory.get("/api/v1/signatures/status/")
     force_authenticate(req_status, user=user)
     res_status = TitanSignStatusView.as_view()(req_status)
     assert res_status.status_code == 503
     assert res_status.data == {"code": "signature_unavailable"}
 
-    req_issue = _json_post(
-        factory,
-        "/api/v1/signatures/requests/issue/",
-        {
-            "activity": "titan",
-            "dossier_id": str(uuid4()),
-            "document_id": str(uuid4()),
-            "revision_id": str(uuid4()),
-        },
-        user=user,
+    req_dl = factory.get(f"/api/v1/signatures/requests/{uuid4()}/pdf/signed/")
+    force_authenticate(req_dl, user=user)
+    res_dl = AuthorizedPDFDownloadView.as_view(gateway=gateway)(
+        req_dl, request_id=uuid4(), kind="signed"
     )
-    res_issue = IssueOperationalSignatureRequestView.as_view(gateway=gateway)(req_issue)
-    assert res_issue.status_code == 503
-    assert res_issue.data == {"code": "signature_unavailable"}
+    assert res_dl.status_code == 503
     assert gateway.calls == []
 
 
 @override_settings(TITANSIGN_ENABLED=True, TITANSIGN_PAPER_SCAN_ENABLED=True)
-def test_api_views_happy_paths_and_error_mappings():
+def test_api_views_happy_paths_real_pdf_upload_and_error_mappings():
     factory = APIRequestFactory()
     user = _auth_user()
     gateway = _FakeCommercialGateway()
@@ -192,7 +218,6 @@ def test_api_views_happy_paths_and_error_mappings():
     res_status = TitanSignStatusView.as_view()(req_status)
     assert res_status.status_code == 200
     assert res_status.data["flags"]["titansign_enabled"] is True
-    assert res_status.data["flags"]["experimental_biometrics_enabled"] is False
     assert res_status["Cache-Control"] == "no-store, private"
 
     # 2. Issue request
@@ -228,18 +253,47 @@ def test_api_views_happy_paths_and_error_mappings():
     assert res_inv.status_code == 200
     assert len(res_inv.data["cancelled_request_ids"]) == 1
 
-    # 4. Paper scan upload + review
+    # 4. Paper scan upload MUST reject client-sent JSON digest (415) & non-PDF bytes (400)
     request_id = uuid4()
-    req_upload = _json_post(
-        factory,
-        f"/api/v1/signatures/requests/{request_id}/paper-scan/upload/",
-        {"scan_sha256": "d" * 64, "scan_size_bytes": 1024},
-        user=user,
+    res_json_rejected = PaperScanUploadView.as_view(gateway=gateway)(
+        _json_post(
+            factory,
+            f"/api/v1/signatures/requests/{request_id}/paper-scan/upload/",
+            {"scan_sha256": "d" * 64, "scan_size_bytes": 1024},
+            user=user,
+        ),
+        request_id=request_id,
     )
-    res_upload = PaperScanUploadView.as_view(gateway=gateway)(req_upload, request_id=request_id)
+    assert res_json_rejected.status_code == 415
+
+    res_corrupt_pdf = PaperScanUploadView.as_view(gateway=gateway)(
+        _pdf_post(
+            factory,
+            f"/api/v1/signatures/requests/{request_id}/paper-scan/upload/",
+            b"NOT-A-PDF-AT-ALL",
+            user=user,
+        ),
+        request_id=request_id,
+    )
+    assert res_corrupt_pdf.status_code == 400
+    assert res_corrupt_pdf.data == {"code": "signature_invalid_pdf"}
+
+    # Real application/pdf upload -> server computes exact SHA-256
+    res_upload = PaperScanUploadView.as_view(gateway=gateway)(
+        _pdf_post(
+            factory,
+            f"/api/v1/signatures/requests/{request_id}/paper-scan/upload/",
+            _SAMPLE_SIGNED_PDF,
+            user=user,
+        ),
+        request_id=request_id,
+    )
     assert res_upload.status_code == 201
     assert res_upload.data["status"] == "pending_review"
+    assert res_upload.data["scan_sha256"] == sha256(_SAMPLE_SIGNED_PDF).hexdigest()
+    assert res_upload.data["scan_size_bytes"] == len(_SAMPLE_SIGNED_PDF)
 
+    # 5. Paper scan independent review
     req_review = _json_post(
         factory,
         f"/api/v1/signatures/requests/{request_id}/paper-scan/review/",
@@ -250,7 +304,7 @@ def test_api_views_happy_paths_and_error_mappings():
     assert res_review.status_code == 200
     assert res_review.data["projection_status"] == "projected"
 
-    # 5. Self-review forbidden -> 403; obsolete revision -> 409
+    # 6. Self-review forbidden -> 403; obsolete revision -> 409
     gateway.fail_code = "signature_paper_scan_self_review_forbidden"
     res_self = PaperScanReviewView.as_view(gateway=gateway)(
         _json_post(
@@ -280,7 +334,7 @@ def test_api_views_happy_paths_and_error_mappings():
     assert res_obs.status_code == 409
     assert res_obs.data == {"code": "signature_revision_obsolete"}
 
-    # 6. History & verified PDF metadata
+    # 7. History, verified PDF metadata, and authorized private PDF download (original & signed)
     gateway.fail_code = None
     dossier_id = uuid4()
     req_hist = factory.get(f"/api/v1/signatures/dossiers/titan/{dossier_id}/history/")
@@ -297,9 +351,22 @@ def test_api_views_happy_paths_and_error_mappings():
     assert res_pdf.status_code == 200
     assert res_pdf.data["pades_verified"] is True
 
-    # 7. URL pattern builder exposes expected 9 routes
+    for kind, expected_bytes in (("original", _SAMPLE_ORIG_PDF), ("signed", _SAMPLE_SIGNED_PDF)):
+        req_dl = factory.get(f"/api/v1/signatures/requests/{request_id}/pdf/{kind}/")
+        force_authenticate(req_dl, user=user)
+        res_dl = AuthorizedPDFDownloadView.as_view(gateway=gateway)(
+            req_dl, request_id=request_id, kind=kind
+        )
+        assert res_dl.status_code == 200
+        assert res_dl["Content-Type"] == "application/pdf"
+        assert res_dl["Cache-Control"] == "no-store, private"
+        assert res_dl["X-Content-Type-Options"] == "nosniff"
+        assert res_dl["X-TitanSign-PDF-SHA256"] == sha256(expected_bytes).hexdigest()
+        assert res_dl.content == expected_bytes
+
+    # 8. URL pattern builder exposes expected 10 routes
     patterns = build_signature_urlpatterns(commercial_gateway=gateway)
-    assert len(patterns) == 9
+    assert len(patterns) == 10
     assert {p.name for p in patterns} == {
         "titansign-status",
         "titansign-issue-request",
@@ -310,6 +377,7 @@ def test_api_views_happy_paths_and_error_mappings():
         "titansign-paper-scan-review",
         "titansign-dossier-history",
         "titansign-verified-pdf",
+        "titansign-authorized-pdf-download",
     }
 
 

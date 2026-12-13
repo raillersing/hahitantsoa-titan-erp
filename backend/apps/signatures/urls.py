@@ -9,6 +9,7 @@ from __future__ import annotations
 from django.urls import path
 
 from apps.signatures.api_views import (
+    AuthorizedPDFDownloadView,
     CommercialSignatureGateway,
     DossierEvidenceHistoryView,
     InvalidateObsoleteRequestsView,
@@ -72,6 +73,11 @@ def build_signature_urlpatterns(
             "requests/<uuid:request_id>/verified-pdf/",
             VerifiedSignedPDFMetadataView.as_view(gateway=commercial_gateway),
             name="titansign-verified-pdf",
+        ),
+        path(
+            "requests/<uuid:request_id>/pdf/<str:kind>/",
+            AuthorizedPDFDownloadView.as_view(gateway=commercial_gateway),
+            name="titansign-authorized-pdf-download",
         ),
     ]
 
