@@ -9,15 +9,17 @@ import pytest
 
 
 def test_operational_finalization_postgresql_atomicity_concurrency_and_replay():
+    port = os.environ.get("TITANSIGN_TEST_POSTGRES_PORT", "5432")
     if (
         os.environ.get("POSTGRES_DB") != "titansign_ci_schema"
         or os.environ.get("POSTGRES_USER") != "titansign_ci"
         or os.environ.get("POSTGRES_HOST") != "localhost"
-        or os.environ.get("POSTGRES_PORT") != "5432"
+        or os.environ.get("POSTGRES_PORT") != port
     ):
         pytest.skip("Requires dedicated TitanSign CI PostgreSQL")
 
     script = r"""
+import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -38,7 +40,7 @@ settings.configure(
             'USER': 'titansign_ci',
             'PASSWORD': 'titansign_ci',
             'HOST': 'localhost',
-            'PORT': '5432',
+            'PORT': os.environ['POSTGRES_PORT'],
         }
     },
 )
@@ -56,12 +58,19 @@ from apps.signatures.operational_finalization import (
     ProjectionStatus,
     consume_operational_outbox_event_atomic,
     consume_operational_outbox_projection_pg,
+    list_unprojected_receipts_pg,
     operational_projection_schema_statements,
+    replay_quarantined_candidate_pg,
+    replay_unprojected_receipt_pg,
 )
 from apps.signatures.operational_issuance import OperationalTarget
 from apps.signatures.operational_revision_store import OperationalRevision
 from apps.signatures.outbox_store import (
+    MAX_ATTEMPTS,
     OutboxCandidate,
+    RetryableOutboxError,
+    list_quarantined_candidates,
+    outbox_guard_statements,
     outbox_schema_statement,
     stage_outbox_candidate,
 )
@@ -140,6 +149,8 @@ with connection.cursor() as cursor:
 try:
     with connection.cursor() as cursor:
         cursor.execute(outbox_schema_statement(schema))
+        for stmt in outbox_guard_statements(schema):
+            cursor.execute(stmt)
         for stmt in operational_projection_schema_statements(schema):
             cursor.execute(stmt)
         cursor.execute(
@@ -156,23 +167,44 @@ try:
         assert cand.event_id == cand1.event_id
         return rev1, bind1, SIGNED_PDF
 
-    # 1a. No ERP adapter mounted -> stays pending in outbox (not falsely delivered), 0 ERP effects.
-    state, unproj = consume_operational_outbox_event_atomic(
-        schema=schema,
-        resolve_operational_inputs=resolve1,
-        verify_signed_pdf=ok_verify,
-        apply_erp_projection=None,
-        defer_when_unprojected=True,
-    )
-    assert state == 'pending'
-    assert unproj is not None and unproj.projection_status is ProjectionStatus.UNPROJECTED
+    # 1a. Prolonged adapter unavailability (12 consecutive polls):
+    # - returns ('deferred', None) — never falsely claims persisted UNPROJECTED
+    # - never increments attempts, never quarantines, 0 ERP effects, 0 phantom receipt rows
+    for _ in range(12):
+        state, receipt = consume_operational_outbox_event_atomic(
+            schema=schema,
+            resolve_operational_inputs=resolve1,
+            verify_signed_pdf=ok_verify,
+            apply_erp_projection=None,
+            defer_when_unprojected=True,
+        )
+        assert state == 'deferred'
+        assert receipt is None
     with connection.cursor() as cursor:
         cursor.execute(f'SELECT count(*) FROM {erp_effects}')
         assert cursor.fetchone() == (0,)
         cursor.execute(
+            f'SELECT count(*) FROM {receipts} WHERE outbox_event_id = %s', [cand1.event_id]
+        )
+        assert cursor.fetchone() == (0,), 'Phantom UNPROJECTED receipt must not exist!'
+        cursor.execute(
             f'SELECT state, attempts FROM {outbox} WHERE event_id = %s', [cand1.event_id]
         )
-        assert cursor.fetchone() == ('pending', 1)
+        assert cursor.fetchone() == ('pending', 0), 'Adapter absence must not consume attempts!'
+
+    # 1a-bis. Unsafe defer_when_unprojected=False without allow_durable_unprojected_ack is refused
+    try:
+        consume_operational_outbox_event_atomic(
+            schema=schema,
+            resolve_operational_inputs=resolve1,
+            verify_signed_pdf=ok_verify,
+            apply_erp_projection=None,
+            defer_when_unprojected=False,
+        )
+    except SignatureLifecycleError as exc:
+        assert exc.code == 'signature_unprojected_ack_forbidden'
+    else:
+        raise AssertionError('Unsafe unprojected ack was accepted without explicit opt-in')
 
     # 1b. Simulate crash / exception AFTER ERP DB write inside callback -> atomic rollback of BOTH.
     def crashing_projection(receipt, alias):
@@ -182,14 +214,6 @@ try:
                 [receipt.tenant_id, receipt.outbox_event_id],
             )
         raise RuntimeError('simulated crash before commit')
-
-    # Force immediate availability for retry in test schema.
-    with connection.cursor() as cursor:
-        cursor.execute(
-            f'UPDATE {outbox} SET available_at = clock_timestamp() - interval \'1 second\' '
-            'WHERE event_id = %s',
-            [cand1.event_id],
-        )
 
     try:
         consume_operational_outbox_event_atomic(
@@ -209,21 +233,18 @@ try:
             f'SELECT count(*) FROM {receipts} WHERE outbox_event_id = %s', [cand1.event_id]
         )
         assert cursor.fetchone() == (0,), 'Receipt survived rollback!'
+        cursor.execute(
+            f'SELECT state, attempts FROM {outbox} WHERE event_id = %s', [cand1.event_id]
+        )
+        assert cursor.fetchone() == ('pending', 0)
 
-    # 1c. Retry with working ERP projection -> atomic commit of ERP effect + receipt + delivered.
+    # 1c. Adapter mounted later -> atomic commit of ERP effect + receipt + delivered (attempts=1).
     def real_projection(receipt, alias):
         with connections[alias].cursor() as cursor:
             cursor.execute(
                 f'INSERT INTO {erp_effects} (tenant_id, outbox_event_id) VALUES (%s, %s)',
                 [receipt.tenant_id, receipt.outbox_event_id],
             )
-
-    with connection.cursor() as cursor:
-        cursor.execute(
-            f'UPDATE {outbox} SET available_at = clock_timestamp() - interval \'1 second\' '
-            'WHERE event_id = %s',
-            [cand1.event_id],
-        )
 
     state, res_ok = consume_operational_outbox_event_atomic(
         schema=schema,
@@ -239,8 +260,122 @@ try:
             f'SELECT count(*) FROM {erp_effects} WHERE outbox_event_id = %s', [cand1.event_id]
         )
         assert cursor.fetchone() == (1,)
-        cursor.execute(f'SELECT state FROM {outbox} WHERE event_id = %s', [cand1.event_id])
-        assert cursor.fetchone() == ('delivered',)
+        cursor.execute(
+            f'SELECT state, attempts FROM {outbox} WHERE event_id = %s', [cand1.event_id]
+        )
+        assert cursor.fetchone() == ('delivered', 1)
+
+    # 1d. Explicit durable UNPROJECTED intake + list + replay into PROJECTED
+    rev_unp, bind_unp, cand_unp = make_case()
+    with transaction.atomic():
+        stage_outbox_candidate(cand_unp, schema=schema)
+
+    state, unp_receipt = consume_operational_outbox_event_atomic(
+        schema=schema,
+        resolve_operational_inputs=lambda c, a: (rev_unp, bind_unp, SIGNED_PDF),
+        verify_signed_pdf=ok_verify,
+        apply_erp_projection=None,
+        defer_when_unprojected=False,
+        allow_durable_unprojected_ack=True,
+    )
+    assert state == 'delivered' and unp_receipt is not None
+    assert unp_receipt.projection_status is ProjectionStatus.UNPROJECTED
+    pending_unp = list_unprojected_receipts_pg(schema=schema, tenant_id=cand_unp.tenant_id)
+    assert len(pending_unp) == 1 and pending_unp[0].outbox_event_id == cand_unp.event_id
+    with transaction.atomic():
+        replayed = replay_unprojected_receipt_pg(
+            schema=schema,
+            revision=rev_unp,
+            binding=bind_unp,
+            candidate=cand_unp,
+            signed_pdf_bytes=SIGNED_PDF,
+            verify_signed_pdf=ok_verify,
+            apply_erp_projection=real_projection,
+        )
+    assert replayed.projection_status is ProjectionStatus.PROJECTED
+    assert list_unprojected_receipts_pg(schema=schema, tenant_id=cand_unp.tenant_id) == ()
+    # Idempotent replay does not duplicate ERP effect
+    with transaction.atomic():
+        replayed2 = replay_unprojected_receipt_pg(
+            schema=schema,
+            revision=rev_unp,
+            binding=bind_unp,
+            candidate=cand_unp,
+            signed_pdf_bytes=SIGNED_PDF,
+            verify_signed_pdf=ok_verify,
+            apply_erp_projection=real_projection,
+        )
+    assert replayed2.projection_status is ProjectionStatus.PROJECTED
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f'SELECT count(*) FROM {erp_effects} WHERE outbox_event_id = %s', [cand_unp.event_id]
+        )
+        assert cursor.fetchone() == (1,)
+
+    # 1e. Genuine repeated RetryableOutboxError -> quarantined (attempts=5), then controlled replay
+    rev_q, bind_q, cand_q = make_case()
+    with transaction.atomic():
+        stage_outbox_candidate(cand_q, schema=schema)
+
+    def transient_erp_failure(receipt, alias):
+        with connections[alias].cursor() as cursor:
+            cursor.execute(
+                f'INSERT INTO {erp_effects} (tenant_id, outbox_event_id) VALUES (%s, %s)',
+                [receipt.tenant_id, receipt.outbox_event_id],
+            )
+        raise RetryableOutboxError('transient_lock_timeout')
+
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        expected_state = 'quarantined' if attempt == MAX_ATTEMPTS else 'pending'
+        st, rec = consume_operational_outbox_event_atomic(
+            schema=schema,
+            resolve_operational_inputs=lambda c, a: (rev_q, bind_q, SIGNED_PDF),
+            verify_signed_pdf=ok_verify,
+            apply_erp_projection=transient_erp_failure,
+        )
+        assert st == expected_state and rec is None
+        if expected_state == 'pending':
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    f"UPDATE {outbox} SET available_at = clock_timestamp() - interval '1 second' "
+                    "WHERE event_id = %s",
+                    [cand_q.event_id],
+                )
+    quarantined = list_quarantined_candidates(schema=schema, tenant_id=cand_q.tenant_id)
+    assert quarantined == (cand_q,)
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f'SELECT count(*) FROM {erp_effects} WHERE outbox_event_id = %s', [cand_q.event_id]
+        )
+        assert cursor.fetchone() == (0,)
+    with transaction.atomic():
+        q_res = replay_quarantined_candidate_pg(
+            schema=schema,
+            revision=rev_q,
+            binding=bind_q,
+            candidate=cand_q,
+            signed_pdf_bytes=SIGNED_PDF,
+            verify_signed_pdf=ok_verify,
+            apply_erp_projection=real_projection,
+        )
+    assert q_res.projection_status is ProjectionStatus.PROJECTED
+    # Idempotent second quarantine replay -> still 1 ERP effect
+    with transaction.atomic():
+        q_res2 = replay_quarantined_candidate_pg(
+            schema=schema,
+            revision=rev_q,
+            binding=bind_q,
+            candidate=cand_q,
+            signed_pdf_bytes=SIGNED_PDF,
+            verify_signed_pdf=ok_verify,
+            apply_erp_projection=real_projection,
+        )
+    assert q_res2.projection_status is ProjectionStatus.PROJECTED
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f'SELECT count(*) FROM {erp_effects} WHERE outbox_event_id = %s', [cand_q.event_id]
+        )
+        assert cursor.fetchone() == (1,)
 
     # 2. Explicit UNPROJECTED -> PROJECTED transition + 8-thread PostgreSQL concurrency stress
     rev2, bind2, cand2 = make_case()

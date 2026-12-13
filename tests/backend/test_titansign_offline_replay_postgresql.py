@@ -9,15 +9,17 @@ import pytest
 
 
 def test_offline_replay_store_postgresql_concurrency_rollback_and_immutability():
+    port = os.environ.get("TITANSIGN_TEST_POSTGRES_PORT", "5432")
     if (
         os.environ.get("POSTGRES_DB") != "titansign_ci_schema"
         or os.environ.get("POSTGRES_USER") != "titansign_ci"
         or os.environ.get("POSTGRES_HOST") != "localhost"
-        or os.environ.get("POSTGRES_PORT") != "5432"
+        or os.environ.get("POSTGRES_PORT") != port
     ):
         pytest.skip("Requires dedicated TitanSign CI PostgreSQL")
 
     script = r"""
+import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -37,7 +39,7 @@ settings.configure(
             'USER': 'titansign_ci',
             'PASSWORD': 'titansign_ci',
             'HOST': 'localhost',
-            'PORT': '5432',
+            'PORT': os.environ['POSTGRES_PORT'],
         }
     },
 )

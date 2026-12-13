@@ -40,9 +40,10 @@ from apps.signatures.lifecycle import SignatureLifecycleError
 from apps.signatures.operational_issuance import ROUTES
 from apps.signatures.operational_revision_store import OperationalRevision
 from apps.signatures.outbox_store import (
+    AdapterUnavailableOutboxError,
     OutboxCandidate,
-    RetryableOutboxError,
     consume_next_candidate,
+    list_quarantined_candidates,
 )
 from apps.signatures.pdf_limits import (
     PDFLimitError,
@@ -53,6 +54,9 @@ from apps.signatures.pdf_limits import (
 _ERROR = "signature_operational_finalization_invalid"
 _CONFLICT_ERROR = "signature_operational_finalization_conflict"
 _TX_ERROR = "signature_transaction_required"
+_UNPROJECTED_ACK_ERROR = "signature_unprojected_ack_forbidden"
+_ADAPTER_REQUIRED_ERROR = "signature_erp_adapter_required"
+_QUARANTINE_NOT_FOUND_ERROR = "signature_quarantined_candidate_not_found"
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _SCHEMA = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 _ZERO_UUID = "00000000-0000-0000-0000-000000000000"
@@ -61,6 +65,19 @@ _ZERO_UUID = "00000000-0000-0000-0000-000000000000"
 class ProjectionStatus(StrEnum):
     PROJECTED = "projected"
     UNPROJECTED = "unprojected"
+
+
+@dataclass(frozen=True, slots=True)
+class UnprojectedReceiptRef:
+    tenant_id: UUID
+    outbox_event_id: UUID
+    activity: str
+    dossier_id: UUID
+    document_id: UUID
+    revision_id: UUID
+    request_id: UUID
+    manifest_sha256: str
+    projection_reason: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -506,6 +523,7 @@ def consume_operational_outbox_event_atomic(
     verify_signed_pdf: Callable[[bytes, bytes, OperationalRevision, FinalizationBinding], None],
     apply_erp_projection: Callable[[OperationalFinalizationReceipt, str], None] | None = None,
     defer_when_unprojected: bool = True,
+    allow_durable_unprojected_ack: bool = False,
     tenant_max_pdf_bytes: int | None = None,
     using: str = "default",
 ) -> tuple[str | None, OperationalFinalizationReceipt | None]:
@@ -517,18 +535,44 @@ def consume_operational_outbox_event_atomic(
     single PostgreSQL transaction.
 
     When `apply_erp_projection is None`:
-    - `defer_when_unprojected=True` (default): raises `RetryableOutboxError`
-      inside the outbox consumer so the outbox event stays `pending` (never
-      falsely acknowledged as delivered) until an ERP adapter is mounted.
-    - `defer_when_unprojected=False`: persists an explicit `UNPROJECTED`
-      receipt and acknowledges outbox intake without any ERP business write.
+    - `defer_when_unprojected=True` (default): verifies the candidate and
+      binding without writing any phantom receipt, then raises
+      `AdapterUnavailableOutboxError` so the outbox candidate remains `pending`
+      with `attempts` UNCHANGED (never exhausting attempts or triggering
+      quarantine during prolonged adapter unavailability). Returns
+      `("deferred", None)` so callers never mistake an uncommitted in-memory
+      object for a persisted `UNPROJECTED` receipt.
+    - `defer_when_unprojected=False` requires explicit
+      `allow_durable_unprojected_ack=True` (otherwise fails closed with
+      `signature_unprojected_ack_forbidden`). When explicitly authorized,
+      commits a durable `UNPROJECTED` receipt in PostgreSQL atomically with
+      outbox intake; recover later via `list_unprojected_receipts_pg` and
+      `replay_unprojected_receipt_pg`.
     """
     if not callable(resolve_operational_inputs) or not callable(verify_signed_pdf):
         _fail()
+    if apply_erp_projection is not None and not callable(apply_erp_projection):
+        _fail()
+    if not defer_when_unprojected and not allow_durable_unprojected_ack:
+        _fail(_UNPROJECTED_ACK_ERROR)
+
     receipt_holder: list[OperationalFinalizationReceipt] = []
 
     def _project_in_outbox_tx(candidate: OutboxCandidate, alias: str) -> None:
         revision, binding, signed_pdf_bytes = resolve_operational_inputs(candidate, alias)
+        if apply_erp_projection is None and defer_when_unprojected:
+            # Verify cryptographic/manifest integrity fail-closed, then defer
+            # without consuming an outbox attempt or claiming a persisted receipt.
+            verify_operational_finalization_binding(
+                revision=revision,
+                binding=binding,
+                candidate=candidate,
+                signed_pdf_bytes=signed_pdf_bytes,
+                verify_signed_pdf=verify_signed_pdf,
+                tenant_max_pdf_bytes=tenant_max_pdf_bytes,
+            )
+            raise AdapterUnavailableOutboxError("erp_projection_adapter_unavailable")
+
         receipt = consume_operational_outbox_projection_pg(
             schema=schema,
             revision=revision,
@@ -541,15 +585,149 @@ def consume_operational_outbox_event_atomic(
             using=alias,
         )
         receipt_holder.append(receipt)
-        if receipt.projection_status is ProjectionStatus.UNPROJECTED and defer_when_unprojected:
-            raise RetryableOutboxError("erp_projection_adapter_unavailable")
 
     state = consume_next_candidate(
         schema=schema,
         apply_database_projection=_project_in_outbox_tx,
         using=using,
     )
-    receipt = receipt_holder[-1] if receipt_holder else None
-    if state != "delivered" and defer_when_unprojected and apply_erp_projection is None:
-        return state, receipt
-    return state, receipt if state == "delivered" else None
+    if state == "delivered" and receipt_holder:
+        return state, receipt_holder[-1]
+    return state, None
+
+
+def list_unprojected_receipts_pg(
+    *,
+    schema: str,
+    tenant_id: UUID | None = None,
+    limit: int = 100,
+    using: str = "default",
+) -> tuple[UnprojectedReceiptRef, ...]:
+    """List durable `UNPROJECTED` receipts awaiting explicit replay once adapter is mounted."""
+    table = _table(schema)
+    if tenant_id is not None and not _valid_uuid(tenant_id):
+        _fail()
+    if type(limit) is not int or not 1 <= limit <= 1000:
+        _fail()
+    db = connections[using]
+    if db.vendor != "postgresql":
+        _fail(_TX_ERROR)
+    with db.cursor() as cursor:
+        if tenant_id is None:
+            cursor.execute(
+                f"""
+                SELECT tenant_id, outbox_event_id, activity, dossier_id,
+                       document_id, revision_id, request_id, manifest_sha256,
+                       projection_reason
+                FROM {table}
+                WHERE projection_status = 'unprojected'
+                ORDER BY created_at, outbox_event_id
+                LIMIT %s
+                """,
+                [limit],
+            )
+        else:
+            cursor.execute(
+                f"""
+                SELECT tenant_id, outbox_event_id, activity, dossier_id,
+                       document_id, revision_id, request_id, manifest_sha256,
+                       projection_reason
+                FROM {table}
+                WHERE projection_status = 'unprojected' AND tenant_id = %s
+                ORDER BY created_at, outbox_event_id
+                LIMIT %s
+                """,
+                [tenant_id, limit],
+            )
+        rows = cursor.fetchall()
+    return tuple(UnprojectedReceiptRef(*row) for row in rows)
+
+
+def replay_unprojected_receipt_pg(
+    *,
+    schema: str,
+    revision: OperationalRevision,
+    binding: FinalizationBinding,
+    candidate: OutboxCandidate,
+    signed_pdf_bytes: bytes,
+    verify_signed_pdf: Callable[[bytes, bytes, OperationalRevision, FinalizationBinding], None],
+    apply_erp_projection: Callable[[OperationalFinalizationReceipt, str], None],
+    tenant_max_pdf_bytes: int | None = None,
+    using: str = "default",
+) -> OperationalFinalizationReceipt:
+    """Explicitly replay a durable `UNPROJECTED` receipt into `PROJECTED` atomically.
+
+    Requires an active PostgreSQL transaction and a mounted `apply_erp_projection`
+    adapter. Re-verifies the canonical binding/manifest/PDF, locks the receipt
+    row `FOR UPDATE`, projects atomically, and transitions `unprojected -> projected`.
+    Idempotent if already `PROJECTED` with identical binding; fails closed on
+    missing receipt or conflicting binding.
+    """
+    if not callable(apply_erp_projection):
+        _fail(_ADAPTER_REQUIRED_ERROR)
+    db = connections[using]
+    if db.vendor != "postgresql" or not db.in_atomic_block:
+        _fail(_TX_ERROR)
+    table = _table(schema)
+    with db.cursor() as cursor:
+        cursor.execute(
+            f"SELECT projection_status FROM {table} "
+            "WHERE tenant_id = %s AND outbox_event_id = %s FOR UPDATE",
+            [candidate.tenant_id, candidate.event_id],
+        )
+        row = cursor.fetchone()
+    if row is None:
+        _fail(_CONFLICT_ERROR)
+    return consume_operational_outbox_projection_pg(
+        schema=schema,
+        revision=revision,
+        binding=binding,
+        candidate=candidate,
+        signed_pdf_bytes=signed_pdf_bytes,
+        verify_signed_pdf=verify_signed_pdf,
+        apply_erp_projection=apply_erp_projection,
+        tenant_max_pdf_bytes=tenant_max_pdf_bytes,
+        using=using,
+    )
+
+
+def replay_quarantined_candidate_pg(
+    *,
+    schema: str,
+    revision: OperationalRevision,
+    binding: FinalizationBinding,
+    candidate: OutboxCandidate,
+    signed_pdf_bytes: bytes,
+    verify_signed_pdf: Callable[[bytes, bytes, OperationalRevision, FinalizationBinding], None],
+    apply_erp_projection: Callable[[OperationalFinalizationReceipt, str], None],
+    tenant_max_pdf_bytes: int | None = None,
+    using: str = "default",
+) -> OperationalFinalizationReceipt:
+    """Controlled atomic replay of a genuinely quarantined outbox candidate.
+
+    Verifies that `candidate` is recorded in `titansign_finalization_outbox`
+    with `state = 'quarantined'` and exact matching digests without mutating the
+    immutable quarantined outbox audit row, then executes the atomic idempotent
+    projection receipt + ERP database write inside the caller's PG transaction.
+    """
+    if not callable(apply_erp_projection):
+        _fail(_ADAPTER_REQUIRED_ERROR)
+    db = connections[using]
+    if db.vendor != "postgresql" or not db.in_atomic_block:
+        _fail(_TX_ERROR)
+    quarantined = list_quarantined_candidates(
+        schema=schema, tenant_id=candidate.tenant_id, limit=1000, using=using
+    )
+    if candidate not in quarantined:
+        _fail(_QUARANTINE_NOT_FOUND_ERROR)
+    return consume_operational_outbox_projection_pg(
+        schema=schema,
+        revision=revision,
+        binding=binding,
+        candidate=candidate,
+        signed_pdf_bytes=signed_pdf_bytes,
+        verify_signed_pdf=verify_signed_pdf,
+        apply_erp_projection=apply_erp_projection,
+        tenant_max_pdf_bytes=tenant_max_pdf_bytes,
+        using=using,
+    )

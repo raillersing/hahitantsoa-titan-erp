@@ -10,9 +10,9 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
+from typing import TYPE_CHECKING
 from uuid import UUID
 
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from django.db import connections
 
 from apps.signatures.sync.offline_ticket import (
@@ -22,6 +22,9 @@ from apps.signatures.sync.offline_ticket import (
     SignedOfflineTicket,
     verify_offline_ticket,
 )
+
+if TYPE_CHECKING:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 _SCHEMA = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")

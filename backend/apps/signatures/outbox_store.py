@@ -26,6 +26,14 @@ class RetryableOutboxError(Exception):
     """Explicit transient failure; exception details are never persisted."""
 
 
+class AdapterUnavailableOutboxError(Exception):
+    """Non-consuming deferral when the ERP projection adapter is not mounted.
+
+    Rolls back the inner savepoint without incrementing `attempts`, without
+    acknowledging delivery, and without pushing the candidate to quarantine.
+    """
+
+
 @dataclass(frozen=True, slots=True)
 class OutboxCandidate:
     event_id: UUID
@@ -305,6 +313,11 @@ def consume_next_candidate(
                 # failure by returning a value: never acknowledge such a delivery.
                 if result is not None or transaction.get_rollback(using=using):
                     raise OutboxError("outbox_projection_not_committed")
+        except AdapterUnavailableOutboxError:
+            # Inner savepoint rolled back any callback writes. Do not increment
+            # attempts or alter state so prolonged adapter absence never
+            # exhausts retry budgets or quarantines valid signatures.
+            return "deferred"
         except RetryableOutboxError:
             state = "quarantined" if attempts >= MAX_ATTEMPTS else "pending"
             with db.cursor() as cursor:
@@ -322,3 +335,40 @@ def consume_next_candidate(
                 [attempts, candidate.event_id],
             )
         return "delivered"
+
+
+def list_quarantined_candidates(
+    *,
+    schema: str,
+    tenant_id: UUID | None = None,
+    limit: int = 100,
+    using: str = "default",
+) -> tuple[OutboxCandidate, ...]:
+    """List quarantined outbox candidates for explicit operator/adapter replay."""
+    table = _table(schema)
+    if tenant_id is not None and (not isinstance(tenant_id, UUID) or not tenant_id.int):
+        raise OutboxError("outbox_invalid_candidate")
+    if type(limit) is not int or not 1 <= limit <= 1000:
+        raise OutboxError("outbox_invalid_candidate")
+    db = connections[using]
+    if db.vendor != "postgresql":
+        raise OutboxError("outbox_consumer_invalid")
+    with db.cursor() as cursor:
+        if tenant_id is None:
+            cursor.execute(
+                f"SELECT {_COLUMNS} FROM {table} "
+                "WHERE state = 'quarantined' ORDER BY available_at, event_id LIMIT %s",
+                [limit],
+            )
+        else:
+            cursor.execute(
+                f"SELECT {_COLUMNS} FROM {table} "
+                "WHERE state = 'quarantined' AND tenant_id = %s "
+                "ORDER BY available_at, event_id LIMIT %s",
+                [tenant_id, limit],
+            )
+        rows = cursor.fetchall()
+    candidates = tuple(OutboxCandidate(*row) for row in rows)
+    for item in candidates:
+        _validate(item)
+    return candidates
