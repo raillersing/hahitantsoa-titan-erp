@@ -227,7 +227,17 @@ class _TitanSignAPIView(APIView):
                 "signature_paper_scan_self_review_forbidden",
             }:
                 return Response({"code": "signature_access_denied"}, status=403)
-            if exc.code in {"signature_revision_obsolete", "signature_request_not_open"}:
+            if exc.code in {
+                "signature_erp_sync_provenance_unavailable",
+                "signature_amendment_service_required",
+            }:
+                return Response({"code": "signature_unavailable"}, status=503)
+            if exc.code in {
+                "signature_revision_obsolete",
+                "signature_request_not_open",
+                "signature_request_already_active",
+                "signature_paper_scan_already_reviewed",
+            }:
                 return Response({"code": exc.code}, status=409)
             return Response({"code": "signature_operation_refused"}, status=409)
         return super().handle_exception(exc)

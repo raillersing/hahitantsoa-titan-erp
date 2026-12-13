@@ -21,6 +21,7 @@ _IDENTIFIER = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 _PROJECTION_TABLE = "titansign_operational_projection_receipt"
 _OFFLINE_REPLAY_TABLE = "titansign_offline_ticket_consumption"
 _REVISION_TABLE = "titansign_operational_revision"
+_PAPER_SCAN_TABLE = "titansign_paper_scan_submission"
 
 _PROJECTION_INSERT_COLUMNS = (
     "tenant_id",
@@ -72,6 +73,26 @@ _REVISION_INSERT_COLUMNS = (
     "pdf_sha256",
     "pdf_size",
     "pdf_bytes",
+)
+_PAPER_SCAN_INSERT_COLUMNS = (
+    "scan_id",
+    "tenant_id",
+    "request_id",
+    "activity",
+    "dossier_id",
+    "document_id",
+    "revision_id",
+    "storage_path",
+    "scan_sha256",
+    "scan_size_bytes",
+    "uploader_actor_id",
+)
+_PAPER_SCAN_UPDATE_COLUMNS = (
+    "review_status",
+    "review_id",
+    "reviewer_actor_id",
+    "review_note",
+    "reviewed_at",
 )
 
 
@@ -138,18 +159,39 @@ def operational_revision_grant_statements(schema: str, runtime_role: str) -> tup
     )
 
 
-def operational_runtime_grant_statements(schema: str, runtime_role: str) -> tuple[str, ...]:
+def paper_scan_grant_statements(schema: str, runtime_role: str) -> tuple[str, ...]:
+    """Least-privilege grants for `titansign_paper_scan_submission`."""
+    s = _validate_identifier(schema, label="schema")
+    r = _validate_identifier(runtime_role, label="role")
+    table = f'"{s}"."{_PAPER_SCAN_TABLE}"'
+    role = f'"{r}"'
+    all_cols = ", ".join(_PAPER_SCAN_INSERT_COLUMNS + _PAPER_SCAN_UPDATE_COLUMNS + ("created_at",))
+    return (
+        f"REVOKE ALL PRIVILEGES ON TABLE {table} FROM PUBLIC, {role}",
+        f"REVOKE ALL PRIVILEGES ({all_cols}) ON TABLE {table} FROM PUBLIC, {role}",
+        f"GRANT SELECT ON TABLE {table} TO {role}",
+        f"GRANT INSERT ({', '.join(_PAPER_SCAN_INSERT_COLUMNS)}) ON TABLE {table} TO {role}",
+        f"GRANT UPDATE ({', '.join(_PAPER_SCAN_UPDATE_COLUMNS)}) ON TABLE {table} TO {role}",
+    )
+
+
+def operational_runtime_grant_statements(
+    schema: str, runtime_role: str, *, include_paper_scan: bool = False
+) -> tuple[str, ...]:
     """Complete least-privilege PostgreSQL runtime grant bundle for operational tables."""
     s = _validate_identifier(schema, label="schema")
     r = _validate_identifier(runtime_role, label="role")
-    return (
+    grants = [
         f'REVOKE CREATE ON SCHEMA "{s}" FROM PUBLIC, "{r}"',
         f'GRANT USAGE ON SCHEMA "{s}" TO "{r}"',
         *outbox_runtime_grant_statements(s, r),
         *operational_revision_grant_statements(s, r),
         *operational_projection_grant_statements(s, r),
         *offline_replay_grant_statements(s, r),
-    )
+    ]
+    if include_paper_scan:
+        grants.extend(paper_scan_grant_statements(s, r))
+    return tuple(grants)
 
 
 def _require_table_privileges(
@@ -217,7 +259,9 @@ def _require_table_privileges(
         raise SignatureLifecycleError("signature_operational_runtime_unsafe")
 
 
-def require_operational_runtime_ready(cursor, *, schema: str) -> None:
+def require_operational_runtime_ready(
+    cursor, *, schema: str, require_paper_scan: bool = False
+) -> None:
     """Read-only `pg_catalog` check that the active DB role has minimal operational privileges."""
     s = _validate_identifier(schema, label="schema")
     require_outbox_runtime_ready(cursor, schema=s)
@@ -247,3 +291,14 @@ def require_operational_runtime_ready(cursor, *, schema: str) -> None:
         expected_update=frozenset(),
         expected_triggers=frozenset({"ts_operational_revision_append_only"}),
     )
+    if require_paper_scan:
+        _require_table_privileges(
+            cursor,
+            schema=s,
+            table_name=_PAPER_SCAN_TABLE,
+            expected_insert=frozenset(_PAPER_SCAN_INSERT_COLUMNS),
+            expected_update=frozenset(_PAPER_SCAN_UPDATE_COLUMNS),
+            expected_triggers=frozenset(
+                {"ts_paper_scan_submission_guard", "ts_paper_scan_submission_no_truncate"}
+            ),
+        )
