@@ -1,8 +1,8 @@
 /** Typed REST client for TitanSign ERP API (`/api/v1/signatures/`).
  *
  * Fail-closed: relies strictly on Django session cookies + CSRF header, never
- * fabricates local signatures or mock business data, and surfaces server error
- * codes (`503 signature_unavailable`, `403`, `409 signature_revision_obsolete`).
+ * fabricates local signatures or mock business data, uploads raw `application/pdf`
+ * bytes for server-side SHA-256 verification, and never exposes permanent public URLs.
  */
 
 export type TitanSignActivity = 'titan' | 'hahitantsoa';
@@ -24,6 +24,19 @@ export interface IssuedSignatureRequest {
   policy_sha256: string;
   state: string;
   expires_at: string;
+}
+
+export interface CaptureChallenge {
+  session_id: string;
+  document_sha256: string;
+  challenge: string;
+}
+
+export interface UploadedPaperScan {
+  scan_id: string;
+  scan_sha256: string;
+  scan_size_bytes: number;
+  status: string;
 }
 
 export interface PaperScanReviewResult {
@@ -57,6 +70,11 @@ export interface VerifiedPdfMetadata {
   pades_reason: string;
 }
 
+export interface AuthorizedPdfDownload {
+  blob: Blob;
+  sha256: string;
+}
+
 export class TitanSignApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -78,10 +96,18 @@ export interface TitanSignApiClient {
     revision_id: string;
     event_id?: string | null;
   }): Promise<IssuedSignatureRequest>;
-  uploadPaperScan(
+  issueCaptureChallenge(
     requestId: string,
-    input: { scan_sha256: string; scan_size_bytes: number },
-  ): Promise<{ scan_id: string; status: string }>;
+    participantId: string,
+    documentSha256: string,
+  ): Promise<CaptureChallenge>;
+  submitVisualCapture(
+    sessionId: string,
+    encodedVisualJson: string,
+    challengeToken: string,
+    idempotencyKey: string,
+  ): Promise<{ evidence_id: string }>;
+  uploadPaperScan(requestId: string, pdfFile: Blob): Promise<UploadedPaperScan>;
   reviewPaperScan(
     requestId: string,
     input: { scan_id: string; decision: 'approved' | 'rejected'; note: string },
@@ -91,6 +117,10 @@ export interface TitanSignApiClient {
     dossierId: string,
   ): Promise<DossierEvidenceEntry[]>;
   getVerifiedPdfMetadata(requestId: string): Promise<VerifiedPdfMetadata>;
+  downloadAuthorizedPdf(
+    requestId: string,
+    kind: 'original' | 'signed',
+  ): Promise<AuthorizedPdfDownload>;
 }
 
 function readCsrfCookie(): string | null {
@@ -110,17 +140,42 @@ export function createTitanSignApiClient(
 ): TitanSignApiClient {
   const root = baseUrl.replace(/\/+$/, '');
 
+  async function parseErrorCode(response: Response): Promise<string> {
+    try {
+      const payload: unknown = await response.json();
+      if (
+        payload &&
+        typeof payload === 'object' &&
+        'code' in payload &&
+        typeof payload.code === 'string'
+      ) {
+        return payload.code;
+      }
+    } catch {
+      // Ignore non-JSON error bodies
+    }
+    return 'signature_request_failed';
+  }
+
   async function requestJson<T>(
     path: string,
-    options: { method: 'GET' | 'POST'; body?: unknown } = { method: 'GET' },
+    options: {
+      method: 'GET' | 'POST';
+      body?: unknown;
+      rawBody?: string;
+      extraHeaders?: Record<string, string>;
+    } = { method: 'GET' },
   ): Promise<T> {
-    const headers: Record<string, string> = { Accept: 'application/json' };
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      ...(options.extraHeaders ?? {}),
+    };
     let serialized: string | undefined;
     if (options.method === 'POST') {
       headers['Content-Type'] = 'application/json';
       const csrf = readCsrfCookie();
       if (csrf) headers['X-CSRFToken'] = csrf;
-      serialized = JSON.stringify(options.body ?? {});
+      serialized = options.rawBody ?? JSON.stringify(options.body ?? {});
     }
     const response = await fetchImpl(`${root}${path}`, {
       method: options.method,
@@ -128,20 +183,10 @@ export function createTitanSignApiClient(
       headers,
       body: serialized,
     });
-    let payload: unknown = null;
-    try {
-      payload = await response.json();
-    } catch {
-      payload = null;
-    }
     if (!response.ok) {
-      const code =
-        payload && typeof payload === 'object' && 'code' in payload && typeof payload.code === 'string'
-          ? payload.code
-          : 'signature_request_failed';
-      throw new TitanSignApiError(response.status, code);
+      throw new TitanSignApiError(response.status, await parseErrorCode(response));
     }
-    return payload as T;
+    return (await response.json()) as T;
   }
 
   return {
@@ -161,11 +206,45 @@ export function createTitanSignApiClient(
         },
       });
     },
-    uploadPaperScan(requestId, input) {
-      return requestJson<{ scan_id: string; status: string }>(
-        `/requests/${encodeURIComponent(requestId)}/paper-scan/upload/`,
-        { method: 'POST', body: input },
+    issueCaptureChallenge(requestId, participantId, documentSha256) {
+      return requestJson<CaptureChallenge>(
+        `/requests/${encodeURIComponent(requestId)}/participants/${encodeURIComponent(participantId)}/capture/challenge/`,
+        { method: 'POST', body: { document_sha256: documentSha256 } },
       );
+    },
+    submitVisualCapture(sessionId, encodedVisualJson, challengeToken, idempotencyKey) {
+      return requestJson<{ evidence_id: string }>(
+        `/sessions/${encodeURIComponent(sessionId)}/capture/submit/`,
+        {
+          method: 'POST',
+          rawBody: encodedVisualJson,
+          extraHeaders: {
+            'X-TitanSign-Challenge': challengeToken,
+            'Idempotency-Key': idempotencyKey,
+          },
+        },
+      );
+    },
+    async uploadPaperScan(requestId, pdfFile) {
+      const headers: Record<string, string> = {
+        Accept: 'application/json',
+        'Content-Type': 'application/pdf',
+      };
+      const csrf = readCsrfCookie();
+      if (csrf) headers['X-CSRFToken'] = csrf;
+      const response = await fetchImpl(
+        `${root}/requests/${encodeURIComponent(requestId)}/paper-scan/upload/`,
+        {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers,
+          body: pdfFile,
+        },
+      );
+      if (!response.ok) {
+        throw new TitanSignApiError(response.status, await parseErrorCode(response));
+      }
+      return (await response.json()) as UploadedPaperScan;
     },
     reviewPaperScan(requestId, input) {
       return requestJson<PaperScanReviewResult>(
@@ -183,6 +262,22 @@ export function createTitanSignApiClient(
       return requestJson<VerifiedPdfMetadata>(
         `/requests/${encodeURIComponent(requestId)}/verified-pdf/`,
       );
+    },
+    async downloadAuthorizedPdf(requestId, kind) {
+      const response = await fetchImpl(
+        `${root}/requests/${encodeURIComponent(requestId)}/pdf/${encodeURIComponent(kind)}/`,
+        {
+          method: 'GET',
+          credentials: 'same-origin',
+          headers: { Accept: 'application/pdf' },
+        },
+      );
+      if (!response.ok) {
+        throw new TitanSignApiError(response.status, await parseErrorCode(response));
+      }
+      const blob = await response.blob();
+      const sha256 = response.headers.get('X-TitanSign-PDF-SHA256') ?? '';
+      return { blob, sha256 };
     },
   };
 }

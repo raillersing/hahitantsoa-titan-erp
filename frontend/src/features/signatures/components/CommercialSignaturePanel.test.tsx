@@ -43,8 +43,18 @@ function makeApi(overrides: Partial<TitanSignApiClient> = {}): TitanSignApiClien
       state: 'ready',
       expires_at: '2026-12-31T23:59:59+00:00',
     }),
+    issueCaptureChallenge: vi.fn().mockResolvedValue({
+      session_id: '88888888-8888-4888-8888-888888888888',
+      document_sha256: 'a'.repeat(64),
+      challenge: 'f'.repeat(64),
+    }),
+    submitVisualCapture: vi.fn().mockResolvedValue({
+      evidence_id: '99999999-9999-4999-8999-999999999999',
+    }),
     uploadPaperScan: vi.fn().mockResolvedValue({
       scan_id: '66666666-6666-4666-8666-666666666666',
+      scan_sha256: 'd'.repeat(64),
+      scan_size_bytes: 34,
       status: 'pending_review',
     }),
     reviewPaperScan: vi.fn().mockResolvedValue({
@@ -61,6 +71,10 @@ function makeApi(overrides: Partial<TitanSignApiClient> = {}): TitanSignApiClien
       signed_pdf_sha256: 'b'.repeat(64),
       pades_verified: true,
       pades_reason: 'ok',
+    }),
+    downloadAuthorizedPdf: vi.fn().mockResolvedValue({
+      blob: new Blob(['%PDF-1.7\nverified\n%%EOF\n'], { type: 'application/pdf' }),
+      sha256: 'b'.repeat(64),
     }),
     ...overrides,
   };
@@ -87,11 +101,12 @@ describe('CommercialSignaturePanel', () => {
     expect(screen.queryByRole('button', { name: /générer une demande/i })).toBeNull();
   });
 
-  it('issues request, handles paper scan upload/review, and displays verified PDF history', async () => {
+  it('uploads real PDF file for server verification, reviews independently, and fetches authorized PDFs', async () => {
     const getDossierHistory = vi
       .fn()
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([SAMPLE_ENTRY]);
+    const onAuthorizedPdfReady = vi.fn();
     const api = makeApi({ getDossierHistory });
 
     render(
@@ -101,29 +116,53 @@ describe('CommercialSignaturePanel', () => {
         dossierId={SAMPLE_ENTRY.dossier_id}
         documentId={SAMPLE_ENTRY.document_id}
         revisionId={SAMPLE_ENTRY.revision_id}
+        participantId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        onAuthorizedPdfReady={onAuthorizedPdfReady}
       />,
     );
 
-    const issueBtn = await screen.findByRole('button', { name: /générer une demande de signature/i });
+    const issueBtn = await screen.findByRole('button', {
+      name: /générer une demande de signature/i,
+    });
     fireEvent.click(issueBtn);
 
     expect(await screen.findByText(/Demande 55555555/)).toBeTruthy();
+    // Internal capture button is available when employee_capture_enabled is true
+    expect(
+      screen.getByRole('button', { name: /démarrer la capture visuelle interne/i }),
+    ).toBeTruthy();
 
-    fireEvent.change(screen.getByLabelText(/Empreinte SHA-256 du scan/i), {
-      target: { value: 'd'.repeat(64) },
+    // Real PDF file upload (zero client-entered SHA-256)
+    const pdfFile = new File(['%PDF-1.7\nreal-paper-scan\n%%EOF\n'], 'contrat-signe.pdf', {
+      type: 'application/pdf',
     });
-    fireEvent.click(screen.getByRole('button', { name: /Enregistrer le scan papier/i }));
-    expect(await screen.findByText(/en attente de revue indépendante/i)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(/Fichier PDF signé sur papier/i), {
+      target: { files: [pdfFile] },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Importer le PDF signé/i }));
+
+    expect(await screen.findByText(/Empreinte vérifiée par le serveur/i)).toBeTruthy();
+    expect(api.uploadPaperScan).toHaveBeenCalledWith(SAMPLE_ENTRY.request_id, pdfFile);
 
     fireEvent.change(screen.getByLabelText(/Note de revue indépendante/i), {
       target: { value: 'Original vérifié' },
     });
     fireEvent.click(screen.getByRole('button', { name: /Approuver le scan/i }));
     expect(await screen.findByText(/Revue indépendante approuvée/i)).toBeTruthy();
+    expect(await screen.findByText(/Projeté dans l’ERP/i)).toBeTruthy();
 
-    const verifyBtn = await screen.findByRole('button', { name: /Vérifier le PDF signé/i });
-    fireEvent.click(verifyBtn);
+    fireEvent.click(screen.getByRole('button', { name: /Vérifier le PDF signé/i }));
     expect(await screen.findByText(/Vérifié/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /Consulter l’original/i }));
+    await waitFor(() =>
+      expect(api.downloadAuthorizedPdf).toHaveBeenCalledWith(SAMPLE_ENTRY.request_id, 'original'),
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Consulter le PDF signé/i }));
+    await waitFor(() =>
+      expect(api.downloadAuthorizedPdf).toHaveBeenCalledWith(SAMPLE_ENTRY.request_id, 'signed'),
+    );
+    expect(onAuthorizedPdfReady).toHaveBeenCalledTimes(2);
   });
 
   it('surfaces obsolete revision (409) and self-review refusal (403) explicitly', async () => {
@@ -154,16 +193,25 @@ describe('CommercialSignaturePanel', () => {
       />,
     );
 
-    const issueBtn = await screen.findByRole('button', { name: /générer une demande de signature/i });
+    const issueBtn = await screen.findByRole('button', {
+      name: /générer une demande de signature/i,
+    });
     fireEvent.click(issueBtn);
-    expect(await screen.findByRole('alert')).toHaveTextContent(/révision de ce document est obsolète/i);
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /révision de ce document est obsolète/i,
+    );
 
     fireEvent.click(issueBtn);
-    await waitFor(() => expect(screen.getByLabelText(/Empreinte SHA-256 du scan/i)).toBeTruthy());
-    fireEvent.change(screen.getByLabelText(/Empreinte SHA-256 du scan/i), {
-      target: { value: 'e'.repeat(64) },
+    await waitFor(() =>
+      expect(screen.getByLabelText(/Fichier PDF signé sur papier/i)).toBeTruthy(),
+    );
+    const pdfFile = new File(['%PDF-1.7\nscan\n%%EOF\n'], 'scan.pdf', {
+      type: 'application/pdf',
     });
-    fireEvent.click(screen.getByRole('button', { name: /Enregistrer le scan papier/i }));
+    fireEvent.change(screen.getByLabelText(/Fichier PDF signé sur papier/i), {
+      target: { files: [pdfFile] },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Importer le PDF signé/i }));
     const approveBtn = await screen.findByRole('button', { name: /Approuver le scan/i });
     fireEvent.click(approveBtn);
     expect(await screen.findByRole('alert')).toHaveTextContent(/auto-revue interdite/i);
