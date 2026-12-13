@@ -26,6 +26,7 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from hashlib import sha256
 from hmac import compare_digest
+from types import MappingProxyType
 from uuid import UUID
 
 from django.db import connections
@@ -37,7 +38,7 @@ from apps.signatures.finalization_manifest import (
     roles_evidence_fingerprint,
 )
 from apps.signatures.lifecycle import SignatureLifecycleError
-from apps.signatures.operational_issuance import ROUTES
+from apps.signatures.operational_issuance import ROUTES, DocumentRoute
 from apps.signatures.operational_revision_store import OperationalRevision
 from apps.signatures.outbox_store import (
     AdapterUnavailableOutboxError,
@@ -60,6 +61,20 @@ _QUARANTINE_NOT_FOUND_ERROR = "signature_quarantined_candidate_not_found"
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _SCHEMA = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 _ZERO_UUID = "00000000-0000-0000-0000-000000000000"
+
+# Commercial contract & amendment templates eligible for operational projection
+# (kept distinct from operational_issuance.ROUTES which remains post-contract only).
+FINALIZATION_ROUTES = MappingProxyType(
+    {
+        **ROUTES,
+        "titan.material_contract.v1": DocumentRoute("titan", "material_contract"),
+        "hahitantsoa.contract.v1": DocumentRoute("hahitantsoa", "contract"),
+        "titan.material_amendment.v1": DocumentRoute("titan", "amendment", current_contract=True),
+        "hahitantsoa.contract_amendment.v1": DocumentRoute(
+            "hahitantsoa", "amendment", current_contract=True
+        ),
+    }
+)
 
 
 class ProjectionStatus(StrEnum):
@@ -248,7 +263,7 @@ def verify_operational_finalization_binding(
     roles_sha256 = roles_evidence_fingerprint(binding.roles)
 
     target = revision.target
-    route = ROUTES.get(revision.template_key)
+    route = FINALIZATION_ROUTES.get(revision.template_key)
     if route is None or target.activity not in {"titan", "hahitantsoa"}:
         _fail()
     if route.activity != "shared" and route.activity != target.activity:
