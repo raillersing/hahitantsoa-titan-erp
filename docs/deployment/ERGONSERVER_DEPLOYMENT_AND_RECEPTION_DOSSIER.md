@@ -128,3 +128,38 @@ Statut : **PRÉPARATION UNIQUEMENT — AUCUN DÉPLOIEMENT EN PRODUCTION EXÉCUT�
 2. Approbation juridique / CMIL sur la conservation des preuves de signature et l'usage de la capture visuelle interne.
 3. Arbitrage propriétaire des objectifs RPO/RTO et du support de sauvegarde hors site sur ErgonServer.
 4. Fourniture (si souhaitée ultérieurement) du matériel physique, des pilotes et licences Wacom STU ou des contrats sandbox/production de fournisseurs externes qualifiés (DocuSign / Yousign).
+
+## 8. Contre-revue Codex et critères de réception restant à démontrer
+
+La base de qualification est le SHA `67a9bbf9f36cf3cee312ec0a88724bfc42b2e2e2`
+de [#1008](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1008).
+Le [run de référence](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/49375290903)
+a exécuté avec succès la recette navigateur ERP existante. Les écrans commerciaux
+TitanSign restent qualifiés en Chromium avec des réponses API simulées. La recette
+ERP du run utilise Django et PostgreSQL, avec TitanSign désactivé par défaut.
+
+Le [delta #1010](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1010)
+au SHA `991dfb86bc426b59ce36f60af837d3e1859ba5ea` recharge la politique figée
+à l'émission et restaure le chemin de recherche PostgreSQL à la sortie d'une
+opération TitanSign. Quatre tests ciblés et trois scénarios de transaction sur
+PostgreSQL 17.10 isolé ont réussi. Le test HTTP unifié local a dépassé sa limite
+de 180 secondes sans verdict fonctionnel. Le [run du delta](https://github.com/raillersing/hahitantsoa-titan-erp/actions/runs/49378187717)
+est la référence de CI pour ce SHA.
+
+| Réserve | Critère de réception |
+|---|---|
+| R01 | Exécuter Titan et Hahitantsoa en Chromium connecté aux API réelles, OFF puis ON, et conserver trois passages consécutifs sans retry pour les scénarios instables. |
+| R02 | Vérifier les proformas successives, la version courante V1, les avenants V2/V3, les pièces et empreintes historiques, la facturation, le règlement et les mouvements logistiques sur les vrais dossiers ERP synthétiques. |
+| R03 | Prouver séparément signature interne et scan papier jusqu'au reçu de projection. Conserver le consentement et les preuves de tous les rôles requis. Vérifier la correspondance exacte entre la revue papier ERP-SYNC et le reçu TitanSign pour les avenants. |
+| R04 | Exécuter les requêtes runtime avec le rôle applicatif restreint. Vérifier le registre public et le registre dédié séparément, les triggers, les privilèges applicatifs et le comportement en concurrence et après rollback. |
+
+Les restaurations historiques pré-0005 et post-0006 restent des preuves de
+laboratoire. La réception exige une restauration intégrée PostgreSQL et médias
+sur une copie ERP représentative autorisée, une comparaison des empreintes et
+des états ERP, puis un exercice de reprise. Mesurer RPO et RTO pendant l'exercice
+et soumettre les cibles opérationnelles à acceptation séparée.
+
+ErgonServer conserve les drapeaux OFF de la section 2. L'activation requiert les
+preuves R01 à R04 applicables, la CI du SHA fusionné, la recette utilisateur et
+les décisions de la section 7. Aucun déploiement de production n'est couvert par
+cette contre-revue.
