@@ -1372,7 +1372,11 @@ class DjangoCommercialSignatureGateway:
                     ExpectedRoleEvidence(
                         participant_id=p.pk,
                         role=p.role,
-                        evidence_id=finalized.review_id,
+                        evidence_id=(
+                            finalized.review_id
+                            if len(participants) == 1
+                            else uuid5(_PAPER_SCAN_OUTBOX_NS, f"{finalized.review_id}:{p.pk}")
+                        ),
                         manifest_sha256=finalized.scan_sha256,
                         key_ref="paper_scan_review_v1",
                     )

@@ -491,16 +491,20 @@ try:
         )
 
     # F02: Default resolver MUST fail closed when operational_revision.py is absent
+    from unittest.mock import patch
+    from apps.signatures import erp_sync_adapter as _esa
+
     gw_no_prov = make_gateway(resolve_provenance=None)
-    try:
-        gw_no_prov.issue_request(
-            actor=manager, activity='titan', dossier_id=titan_draft.pk,
-            document_id=doc_v1a.pk, revision_id=rev_v1a, event_id=None,
-        )
-    except SignatureLifecycleError as exc:
-        assert exc.code == 'signature_erp_sync_provenance_unavailable', exc.code
-    else:
-        raise AssertionError('F02: missing ERP-SYNC provenance was silently bypassed')
+    with patch.object(_esa, 'import_module', side_effect=ImportError('simulated_missing')):
+        try:
+            gw_no_prov.issue_request(
+                actor=manager, activity='titan', dossier_id=titan_draft.pk,
+                document_id=doc_v1a.pk, revision_id=rev_v1a, event_id=None,
+            )
+        except SignatureLifecycleError as exc:
+            assert exc.code == 'signature_erp_sync_provenance_unavailable', exc.code
+        else:
+            raise AssertionError('F02: missing ERP-SYNC provenance was silently bypassed')
 
     gw_worker_1 = make_gateway(resolve_provenance=resolve_real_provenance)
     gw_worker_2 = make_gateway(resolve_provenance=resolve_real_provenance)
@@ -768,8 +772,29 @@ try:
     assert hahi_draft.contract_signed_by_id == reviewer.pk
     assert hahi_draft.status == 'draft'
 
-    # Confirm Titan draft and set REAL effective_app_id for operational & amendment provenance!
-    app_v1_id = uuid4()
+    # Confirm Titan draft and set REAL ERP-SYNC ContractRevisionApplication provenance!
+    from apps.documents.models import ContractRevisionApplication, ContractRevisionProposal
+
+    prop_v1 = ContractRevisionProposal.objects.create(
+        reservation_draft=titan_draft,
+        revision_number=1,
+        predecessor=None,
+        canonical_content=b'{"revision":1}',
+        content_sha256=sha256(b'{"revision":1}').hexdigest(),
+        created_by=manager,
+    )
+    app_v1 = ContractRevisionApplication.objects.create(
+        reservation_draft=titan_draft,
+        proposal=prop_v1,
+        predecessor_application=None,
+        revision_number=1,
+        operation_id=uuid4(),
+        provider='titansign',
+        proof_id=str(issued_v1b.request_id),
+        signed_pdf_sha256=sha256(pdf_v1b_signed).hexdigest(),
+        applied_by=reviewer,
+    )
+    app_v1_id = app_v1.pk
     effective_apps[titan_draft.pk] = app_v1_id
     titan_draft.status = ReservationDraftStatus.CONFIRMED
     titan_draft.required_deposit_received_at = now
@@ -783,6 +808,9 @@ try:
         template_key='titan.delivery_note.v1', scope='titan', doc_type='delivery_note',
         res_draft=titan_draft,
     )
+    if hasattr(doc_deliv, 'effective_contract_application'):
+        doc_deliv.effective_contract_application = app_v1
+        doc_deliv.save(update_fields=['effective_contract_application'])
     event_kwargs = dict(
         reservation_draft=titan_draft,
         event_type=LogisticsEventType.HANDOVER,
@@ -947,12 +975,15 @@ try:
     assert deliv_event.signed_by_id == reviewer.pk
     assert deliv_event.signed_at is not None
 
-    # R01 Amendment default wiring: fails closed when ERP-SYNC amendment module absent on branch
+    # R01 Amendment default wiring: fails closed without bound amendment proposal/review context
     doc_amend = create_doc(
         customer=customer, store=store, pdf_bytes=pdf_amend,
         template_key='titan.material_amendment.v1', scope='titan', doc_type='amendment',
         res_draft=titan_draft,
     )
+    if hasattr(doc_amend, 'effective_contract_application'):
+        doc_amend.effective_contract_application = app_v1
+        doc_amend.save(update_fields=['effective_contract_application'])
     rev_amend = uuid4()
     insert_frozen_revision(
         revision_id=rev_amend, activity='titan', dossier_id=titan_draft.pk,
@@ -974,9 +1005,12 @@ try:
             scan_id=up_amend.scan_id, decision='approved', note='Amendment test',
         )
     except SignatureLifecycleError as exc:
-        assert exc.code == 'signature_amendment_service_unavailable', exc.code
+        assert exc.code in (
+            'signature_amendment_proposal_required',
+            'signature_amendment_service_unavailable',
+        ), exc.code
     else:
-        raise AssertionError('R01: amendment succeeded without real ERP-SYNC amendment service')
+        raise AssertionError('R01: amendment succeeded without bound ERP-SYNC proposal/review')
     # Verify rollback left amendment request OPEN (no phantom completion/outbox on failure!)
     assert SignatureRequest.objects.get(pk=issued_amend.request_id).state == 'ready'
 

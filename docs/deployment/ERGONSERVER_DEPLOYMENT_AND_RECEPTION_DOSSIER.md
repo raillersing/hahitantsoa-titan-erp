@@ -1,0 +1,130 @@
+# Dossier de réception et de déploiement ErgonServer — ERP Ergon + TitanSign
+
+Date : 2026-12-14  
+Périmètre : Déploiement local-first / auto-hébergé sur **ErgonServer** (Linux / Docker Compose) de l'ERP Hahitantsoa–Titan unifié intégrant ERP-SYNC et TitanSign (désactivé par défaut).  
+Statut : **PRÉPARATION UNIQUEMENT — AUCUN DÉPLOIEMENT EN PRODUCTION EXÉCUTÉ**.
+
+---
+
+## 1. Architecture cible ErgonServer
+
+| Composant | Rôle | Configuration recommandée |
+|---|---|---|
+| **Reverse proxy HTTPS (Caddy)** | Terminaison TLS automatique, HSTS, en-têtes sécurité (`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`), limite taille upload (`15 MiB`), proxy `/api/` → Django et fichiers statiques frontend | Port `443` (HTTPS) + redirection `80 -> 443`, certificats ACME ou PKI interne Ergon |
+| **Application Backend (Django 5.2 + Gunicorn)** | API REST `/api/v1/*` (ERP-SYNC, DEC-009, Titan, Hahitantsoa, `/api/v1/signatures/*`), génération PDF WeasyPrint, vérification `pypdf==6.21.4` / `pyHanko==0.38.2` | Python 3.14, Gunicorn `4` workers sync/gthread, utilisateur non-root, écoute interne `127.0.0.1:8000` |
+| **Frontend SPA (Vite / React / TypeScript)** | Build statique servi par Caddy (`frontend/dist/`), zéro secret côté navigateur, cookies session `HttpOnly` + CSRF | Build immuable versionné par SHA Git |
+| **Base de données (PostgreSQL 17/18)** | Schéma `public` (ERP principal) + schéma dédié isolé `TITANSIGN_SCHEMA` (par défaut `titansign`), triggers append-only, rôle applicatif dédié à privilèges minimaux | Stockage persistant RAID/ZFS ou disque dédié chiffré, `synchronous_commit = on`, WAL activé |
+| **Cache / Anti-brute-force (Redis 8)** | Limitation de tentatives de connexion (`login throttling`) et états éphémères | Mot de passe fort (`REDIS_PASSWORD`), réseau Docker interne non exposé |
+| **Stockage privé fichiers (`DJANGO_MEDIA_ROOT`)** | Stockage privé hors webroot des PDF originaux, scans papier signés (`titansign/paper_scans/...`), pièces justificatives | Volume persistant chiffré, permissions `0700` dédiées à l'UID backend, **aucune URL publique permanente** |
+
+---
+
+## 2. Variables d'environnement & gestion des secrets
+
+> **Règle absolue** : aucun secret, mot de passe, clé privée ou fichier `.env` dans le dépôt Git. Provisionner les secrets dans `/etc/ergon-erp/ergon.env` (`chmod 0600`, propriétaire `root:ergon`).
+
+| Variable | Obligatoire | Valeur par défaut / Règle |
+|---|---|---|
+| `DJANGO_SECRET_KEY` | Oui | Chaîne aléatoire ≥ 64 caractères (`openssl rand -hex 48`) |
+| `DJANGO_DEBUG` | Oui | `false` |
+| `DJANGO_ALLOWED_HOSTS` | Oui | Domaine exact ErgonServer (ex. `erp.ergon.internal`) |
+| `DJANGO_CSRF_TRUSTED_ORIGINS` | Oui | `https://erp.ergon.internal` |
+| `DJANGO_SECURE_SSL_REDIRECT` | Oui | `true` (derrière Caddy avec `DJANGO_TRUST_X_FORWARDED_PROTO=true`) |
+| `DJANGO_SESSION_COOKIE_SECURE` | Oui | `true` |
+| `DJANGO_CSRF_COOKIE_SECURE` | Oui | `true` |
+| `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_HOST`, `POSTGRES_PORT` | Oui | Identifiants dédiés hors dépôt (utilisateur applicatif non-superuser) |
+| `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD` | Oui | Mot de passe Redis fort |
+| `DJANGO_MEDIA_ROOT`, `DJANGO_STATIC_ROOT` | Oui | Chemins absolus sur volumes persistants hors dépôt |
+| `DOCUMENT_PDF_GENERATOR_CLASS` | Optionnel | Générateur WeasyPrint réel pour PDF commerciaux |
+| `TITANSIGN_SCHEMA` | Oui | `titansign` (jamais `public`, `information_schema` ni `pg_*`) |
+| `TITANSIGN_SINGLE_TENANT_ID` | Oui | UUIDv4 fixe unique de l'entreprise Ergon (ne jamais changer après activation) |
+| `TITANSIGN_EVIDENCE_WRAPPING_KEY` | Si capture ON | Clé locale 256 bits dédiée conservée hors dépôt (en attente KMS/HSM production) |
+
+### Drapeaux fonctionnels TitanSign (strictement OFF par défaut)
+
+| Drapeau | Valeur initiale déploiement | Condition d'activation |
+|---|---|---|
+| `TITANSIGN_ENABLED` | **`false`** | Validation humaine + schéma `titansign` migré + sauvegarde vérifiée |
+| `TITANSIGN_PAPER_SCAN_ENABLED` | **`false`** | Activation contrôlée après recette métier sur environnement de pré-production |
+| `TITANSIGN_EMPLOYEE_CAPTURE_ENABLED` | **`false`** | Activation après revue juridique/consentement interne |
+| `TITANSIGN_OPERATIONAL_FREEZE_ENABLED` | **`false`** | Activé conjointement avec `TITANSIGN_ENABLED=true` |
+| Wacom physique / Fournisseurs externes (DocuSign/Yousign) / Biométrie (`TS-026/027`) / SaaS (`TS-028/030/031`) | **VERROUILLÉS `False` dans le code** | Hors périmètre déploiement initial Ergon |
+
+---
+
+## 3. Procédure de migration & moindre privilège PostgreSQL
+
+1. **Sauvegarde préalable obligatoire** avant toute migration (en particulier avant la migration irréversible `signatures/0005_projection_and_offline_replay.py` et `0006_paper_scan_submission.py`) :
+   ```bash
+   pg_dump -Fc -U "$POSTGRES_ADMIN_USER" -f "/backups/ergon-pre-migration-$(date +%Y%m%d-%H%M%S).dump" "$POSTGRES_DB"
+   sha256sum /backups/ergon-pre-migration-*.dump > /backups/ergon-pre-migration.sha256
+   tar -czf "/backups/ergon-media-$(date +%Y%m%d-%H%M%S).tar.gz" -C "$DJANGO_MEDIA_ROOT" .
+   ```
+2. **Migrations ERP standard (schéma `public` uniquement — `TitanSignSchemaRouter` ignore `signatures`)** :
+   ```bash
+   python backend/manage.py migrate --noinput
+   python backend/manage.py check --deploy
+   ```
+3. **Provisioning du rôle runtime non-superuser et migrations dédiées TitanSign (`0001..0006`)** :
+   ```sql
+   CREATE ROLE titansign_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+   ```
+   ```bash
+   python backend/manage.py migrate_titansign \
+     --schema titansign \
+     --create-schema \
+     --runtime-role titansign_runtime \
+     --apply-grants
+   ```
+4. **Vérification post-migration (mode OFF)** :
+   - Confirmer `GET /healthz/` → `200`, `GET /readyz/` → `200`.
+   - Confirmer `GET /api/v1/signatures/status/` (session authentifiée) → `503 {"code": "signature_unavailable"}`.
+   - Confirmer aucune table `signatures_*` dans `public`.
+
+---
+
+## 4. Sauvegardes, restauration & plan de retour arrière (Rollback)
+
+- **Politique de sauvegarde recommandée (RPO/RTO à arbitrer par le propriétaire)** :
+  - Dump PostgreSQL quotidien (`pg_dump -Fc`, incluant `public` + `titansign`) + archivage WAL continu pour PITR si RPO < 15 min requis.
+  - Synchronisation chiffrée horaire/quotidienne de `DJANGO_MEDIA_ROOT` (PDF originaux + scans papier) avec manifeste SHA-256 (`operations/recovery_manifest.py`).
+  - Rétention hors site / hors ligne (règle 3-2-1), test de restauration mensuel sur base isolée.
+- **Plan de rollback applicatif** :
+  - **Désactivation immédiate sans perte de données** : repasser `TITANSIGN_ENABLED=false` et redémarrer le service backend → toutes les routes `/api/v1/signatures/*` repassent instantanément en `503` fail-closed et les écrans commerciaux Titan/Hahitantsoa reviennent 100 % à leur comportement historique validé.
+  - **Rollback avant migration irréversible `0005`** : restaurer le dump `pre0005.dump` vérifié par SHA-256 (procédure qualifiée en LOT H sur PostgreSQL 17 — voir `docs/runbooks/titansign-recovery-candidate.md`).
+
+---
+
+## 5. Supervision, journaux et contrôles de santé
+
+- **Sondes** :
+  - `/healthz/` : vivacité processus Django.
+  - `/readyz/` : connectivité réelle PostgreSQL + Redis.
+  - `/metrics/` : métriques techniques exposées uniquement sur réseau interne / supervision (jamais sur Internet public).
+- **Journaux structurés** :
+  - `DEBUG=false` active le formateur `jsonlike` (`level`, `time`, `logger`, `module`, `message`).
+  - **Hygiène stricte** : zéro jeton de session, zéro défi TitanSign, zéro octets PDF ou secret dans les logs.
+- **Alertes minimales** :
+  - Échec de sauvegarde quotidienne ou écart SHA-256 du manifeste.
+  - Saturation disque > 80 % sur volumes PostgreSQL ou `DJANGO_MEDIA_ROOT`.
+  - Hausse anormale d'erreurs HTTP `5xx` ou événements `titansign` en quarantaine outbox (`state = 'quarantined'`).
+
+---
+
+## 6. Plan de recette utilisateur et formation Ergon
+
+| Étape | Acteurs Ergon | Scénarios à valider en pré-production avant passage en production |
+|---|---|---|
+| **Recette 1 — Non-régression OFF** | Direction, Commercial, Comptable, Logistique | Parcours complets Titan & Hahitantsoa avec `TITANSIGN_ENABLED=false` : proformas, contrats, acomptes, confirmation, factures, préparations, sorties, retours, casse, clôture. Vérification que l'interface commerciale validée est strictement identique. |
+| **Recette 2 — Signature interne & scan papier ON** | Commercial (opérateur) + Gérant/Direction (réviseur indépendant) | Sur dossier synthétique Titan puis Hahitantsoa : génération contrat → demande signature → capture interne → import PDF signé papier → refus auto-revue (`403`) → revue indépendante → vérification `contract_signed_at`, téléchargement PDF original/signé vérifié par SHA-256, historique des preuves. |
+| **Recette 3 — Avenants & logistique** | Commercial, Magasinier, Direction | Émission avenant V2/V3, invalidation des anciennes demandes, contrôle d'accès magasinier (autorisé sur bon de livraison/retour, refusé `403` sur contrat commercial). |
+| **Formation opérateurs (2 h)** | Équipe commerciale & direction | Règles d'immuabilité des PDF, séparation opérateur / réviseur indépendant (quatre yeux), conduite à tenir en cas de révision obsolète (`409`) ou PDF corrompu (`400`). |
+
+---
+
+## 7. Décisions humaines requises avant mise en production
+
+1. Validation humaine et fusion de la PR d'intégration unifiée sur `main` + vérification CI exacte verte.
+2. Approbation juridique / CMIL sur la conservation des preuves de signature et l'usage de la capture visuelle interne.
+3. Arbitrage propriétaire des objectifs RPO/RTO et du support de sauvegarde hors site sur ErgonServer.
+4. Fourniture (si souhaitée ultérieurement) du matériel physique, des pilotes et licences Wacom STU ou des contrats sandbox/production de fournisseurs externes qualifiés (DocuSign / Yousign).

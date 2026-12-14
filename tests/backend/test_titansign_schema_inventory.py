@@ -10,7 +10,14 @@ from django.db import connection
 @pytest.mark.django_db
 def test_titansign_schema_inventory(capsys):
     """Inventory the migrated test schema without reading any business rows."""
-    registered = sorted(apps.get_models(include_auto_created=True), key=lambda m: m._meta.label)
+    registered = sorted(
+        (
+            m
+            for m in apps.get_models(include_auto_created=True)
+            if m._meta.app_label != "signatures"
+        ),
+        key=lambda m: m._meta.label,
+    )
     managed_tables = {
         model._meta.db_table
         for model in registered
@@ -19,6 +26,9 @@ def test_titansign_schema_inventory(capsys):
     report = []
     with connection.cursor() as cursor:
         tables = set(connection.introspection.table_names(cursor))
+        assert not any(t.startswith("signatures_") for t in tables), (
+            "TitanSign tables must stay isolated in TITANSIGN_SCHEMA, never public"
+        )
         missing = sorted(managed_tables - tables)
         assert not missing, f"Registered managed tables missing: {missing}"
         for model in registered:
@@ -86,7 +96,7 @@ def test_titansign_postgresql_security_catalog(capsys):
     managed_tables = {
         model._meta.db_table
         for model in apps.get_models(include_auto_created=True)
-        if model._meta.managed and not model._meta.proxy
+        if model._meta.managed and not model._meta.proxy and model._meta.app_label != "signatures"
     }
     with connection.cursor() as cursor:
         cursor.execute(

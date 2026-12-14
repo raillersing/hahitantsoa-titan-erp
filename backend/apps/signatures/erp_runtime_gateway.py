@@ -70,13 +70,13 @@ _CONSENT_TEXT_SHA256 = sha256(_CONSENT_TEXT_V1.encode("utf-8")).hexdigest()
 
 APPROVED_TEMPLATE_POLICIES: MappingProxyType[str, str] = MappingProxyType(
     {
-        "titan.material_contract.v1": "erp.titan.material_contract.v1",
-        "hahitantsoa.contract.v1": "erp.hahitantsoa.contract.v1",
-        "titan.material_amendment.v1": "erp.titan.material_amendment.v1",
-        "hahitantsoa.contract_amendment.v1": "erp.hahitantsoa.contract_amendment.v1",
-        "titan.delivery_note.v1": "erp.titan.delivery_note.v1",
-        "hahitantsoa.delivery_note.v1": "erp.hahitantsoa.delivery_note.v1",
-        "shared.return_note.v1": "erp.shared.return_note.v1",
+        "titan.material_contract.v1": "erp_titan_material_contract_v1",
+        "hahitantsoa.contract.v1": "erp_hahitantsoa_contract_v1",
+        "titan.material_amendment.v1": "erp_titan_material_amendment_v1",
+        "hahitantsoa.contract_amendment.v1": "erp_hahitantsoa_contract_amendment_v1",
+        "titan.delivery_note.v1": "erp_titan_delivery_note_v1",
+        "hahitantsoa.delivery_note.v1": "erp_hahitantsoa_delivery_note_v1",
+        "shared.return_note.v1": "erp_shared_return_note_v1",
     }
 )
 
@@ -164,7 +164,7 @@ def build_default_erp_policies(
             policy_key=policy_key,
             version=1,
             consent_version="v1",
-            ttl_seconds=14 * 24 * 3600,
+            ttl_seconds=7 * 24 * 3600,
             ordered_roles=(
                 SignatureRoleRule(role="operator", allowed_methods=allowed_methods),
                 SignatureRoleRule(role="client", allowed_methods=allowed_methods),
@@ -829,9 +829,9 @@ class LazyERPEmployeeCaptureGateway:
                 )
                 scope = ChallengeScope(
                     tenant_id=str(tenant_id),
-                    request_id=req.pk,
-                    revision_id=req.revision_id,
-                    participant_id=participant.pk,
+                    request_id=str(req.pk),
+                    revision_id=str(req.revision_id),
+                    participant_id=str(participant.pk),
                     session_id=session.pk,
                     provider=session.provider,
                     document_sha256=req.document_sha256,
@@ -861,7 +861,7 @@ class LazyERPEmployeeCaptureGateway:
                     acceptance=acceptance,
                     consent_text_sha256=_CONSENT_TEXT_SHA256,
                     consent_locale="fr-MG",
-                    signer_ref=employee_ref,
+                    evidence_id=uuid4(),
                     key_provider=key_provider,
                     using=self._using,
                 )

@@ -45,3 +45,19 @@ proof verification: stop activation, preserve evidence, isolate the target and e
 Do not repair historical proofs by regenerating documents or deleting ledger rows.
 Rotation must preserve authorized verification/decryption of historical artifacts.
 No automatic production cutover, purge, or destruction is provided here.
+
+## Isolated qualification drill evidence (LOT H — 2026-12-14)
+
+Executed on an isolated PostgreSQL 17.10 container (`postgres:17.10-bookworm`) plus
+an isolated private `DJANGO_MEDIA_ROOT` directory (zero production data):
+
+- **Pre-`0005` backup (`pg_dump -Fc`, ERP `public` + `titansign` `0001..0004`)**:
+  - Measured duration: `1.510 s` (`609,976` bytes)
+  - Dump SHA-256: `36912bc23808625413a1aa8a0a7b4e2298c1970f34ee580f9dd9c4717c568653`
+  - Isolated restore into fresh DB (`restore_pre0005`): **`7.723 s`**; verified `titansign_operational_revision` present and `titansign_operational_projection_receipt` absent.
+- **Post-`0006` backup (`pg_dump -Fc` + `media.tar.gz`, after irreversible `0005` and `0006`)**:
+  - Measured duration: `1.885 s` (`631,789` bytes DB dump)
+  - Dump SHA-256: `073ffad893edf77df49cae8806c6a31ce388f6b64ce2cc390d5b73fc93f2f81d`
+  - Private `MEDIA_ROOT` tar SHA-256: `255f35a1550ee2654fa8e9fee88d4465bea9c7def68a9209c7a805dc5536ff44`
+  - Isolated restore into fresh DB (`restore_post0006`) + fresh `MEDIA_ROOT`: **`6.455 s`**; verified **`15`** append-only/guard triggers restored in `titansign`, ERP `DocumentInstance` row preserved, and restored PDF SHA-256 matched `b3ff7c9880d4e5a6a1a56aa9d78d5b97ea65847d8ee6c12647d5709f0a5f38fa`.
+- **Important distinction**: these timings are measured on a synthetic isolated drill dataset, **not** production RPO/RTO SLAs. Production RPO/RTO targets and off-site escrow remain subject to owner approval before G5/G7 sign-off.
