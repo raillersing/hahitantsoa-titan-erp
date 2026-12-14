@@ -47,6 +47,7 @@ init_fixture_repo "$REPO_CLEAN"
 assert_fail "$REPO_CLEAN" unknown-profile-name
 assert_fail "$REPO_CLEAN" --base main unknown-profile-name
 assert_pass "$REPO_CLEAN" titansign-backend
+assert_pass "$REPO_CLEAN" erp-integration
 
 # 1. titansign-backend positive & negative (including --base integration/titansign-core)
 REPO_BE="$TMP_ROOT/repo-be"
@@ -176,4 +177,84 @@ assert_fail "$REPO_BE" --base "$VALID_SHA" titansign-backend
 ERP_APPROVED_BASE_SHA="$INTEGRATION_SHA" assert_fail "$REPO_BE" --base "$LEAK_SHA" titansign-backend
 ERP_APPROVED_BASE_SHA="$INTEGRATION_SHA" assert_fail "$REPO_BE" --base HEAD titansign-backend
 
-echo "erp-agent-scope-guard TitanSign allowlist regression tests passed."
+# 7. erp-integration bounded allowlist positive & negative regressions
+REPO_ERP="$TMP_ROOT/repo-erp"
+init_fixture_repo "$REPO_ERP"
+ERP_BASE_SHA="$(git -C "$REPO_ERP" rev-parse HEAD)"
+git -C "$REPO_ERP" checkout -q -b feat/erp-integration-test
+mkdir -p "$REPO_ERP/backend/apps/documents" "$REPO_ERP/backend/config" "$REPO_ERP/tests/backend" \
+  "$REPO_ERP/frontend/src/prototype" "$REPO_ERP/frontend/e2e" "$REPO_ERP/packages/titansign_bridge" \
+  "$REPO_ERP/.github/workflows" "$REPO_ERP/docs/audits/titansign" "$REPO_ERP/docs/deployment" \
+  "$REPO_ERP/deploy"
+echo "# ok" > "$REPO_ERP/backend/apps/documents/operational_revision.py"
+echo "# ok" > "$REPO_ERP/backend/config/settings.py"
+echo "# ok" > "$REPO_ERP/tests/backend/test_erp_integration.py"
+echo "// ok" > "$REPO_ERP/frontend/src/prototype/ReservationDetailPage.tsx"
+echo "// ok" > "$REPO_ERP/frontend/e2e/titansign-visual-fixture.spec.ts"
+echo "# ok" > "$REPO_ERP/packages/titansign_bridge/bridge_pairing.py"
+echo "# ok" > "$REPO_ERP/pyproject.toml"
+echo "# ok" > "$REPO_ERP/.github/workflows/ci.yml"
+echo "# ok" > "$REPO_ERP/docs/audits/titansign/05_STATUS.md"
+echo "# ok" > "$REPO_ERP/docs/deployment/ergonserver.md"
+echo "# ok" > "$REPO_ERP/compose.prod.yaml"
+echo "# ok" > "$REPO_ERP/deploy/Caddyfile"
+ERP_APPROVED_BASE_SHA="$ERP_BASE_SHA" assert_pass "$REPO_ERP" erp-integration
+
+# Negative: governance, guard, agent-tools, CI-adjacent, and truth-hierarchy paths MUST be refused
+for forbidden_path in \
+  "AGENTS.md" \
+  "docs/ai-agents/agent-profiles.md" \
+  "compose.agent-ci.yaml" \
+  ".github/workflows/other.yml" \
+  ".github/copilot-instructions.md" \
+  "scripts/ci/backend-test-shard" \
+  "docs/decisions/adr.md" \
+  "docs/business-rules/rule.md" \
+  "CLAUDE.md" \
+  ".agents/skills/x/SKILL.md" \
+  ".env.production" \
+  "backend/config/.env" \
+  "deploy/.env.prod" \
+  "backend/config/.ENV" \
+  "backend/config/prod.key" \
+  "deploy/PROD.KEY" \
+  "deploy/CERT.PEM" \
+  "frontend/dist/index.js" \
+  "unapproved-root-file.txt"; do
+  mkdir -p "$(dirname "$REPO_ERP/$forbidden_path")"
+  echo "forbidden" > "$REPO_ERP/$forbidden_path"
+  ERP_APPROVED_BASE_SHA="$ERP_BASE_SHA" assert_fail "$REPO_ERP" erp-integration
+  rm -f "$REPO_ERP/$forbidden_path"
+done
+
+echo "# guard self-mod forbidden" >> "$REPO_ERP/scripts/dev/erp-agent-scope-guard"
+ERP_APPROVED_BASE_SHA="$ERP_BASE_SHA" assert_fail "$REPO_ERP" erp-integration
+git -C "$REPO_ERP" checkout -- scripts/dev/erp-agent-scope-guard
+
+# Negative: committed rename from AGENTS.md -> docs/audits/ + --base / ERP_APPROVED_BASE_SHA bypasses
+REPO_ERP_REN="$TMP_ROOT/repo-erp-rename"
+init_fixture_repo "$REPO_ERP_REN"
+echo "# gov baseline content marker 1234567890" > "$REPO_ERP_REN/AGENTS.md"
+git -C "$REPO_ERP_REN" add AGENTS.md
+git -C "$REPO_ERP_REN" commit -q -m "add AGENTS.md"
+ERP_REN_BASE="$(git -C "$REPO_ERP_REN" rev-parse HEAD)"
+git -C "$REPO_ERP_REN" checkout -q -b feat/erp-rename-bypass
+mkdir -p "$REPO_ERP_REN/docs/audits"
+echo "# ok commit" > "$REPO_ERP_REN/docs/audits/ok.md"
+git -C "$REPO_ERP_REN" add docs/audits/ok.md
+git -C "$REPO_ERP_REN" commit -q -m "valid docs commit"
+ERP_VALID_SHA="$(git -C "$REPO_ERP_REN" rev-parse HEAD)"
+ERP_APPROVED_BASE_SHA="$ERP_REN_BASE" assert_pass "$REPO_ERP_REN" --base "$ERP_REN_BASE" erp-integration
+
+git -C "$REPO_ERP_REN" mv AGENTS.md docs/audits/moved.md
+git -C "$REPO_ERP_REN" commit -q -m "rename AGENTS.md into audits"
+ERP_LEAK_SHA="$(git -C "$REPO_ERP_REN" rev-parse HEAD)"
+ERP_APPROVED_BASE_SHA="$ERP_REN_BASE" assert_fail "$REPO_ERP_REN" erp-integration
+assert_fail "$REPO_ERP_REN" --base HEAD erp-integration
+assert_fail "$REPO_ERP_REN" --base @ erp-integration
+assert_fail "$REPO_ERP_REN" --base "$ERP_VALID_SHA" erp-integration
+assert_fail "$REPO_ERP_REN" --base "$ERP_LEAK_SHA" erp-integration
+ERP_APPROVED_BASE_SHA="$ERP_REN_BASE" assert_fail "$REPO_ERP_REN" --base "$ERP_VALID_SHA" erp-integration
+ERP_APPROVED_BASE_SHA="$ERP_REN_BASE" assert_fail "$REPO_ERP_REN" --base HEAD erp-integration
+
+echo "erp-agent-scope-guard TitanSign & erp-integration allowlist regression tests passed."

@@ -9,7 +9,7 @@ cd "$REPO_ROOT"
 print_usage() {
   cat <<'USAGE'
 Usage:
-  scripts/dev/erp-agent-scope-guard [--base <ref>] <backend|frontend|agent-tools|agent-ci|agent-docs|titansign-backend|titansign-frontend|titansign-packages|titansign-docs>
+  scripts/dev/erp-agent-scope-guard [--base <ref>] <backend|frontend|agent-tools|agent-ci|agent-docs|titansign-backend|titansign-frontend|titansign-packages|titansign-docs|erp-integration>
 
 Purpose:
   Stop early when the current worktree or branch diff contains files outside the
@@ -53,6 +53,14 @@ Profiles:
   titansign-docs
     Strict TitanSign docs allowlist only: docs/audits/titansign/** and
     docs/runbooks/titansign-*.md.
+
+  erp-integration
+    Bounded ERP Ergon transversal integration allowlist (backend/apps, backend/config,
+    tests, frontend/src, frontend/e2e, frontend configs/lockfile, packages, pyproject.toml,
+    requirements, .github/workflows/ci.yml, docs/{audits,runbooks,deployment,architecture/application-map},
+    compose.{yaml,prod.yaml,ergon.yaml}, Dockerfile*, deploy/). Explicitly blocks governance/guard
+    self-modification (AGENTS.md, docs/ai-agents, scripts/dev), compose.agent-ci.yaml,
+    other .github/* paths, frontend/dist, .env* and secret-looking files (case-insensitive).
 
 Options & Environment:
   --base <ref>
@@ -106,7 +114,7 @@ case "$PROFILE" in
     print_usage
     exit 0
     ;;
-  backend|frontend|agent-tools|agent-ci|agent-docs|titansign-backend|titansign-frontend|titansign-packages|titansign-docs)
+  backend|frontend|agent-tools|agent-ci|agent-docs|titansign-backend|titansign-frontend|titansign-packages|titansign-docs|erp-integration)
     ;;
   *)
     echo "ERROR: unknown profile '$PROFILE'"
@@ -221,6 +229,19 @@ check_blocked() {
   fi
 }
 
+check_blocked_icase() {
+  local blocked_regex="$1"
+  local reason="$2"
+  local matches
+
+  matches="$(printf '%s\n' "$ALL_PATHS" | grep -Ei "$blocked_regex" || true)"
+  if [ -n "$matches" ]; then
+    echo "ERROR: forbidden paths detected for profile '$PROFILE': $reason"
+    printf '%s\n' "$matches"
+    exit 1
+  fi
+}
+
 check_allowed_only() {
   local allowed_regex="$1"
   local matches
@@ -286,6 +307,13 @@ case "$PROFILE" in
     check_blocked '(^|/)\.env($|\.|/)|(^|/)\.env[^/]*$' ".env-like files are forbidden"
     check_blocked '(^|/)(id_[^.]+|.*\.(pem|key|p12|pfx|crt|cer|der|kdbx|asc|gpg|ovpn))$' "secret-looking files are forbidden"
     check_allowed_only '^(docs/audits/titansign/|docs/runbooks/titansign-[^/]+\.md$)'
+    ;;
+  erp-integration)
+    check_blocked '^(AGENTS\.md$|docs/ai-agents/|docs/ai-agents$|scripts/dev/|scripts/dev$|compose\.agent-ci\.yaml$)' "governance, guard, and agent-tools self-modification is forbidden"
+    check_blocked '^(frontend/dist/|frontend/dist$)' "generated frontend dist output is forbidden"
+    check_blocked_icase '(^|/)\.env($|\.|/)|(^|/)\.env[^/]*$' ".env-like files are forbidden"
+    check_blocked_icase '(^|/)(id_[^.]+|.*\.(pem|key|p12|pfx|crt|cer|der|kdbx|asc|gpg|ovpn))$' "secret-looking files are forbidden"
+    check_allowed_only '^(backend/apps/|backend/config/|tests/|frontend/src/|frontend/e2e/|frontend/package\.json$|frontend/package-lock\.json$|frontend/playwright\.config\.ts$|frontend/vite\.config\.ts$|frontend/tsconfig[^/]*\.json$|packages/|pyproject\.toml$|requirements[^/]*\.txt$|\.github/workflows/ci\.yml$|docs/audits/|docs/runbooks/|docs/deployment/|docs/architecture/application-map/|compose\.(yaml|prod\.yaml|ergon\.yaml)$|Dockerfile[^/]*$|deploy/)'
     ;;
   help|--help|-h)
     print_usage
