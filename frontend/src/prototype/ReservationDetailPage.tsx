@@ -19,6 +19,7 @@ import { capabilitiesForUser } from "../capabilities";
 import { ProformaVersionHistoryModal } from "../components/ProformaVersionHistoryModal";
 import { buildProformaVersionHistory } from "../proformaVersionHistory";
 import { getAppliedTitanAmendments, hasContractSignature } from "../syncContractEvidence";
+import { DossierCommercialSignatureSection } from "../features/signatures/components/DossierCommercialSignatureSection";
 import { formatOperationalRevision, listFiscalDocuments, selectFiscalArtifact } from "../syncFiscalDocuments";
 import {
   DraftConflictResolutionModal,
@@ -3290,6 +3291,8 @@ export default function ReservationDetailPage({
                     </div>
                   </div>
                 </div>
+
+                <DossierCommercialSignatureSection activity="titan" dossierId={draft.id} />
 
                 {contractWarnings.length > 0 && (
                   <div

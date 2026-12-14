@@ -23,6 +23,8 @@ export interface CommercialSignaturePanelProps {
   revisionId: string;
   participantId?: string;
   eventId?: string | null;
+  initialActiveRequest?: IssuedSignatureRequest | null;
+  initialUploadedScan?: UploadedPaperScan | null;
   onAuthorizedPdfReady?: (kind: 'original' | 'signed', blob: Blob, sha256: string) => void;
 }
 
@@ -39,6 +41,8 @@ export function CommercialSignaturePanel({
   revisionId,
   participantId,
   eventId = null,
+  initialActiveRequest = null,
+  initialUploadedScan = null,
   onAuthorizedPdfReady,
 }: CommercialSignaturePanelProps) {
   const headingId = useId();
@@ -50,12 +54,14 @@ export function CommercialSignaturePanel({
   const [flags, setFlags] = useState<TitanSignRuntimeFlags | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   const [history, setHistory] = useState<DossierEvidenceEntry[]>([]);
-  const [activeRequest, setActiveRequest] = useState<IssuedSignatureRequest | null>(null);
+  const [activeRequest, setActiveRequest] = useState<IssuedSignatureRequest | null>(
+    initialActiveRequest,
+  );
   const [captureChallenge, setCaptureChallenge] = useState<CaptureChallenge | null>(null);
   const [captureConsent, setCaptureConsent] = useState(false);
   const [hasVisualStroke, setHasVisualStroke] = useState(false);
   const [selectedPdfFile, setSelectedPdfFile] = useState<File | null>(null);
-  const [uploadedScan, setUploadedScan] = useState<UploadedPaperScan | null>(null);
+  const [uploadedScan, setUploadedScan] = useState<UploadedPaperScan | null>(initialUploadedScan);
   const [reviewNote, setReviewNote] = useState('');
   const [verifiedPdf, setVerifiedPdf] = useState<VerifiedPdfMetadata | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);

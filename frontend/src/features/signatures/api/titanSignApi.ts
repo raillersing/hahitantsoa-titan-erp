@@ -75,6 +75,41 @@ export interface AuthorizedPdfDownload {
   sha256: string;
 }
 
+export interface DossierSignatureParticipant {
+  participant_id: string;
+  role: string;
+  signer_ref: string;
+  position: number;
+}
+
+export interface DossierLatestPaperScan {
+  scan_id: string;
+  scan_sha256: string;
+  scan_size_bytes: number;
+  status: string;
+  uploaded_by_current_actor: boolean;
+}
+
+export interface DossierSignatureContext {
+  activity: TitanSignActivity;
+  dossier_id: string;
+  document_id: string | null;
+  document_type: string | null;
+  template_key: string | null;
+  document_sha256: string | null;
+  revision_id: string | null;
+  event_id: string | null;
+  active_request: IssuedSignatureRequest | null;
+  participants: DossierSignatureParticipant[];
+  latest_paper_scan: DossierLatestPaperScan | null;
+  history: DossierEvidenceEntry[];
+  capabilities: {
+    can_issue: boolean;
+    can_review_scan: boolean;
+    can_capture: boolean;
+  };
+}
+
 export class TitanSignApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -112,6 +147,10 @@ export interface TitanSignApiClient {
     requestId: string,
     input: { scan_id: string; decision: 'approved' | 'rejected'; note: string },
   ): Promise<PaperScanReviewResult>;
+  getDossierContext?(
+    activity: TitanSignActivity,
+    dossierId: string,
+  ): Promise<DossierSignatureContext>;
   getDossierHistory(
     activity: TitanSignActivity,
     dossierId: string,
@@ -250,6 +289,11 @@ export function createTitanSignApiClient(
       return requestJson<PaperScanReviewResult>(
         `/requests/${encodeURIComponent(requestId)}/paper-scan/review/`,
         { method: 'POST', body: input },
+      );
+    },
+    getDossierContext(activity, dossierId) {
+      return requestJson<DossierSignatureContext>(
+        `/dossiers/${encodeURIComponent(activity)}/${encodeURIComponent(dossierId)}/context/`,
       );
     },
     async getDossierHistory(activity, dossierId) {
