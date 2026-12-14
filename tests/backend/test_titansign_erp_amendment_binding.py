@@ -82,7 +82,7 @@ def test_amendment_projection_requires_exact_approved_scan(
             dossier_id=draft.pk,
             proposal_id=proposal_id,
             review_id=review_id,
-            operation_id=str(event_id),
+            operation_id=event_id,
             actor=actor,
         )
     else:

@@ -122,9 +122,13 @@ try:
         cur.execute(
             "SELECT to_regclass('public.reservations_reservationdraft')"
         )
-        if cur.fetchone()[0] is None:
-            call_command('migrate', '--noinput', verbosity=0)
+        needs_erp_migrate = cur.fetchone()[0] is None
+    if needs_erp_migrate:
+        checkpoint('ERP migrate starting')
+        call_command('migrate', '--noinput', verbosity=0)
+        checkpoint('ERP migrate complete')
 
+    with connection.cursor() as cur:
         # Verify TitanSignSchemaRouter kept public clean
         cur.execute(
             "SELECT tablename FROM pg_tables "
@@ -488,7 +492,12 @@ finally:
             env=os.environ.copy(),
         )
     except subprocess.TimeoutExpired as exc:
-        stdout = (exc.stdout or b"").decode("utf-8", errors="replace")
+        raw_out = exc.stdout or ""
+        stdout = (
+            raw_out.decode("utf-8", errors="replace")
+            if isinstance(raw_out, bytes)
+            else str(raw_out)
+        )
         checkpoints = [line for line in stdout.splitlines() if line.startswith("TS_CHECKPOINT ")]
         pytest.fail(f"PostgreSQL HTTP test timed out after 180 s. Checkpoints: {checkpoints}")
     assert result.returncode == 0, f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"

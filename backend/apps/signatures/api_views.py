@@ -19,9 +19,8 @@ from uuid import UUID
 
 from django.core.exceptions import RequestDataTooBig
 from django.http import HttpResponse, RawPostDataException
-from rest_framework.authentication import SessionAuthentication
 from rest_framework.permissions import IsAuthenticated
-from rest_framework.renderers import JSONRenderer
+from rest_framework.renderers import BaseRenderer, JSONRenderer
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -30,7 +29,12 @@ from apps.signatures.config import (
     is_titansign_enabled,
     titansign_runtime_flags,
 )
-from apps.signatures.employee_capture_http import WireError, _bounded_body, _unique
+from apps.signatures.employee_capture_http import (
+    RawStreamSessionAuthentication,
+    WireError,
+    _bounded_body,
+    _unique,
+)
 from apps.signatures.lifecycle import SignatureLifecycleError
 from apps.signatures.pdf_limits import has_basic_pdf_envelope
 
@@ -137,6 +141,18 @@ class AuthorizedPDFDownloadDTO:
     filename: str
 
 
+@dataclass(frozen=True, slots=True)
+class FinalizeRequestDTO:
+    request_id: UUID
+    revision_id: UUID
+    original_pdf_sha256: str
+    signed_pdf_sha256: str
+    manifest_sha256: str
+    outbox_event_id: UUID
+    projection_status: str
+    signature_mode: str = "internal_visual"
+
+
 class CommercialSignatureGateway(Protocol):
     """Deployment-owned gateway bridging authenticated API actors to ERP-SYNC + TitanSign."""
 
@@ -197,9 +213,11 @@ class CommercialSignatureGateway(Protocol):
         self, *, actor: object, request_id: UUID, kind: str
     ) -> AuthorizedPDFDownloadDTO: ...
 
+    def finalize_request(self, *, actor: object, request_id: UUID) -> FinalizeRequestDTO: ...
+
 
 class _TitanSignAPIView(APIView):
-    authentication_classes = [SessionAuthentication]
+    authentication_classes = [RawStreamSessionAuthentication]
     permission_classes = [IsAuthenticated]
     renderer_classes = [JSONRenderer]
     parser_classes = []
@@ -241,6 +259,7 @@ class _TitanSignAPIView(APIView):
                 "signature_request_not_open",
                 "signature_request_already_active",
                 "signature_paper_scan_already_reviewed",
+                "signature_finalization_incomplete",
             }:
                 return Response({"code": exc.code}, status=409)
             return Response({"code": "signature_operation_refused"}, status=409)
@@ -432,6 +451,31 @@ class DossierEvidenceHistoryView(_TitanSignAPIView):
         return Response({"entries": entries}, status=200)
 
 
+class FinalizeSignatureRequestView(_TitanSignAPIView):
+    """Idempotent explicit finalization endpoint for complete internal visual requests."""
+
+    http_method_names = ["post", "options"]
+
+    def post(self, request, request_id: UUID):
+        gateway = self._require_gateway()
+        if request.query_params or not _valid_uuid(request_id):
+            raise WireError(400, "signature_invalid_request")
+        finalized = gateway.finalize_request(actor=request.user, request_id=request_id)
+        return Response(
+            {
+                "request_id": str(finalized.request_id),
+                "revision_id": str(finalized.revision_id),
+                "original_pdf_sha256": finalized.original_pdf_sha256,
+                "signed_pdf_sha256": finalized.signed_pdf_sha256,
+                "manifest_sha256": finalized.manifest_sha256,
+                "outbox_event_id": str(finalized.outbox_event_id),
+                "projection_status": finalized.projection_status,
+                "signature_mode": finalized.signature_mode,
+            },
+            status=200,
+        )
+
+
 class VerifiedSignedPDFMetadataView(_TitanSignAPIView):
     http_method_names = ["get", "options"]
 
@@ -453,10 +497,26 @@ class VerifiedSignedPDFMetadataView(_TitanSignAPIView):
         )
 
 
+class _PDFBinaryRenderer(BaseRenderer):
+    media_type = "application/pdf"
+    format = "pdf"
+    charset = None
+    render_style = "binary"
+
+    def render(self, data, accepted_media_type=None, renderer_context=None):
+        if isinstance(data, (bytes, bytearray)):
+            return bytes(data)
+        response = (renderer_context or {}).get("response")
+        if response is not None:
+            response["Content-Type"] = "application/json"
+        return json.dumps(data if data is not None else {}).encode("utf-8")
+
+
 class AuthorizedPDFDownloadView(_TitanSignAPIView):
     """Serve verified private original or signed PDF bytes to an authorized authenticated actor."""
 
     http_method_names = ["get", "options"]
+    renderer_classes = [_PDFBinaryRenderer, JSONRenderer]
 
     def get(self, request, request_id: UUID, kind: str):
         gateway = self._require_gateway()

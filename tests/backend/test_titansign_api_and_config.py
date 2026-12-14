@@ -392,15 +392,16 @@ def test_api_views_happy_paths_real_pdf_upload_and_error_mappings():
     assert res_ctx.data["activity"] == "titan"
     assert res_ctx.data["dossier_id"] == str(dossier_id)
 
-    # 8. URL pattern builder exposes expected 11 routes
+    # 8. URL pattern builder exposes expected 12 routes (including autonomous finalize)
     patterns = build_signature_urlpatterns(commercial_gateway=gateway)
-    assert len(patterns) == 11
+    assert len(patterns) == 12
     assert {p.name for p in patterns} == {
         "titansign-status",
         "titansign-issue-request",
         "titansign-invalidate-obsolete",
         "titansign-capture-challenge",
         "titansign-capture-submit",
+        "titansign-finalize-request",
         "titansign-paper-scan-upload",
         "titansign-paper-scan-review",
         "titansign-dossier-context",

@@ -44,6 +44,31 @@ def apply_initial_approved_paper_contract(
     claims, signed_bytes = resolve_approved_paper_scan(
         scope=scope, dossier_id=draft.pk, proposal_id=proposal.pk, review_id=review_id, actor=actor
     )
+    return apply_initial_verified_contract(
+        scope=scope,
+        dossier_id=dossier_id,
+        proposal_id=proposal_id,
+        verified_claims=claims,
+        signed_pdf_bytes=signed_bytes,
+        operation_id=operation_id,
+        actor=actor,
+    )
+
+
+@transaction.atomic
+def apply_initial_verified_contract(
+    *, scope, dossier_id, proposal_id, verified_claims, signed_pdf_bytes, operation_id, actor
+):
+    """Apply V1 of a bound contract from server-verified signature claims and PDF bytes."""
+    require_reservation_sensitive_actor(actor=actor)
+    model, owner_field = _scope_model(scope)
+    draft = model.objects.select_for_update().get(pk=dossier_id)
+    owner = {owner_field: draft.pk}
+    proposal = ContractRevisionProposal.objects.get(pk=proposal_id, **owner)
+    if proposal.revision_number != 1:
+        raise ValueError("Only the initial contract can use this application service.")
+    claims = verified_claims
+    signed_bytes = signed_pdf_bytes
     preflight = inspect_application_candidate(
         scope=scope,
         dossier_id=draft.pk,

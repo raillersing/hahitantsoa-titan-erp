@@ -13,6 +13,7 @@ from apps.signatures.api_views import (
     CommercialSignatureGateway,
     DossierEvidenceHistoryView,
     DossierSignatureContextView,
+    FinalizeSignatureRequestView,
     InvalidateObsoleteRequestsView,
     IssueOperationalSignatureRequestView,
     PaperScanReviewView,
@@ -54,6 +55,11 @@ def build_signature_urlpatterns(
             "sessions/<uuid:session_id>/capture/submit/",
             EmployeeVisualSubmitView.as_view(gateway=capture_gateway),
             name="titansign-capture-submit",
+        ),
+        path(
+            "requests/<uuid:request_id>/finalize/",
+            FinalizeSignatureRequestView.as_view(gateway=commercial_gateway),
+            name="titansign-finalize-request",
         ),
         path(
             "requests/<uuid:request_id>/paper-scan/upload/",

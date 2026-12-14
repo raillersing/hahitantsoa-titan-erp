@@ -104,6 +104,34 @@ def apply_hahitantsoa_approved_amendment(
     claims, signed_bytes = resolve_approved_paper_scan(
         scope=SCOPE, dossier_id=draft.pk, proposal_id=proposal.pk, review_id=review_id, actor=actor
     )
+    return apply_hahitantsoa_verified_amendment(
+        dossier_id=dossier_id,
+        proposal_id=proposal_id,
+        verified_claims=claims,
+        signed_pdf_bytes=signed_bytes,
+        operation_id=operation_id,
+        actor=actor,
+    )
+
+
+@transaction.atomic
+def apply_hahitantsoa_verified_amendment(
+    *,
+    dossier_id,
+    proposal_id,
+    verified_claims,
+    signed_pdf_bytes,
+    operation_id,
+    actor,
+):
+    """Apply a verified Hahitantsoa amendment from trusted server claims and PDF bytes."""
+    require_reservation_sensitive_actor(actor=actor)
+    draft = HahitantsoaEventDraft.objects.select_for_update().get(pk=dossier_id)
+    proposal = ContractRevisionProposal.objects.get(pk=proposal_id, hahitantsoa_event_draft=draft)
+    if proposal.revision_number <= 1:
+        raise ValueError("An amendment proposal is required.")
+    claims = verified_claims
+    signed_bytes = signed_pdf_bytes
     result = inspect_application_candidate(
         scope=SCOPE,
         dossier_id=draft.pk,

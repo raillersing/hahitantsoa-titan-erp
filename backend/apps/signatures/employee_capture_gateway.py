@@ -8,6 +8,8 @@ No commercial confirmation, customer signing or external side effect occurs.
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from hashlib import sha256
+from hmac import compare_digest
 from uuid import UUID
 
 from django.db import connections, transaction
@@ -36,6 +38,8 @@ class EmployeeIssueFacts:
     capabilities_sha256: str
     frozen_policy: SignaturePolicySnapshot
     page_count: int
+    consent_text: str | None = None
+    consent_text_sha256: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,8 +103,27 @@ class TransactionalEmployeeCaptureGateway:
                     using=self.using
                 ):
                     raise SignatureLifecycleError("signature_transaction_required")
+        consent_text = facts.consent_text
+        consent_sha256 = facts.consent_text_sha256
+        consent_version: str | None = None
+        if consent_text is not None or consent_sha256 is not None:
+            if (
+                not isinstance(consent_text, str)
+                or not consent_text.strip()
+                or not isinstance(consent_sha256, str)
+                or not compare_digest(
+                    sha256(consent_text.encode("utf-8")).hexdigest(), consent_sha256
+                )
+            ):
+                raise SignatureLifecycleError("signature_consent_required")
+            consent_version = facts.frozen_policy.consent_version
         return CaptureChallengeResponse(
-            issued.scope.session_id, issued.scope.document_sha256, issued.token
+            issued.scope.session_id,
+            issued.scope.document_sha256,
+            issued.token,
+            consent_text=consent_text,
+            consent_version=consent_version,
+            consent_sha256=consent_sha256,
         )
 
     def submit(

@@ -6,6 +6,7 @@ frozen revision/consent/provider server-side, and return only after commit.
 Production still needs request limits at the proxy/ASGI layer and rate limits.
 """
 
+import inspect
 import json
 import re
 from dataclasses import dataclass, field
@@ -14,7 +15,8 @@ from uuid import UUID
 
 from django.core.exceptions import RequestDataTooBig
 from django.http import RawPostDataException
-from rest_framework.authentication import SessionAuthentication
+from rest_framework.authentication import CSRFCheck, SessionAuthentication
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
@@ -26,6 +28,9 @@ from apps.signatures.native_visual_submission import MAX_BODY_BYTES
 
 _HEX = re.compile(r"[0-9a-f]{64}")
 _LENGTH = re.compile(r"[0-9]{1,7}")
+ALLOWED_CLIENT_SIGNER_CAPACITIES = frozenset(
+    {"client_signatory", "authorized_representative", "legal_representative"}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +41,26 @@ class CaptureChallengeResponse:
     consent_text: str | None = None
     consent_version: str | None = None
     consent_sha256: str | None = None
+    participant_role: str | None = None
+    signer_ref: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class VisualSubmissionFinalizationSummary:
+    request_id: UUID
+    original_pdf_sha256: str
+    signed_pdf_sha256: str
+    manifest_sha256: str
+    outbox_event_id: UUID
+    projection_status: str
+    signature_mode: str = "internal_visual"
+
+
+@dataclass(frozen=True, slots=True)
+class VisualSubmissionOutcome:
+    evidence_id: UUID
+    state: str = "staged"
+    finalization: VisualSubmissionFinalizationSummary | None = None
 
 
 class EmployeeCaptureGateway(Protocol):
@@ -52,7 +77,7 @@ class EmployeeCaptureGateway(Protocol):
         token: str,
         idempotency_key: UUID,
         consent_sha256: str,
-    ) -> UUID: ...
+    ) -> UUID | VisualSubmissionOutcome: ...
 
 
 class WireError(ValueError):
@@ -104,18 +129,48 @@ def _unique(pairs):
     return result
 
 
-def _issue_document(body: bytes) -> str:
+def _issue_payload(body: bytes) -> tuple[str, dict[str, str] | None]:
     try:
         payload = json.loads(body.decode("utf-8"), object_pairs_hook=_unique)
     except ValueError, RecursionError:
         raise WireError(400, "signature_invalid_request") from None
-    if (
-        type(payload) is not dict
-        or set(payload) != {"document_sha256"}
-        or not _digest(payload["document_sha256"])
-    ):
+    if type(payload) is not dict or "document_sha256" not in payload:
         raise WireError(400, "signature_invalid_request")
-    return payload["document_sha256"]
+    if not set(payload).issubset({"document_sha256", "client_confirmation"}):
+        raise WireError(400, "signature_invalid_request")
+    if not _digest(payload["document_sha256"]):
+        raise WireError(400, "signature_invalid_request")
+    raw_client = payload.get("client_confirmation")
+    if raw_client is None:
+        if "client_confirmation" in payload:
+            raise WireError(400, "signature_invalid_request")
+        return payload["document_sha256"], None
+    if type(raw_client) is not dict or set(raw_client) != {
+        "customer_id",
+        "signer_name",
+        "signer_capacity",
+    }:
+        raise WireError(400, "signature_invalid_request")
+    raw_customer_id = raw_client["customer_id"]
+    if not isinstance(raw_customer_id, str) or len(raw_customer_id) != 36:
+        raise WireError(400, "signature_invalid_request")
+    try:
+        parsed_customer_id = UUID(raw_customer_id)
+    except ValueError:
+        raise WireError(400, "signature_invalid_request") from None
+    if not parsed_customer_id.int or str(parsed_customer_id) != raw_customer_id:
+        raise WireError(400, "signature_invalid_request")
+    signer_name = raw_client["signer_name"]
+    if not isinstance(signer_name, str) or not 2 <= len(signer_name.strip()) <= 160:
+        raise WireError(400, "signature_invalid_request")
+    signer_capacity = raw_client["signer_capacity"]
+    if signer_capacity not in ALLOWED_CLIENT_SIGNER_CAPACITIES:
+        raise WireError(400, "signature_invalid_request")
+    return payload["document_sha256"], {
+        "customer_id": raw_customer_id,
+        "signer_name": signer_name.strip(),
+        "signer_capacity": signer_capacity,
+    }
 
 
 def _submission_headers(request) -> tuple[str, UUID]:
@@ -132,8 +187,36 @@ def _submission_headers(request) -> tuple[str, UUID]:
     return token, key
 
 
+class RawStreamSessionAuthentication(SessionAuthentication):
+    """SessionAuthentication that validates CSRF on the raw Django HttpRequest.
+
+    TitanSign views deliberately set ``parser_classes = []`` so every POST body is
+    read through bounded raw-stream helpers. DRF's default ``enforce_csrf`` passes
+    the DRF ``Request`` wrapper to ``CsrfViewMiddleware``, whose ``request.POST``
+    lookup triggers DRF's empty parser list and raises HTTP 415 even when a valid
+    ``X-CSRFToken`` header is present. Validating against ``request._request`` keeps
+    full Django CSRF enforcement while leaving JSON/PDF streams unread.
+    """
+
+    def enforce_csrf(self, request):
+        def dummy_get_response(_req):
+            return None
+
+        raw_request = getattr(request, "_request", request)
+        if raw_request.method == "POST" and raw_request.content_type in {
+            "multipart/form-data",
+            "application/x-www-form-urlencoded",
+        }:
+            raise WireError(415, "signature_unsupported_media")
+        check = CSRFCheck(dummy_get_response)
+        check.process_request(raw_request)
+        reason = check.process_view(raw_request, None, (), {})
+        if reason:
+            raise PermissionDenied(f"CSRF Failed: {reason}")
+
+
 class _EmployeeCaptureView(APIView):
-    authentication_classes = [SessionAuthentication]
+    authentication_classes = [RawStreamSessionAuthentication]
     permission_classes = [IsAuthenticated]
     renderer_classes = [JSONRenderer]
     parser_classes = []
@@ -172,13 +255,21 @@ class EmployeeSessionIssueView(_EmployeeCaptureView):
         gateway = self._require_gateway()
         if not _uuid(request_id) or not _uuid(participant_id):
             raise WireError(400, "signature_invalid_request")
-        document = _issue_document(_bounded_body(request, maximum=1024))
-        issued = gateway.issue(
-            actor=request.user,
-            request_id=request_id,
-            participant_id=participant_id,
-            document_sha256=document,
-        )
+        document, client_confirmation = _issue_payload(_bounded_body(request, maximum=2048))
+        issue_kwargs: dict[str, object] = {
+            "actor": request.user,
+            "request_id": request_id,
+            "participant_id": participant_id,
+            "document_sha256": document,
+        }
+        if client_confirmation is not None:
+            sig = inspect.signature(gateway.issue)
+            if "client_confirmation" not in sig.parameters and not any(
+                p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                raise WireError(400, "signature_invalid_request")
+            issue_kwargs["client_confirmation"] = client_confirmation
+        issued = gateway.issue(**issue_kwargs)
         if (
             not isinstance(issued, CaptureChallengeResponse)
             or not _uuid(issued.session_id)
@@ -186,23 +277,20 @@ class EmployeeSessionIssueView(_EmployeeCaptureView):
             or not _digest(issued.challenge)
         ):
             raise WireError(503, "signature_unavailable")
-        return Response(
-            {
-                "session_id": str(issued.session_id),
-                "document_sha256": issued.document_sha256,
-                "challenge": issued.challenge,
-                **(
-                    {
-                        "consent_text": issued.consent_text,
-                        "consent_version": issued.consent_version,
-                        "consent_sha256": issued.consent_sha256,
-                    }
-                    if issued.consent_text is not None
-                    else {}
-                ),
-            },
-            status=201,
-        )
+        response_payload: dict[str, object] = {
+            "session_id": str(issued.session_id),
+            "document_sha256": issued.document_sha256,
+            "challenge": issued.challenge,
+        }
+        if issued.consent_text is not None:
+            response_payload["consent_text"] = issued.consent_text
+            response_payload["consent_version"] = issued.consent_version
+            response_payload["consent_sha256"] = issued.consent_sha256
+        if issued.participant_role is not None:
+            response_payload["participant_role"] = issued.participant_role
+        if issued.signer_ref is not None:
+            response_payload["signer_ref"] = issued.signer_ref
+        return Response(response_payload, status=201)
 
 
 class EmployeeVisualSubmitView(_EmployeeCaptureView):
@@ -215,7 +303,7 @@ class EmployeeVisualSubmitView(_EmployeeCaptureView):
         if not _digest(consent_sha256):
             raise WireError(400, "signature_invalid_submission")
         body = _bounded_body(request, maximum=MAX_BODY_BYTES)
-        evidence_id = gateway.submit(
+        result = gateway.submit(
             actor=request.user,
             session_id=session_id,
             body=body,
@@ -223,7 +311,26 @@ class EmployeeVisualSubmitView(_EmployeeCaptureView):
             idempotency_key=key,
             consent_sha256=consent_sha256,
         )
-        if not _uuid(evidence_id):
+        if isinstance(result, VisualSubmissionOutcome):
+            if not _uuid(result.evidence_id):
+                raise WireError(503, "signature_unavailable")
+            payload: dict[str, object] = {
+                "evidence_id": str(result.evidence_id),
+                "state": result.state,
+            }
+            if result.finalization is not None:
+                fin = result.finalization
+                payload["finalization"] = {
+                    "request_id": str(fin.request_id),
+                    "original_pdf_sha256": fin.original_pdf_sha256,
+                    "signed_pdf_sha256": fin.signed_pdf_sha256,
+                    "manifest_sha256": fin.manifest_sha256,
+                    "outbox_event_id": str(fin.outbox_event_id),
+                    "projection_status": fin.projection_status,
+                    "signature_mode": fin.signature_mode,
+                }
+            return Response(payload, status=200)
+        if not _uuid(result):
             raise WireError(503, "signature_unavailable")
         # A staged receipt is not an accepted or legally verified signature.
-        return Response({"evidence_id": str(evidence_id), "state": "staged"}, status=200)
+        return Response({"evidence_id": str(result), "state": "staged"}, status=200)

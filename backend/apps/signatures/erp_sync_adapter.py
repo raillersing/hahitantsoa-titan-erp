@@ -92,7 +92,7 @@ from apps.signatures.trust.pyhanko_verifier import verify_pdf_pades_strict
 _SCHEMA = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 _PAPER_SCAN_OUTBOX_NS = UUID("8d6e8f14-75de-41c8-8789-4c9df63b7a01")
 _CONTRACT_DOCUMENT_TYPES = frozenset({"contract", "material_contract"})
-_AMENDMENT_DOCUMENT_TYPES = frozenset({"amendment"})
+_AMENDMENT_DOCUMENT_TYPES = frozenset({"amendment", "material_amendment", "contract_amendment"})
 _LOGISTICS_DOCUMENT_TYPES = frozenset({"delivery_note", "return_note"})
 _FORBIDDEN_SIGNATURE_TYPES = frozenset({"proforma"})
 _OPEN_UPLOAD_STATES = frozenset({"ready", "in_progress", "partially_signed"})
@@ -264,16 +264,38 @@ def _default_erp_sync_provenance_resolver(
     )
     if effective is not None:
         return effective.pk
-    # For amendments, effective provenance is the current latest ContractRevisionApplication.
-    if getattr(document, "document_type", None) in _AMENDMENT_DOCUMENT_TYPES:
+    # Amendments and return notes resolve provenance from the latest ContractRevisionApplication.
+    if (
+        getattr(document, "document_type", None) in _AMENDMENT_DOCUMENT_TYPES
+        or getattr(document, "template_key", None) == "shared.return_note.v1"
+    ):
         try:
             common = import_module("apps.documents.contract_amendment_common")
         except ImportError:
             raise SignatureLifecycleError("signature_erp_sync_provenance_unavailable") from None
-        scope = "titan" if getattr(document, "business_scope", "") == "titan" else "hahitantsoa"
-        latest = common.effective_amendment_receipt(scope=scope, draft=draft)
+        scope = (
+            "titan"
+            if getattr(document, "reservation_draft_id", None) is not None
+            else "hahitantsoa"
+        )
+        try:
+            latest = common.effective_amendment_receipt(scope=scope, draft=draft)
+        except ValueError:
+            return None
         return latest.pk if latest is not None else None
     return None
+
+
+_DOCUMENT_INSTANCE_PROVENANCE_TEMPLATES = frozenset(
+    {
+        "titan.invoice.v1",
+        "hahitantsoa.invoice.v1",
+        "titan.delivery_note.v1",
+        "hahitantsoa.delivery_note.v1",
+        "shared.preparation_sheet.v1",
+        "hahitantsoa.preparation_sheet.v1",
+    }
+)
 
 
 def _assert_provenance_matches(
@@ -289,8 +311,48 @@ def _assert_provenance_matches(
     if bound_app_id != effective_app_id:
         raise SignatureLifecycleError("signature_revision_obsolete")
     if document is not None and hasattr(document, "effective_contract_application_id"):
-        if document.effective_contract_application_id != effective_app_id:
+        doc_app_id = document.effective_contract_application_id
+        if (
+            template_key in _DOCUMENT_INSTANCE_PROVENANCE_TEMPLATES or doc_app_id is not None
+        ) and doc_app_id != effective_app_id:
             raise SignatureLifecycleError("signature_revision_obsolete")
+
+
+def _find_bound_proposal_for_document(
+    *, draft: object, document: object, revision_number: int | None, using: str
+):
+    """Locate the exact persisted `ContractRevisionProposal` bound to `document.pk`."""
+    import json
+
+    try:
+        doc_models = import_module("apps.documents.models")
+        proposal_model = getattr(doc_models, "ContractRevisionProposal", None)
+    except ImportError:
+        return None
+    if proposal_model is None:
+        return None
+
+    owner_filter = (
+        {"reservation_draft_id": draft.pk, "hahitantsoa_event_draft__isnull": True}
+        if getattr(document, "reservation_draft_id", None)
+        else {"hahitantsoa_event_draft_id": draft.pk, "reservation_draft__isnull": True}
+    )
+    qs = proposal_model.objects.using(using).filter(**owner_filter)
+    if revision_number is not None:
+        qs = qs.filter(revision_number=revision_number)
+    else:
+        qs = qs.filter(revision_number__gt=1)
+    doc_id_str = str(document.pk)
+    for prop in qs.order_by("-revision_number", "-created_at"):
+        try:
+            payload = json.loads(bytes(prop.canonical_content).decode("utf-8"))
+        except Exception:
+            continue
+        body = payload.get("content") if isinstance(payload.get("content"), dict) else payload
+        identity = body.get("artifacts", {}).get("identity", {})
+        if identity.get("document_id") == doc_id_str:
+            return prop
+    return None
 
 
 def _default_erp_sync_amendment_service(
@@ -301,20 +363,25 @@ def _default_erp_sync_amendment_service(
     actor: object,
     using: str,
     amendment_context: Mapping[str, object] | None = None,
+    signed_pdf_bytes: bytes | None = None,
+    signature_provider: str = "",
 ) -> None:
-    """Invoke the REAL ERP-SYNC signed amendment application service (R01, fail-closed)."""
+    """Invoke the REAL ERP-SYNC signed amendment application service (R01/LOT F, fail-closed)."""
     if receipt.activity == "titan":
         module_name = "apps.documents.contract_titan_amendment"
-        fn_name = "apply_titan_approved_amendment"
+        approved_fn_name = "apply_titan_approved_amendment"
+        verified_fn_name = "apply_titan_verified_amendment"
     elif receipt.activity == "hahitantsoa":
         module_name = "apps.documents.contract_hahitantsoa_amendment"
-        fn_name = "apply_hahitantsoa_approved_amendment"
+        approved_fn_name = "apply_hahitantsoa_approved_amendment"
+        verified_fn_name = "apply_hahitantsoa_verified_amendment"
     else:
         raise SignatureLifecycleError("signature_operational_target_invalid")
 
     try:
         amendment_mod = import_module(module_name)
-        apply_fn = getattr(amendment_mod, fn_name)
+        apply_approved_fn = getattr(amendment_mod, approved_fn_name)
+        apply_verified_fn = getattr(amendment_mod, verified_fn_name, None)
         doc_models = import_module("apps.documents.models")
         binding = import_module("apps.documents.contract_revision_binding")
         resolve_target = binding.get_bound_signature_target
@@ -328,6 +395,11 @@ def _default_erp_sync_amendment_service(
 
     ctx = amendment_context or {}
     proposal_id = ctx.get("proposal_id")
+    if proposal_id is None:
+        matched_proposal = _find_bound_proposal_for_document(
+            draft=draft, document=document, revision_number=None, using=using
+        )
+        proposal_id = matched_proposal.pk if matched_proposal is not None else None
     if proposal_id is None:
         raise SignatureLifecycleError("signature_amendment_proposal_required")
 
@@ -344,25 +416,62 @@ def _default_erp_sync_amendment_service(
     ):
         raise SignatureLifecycleError("signature_operational_target_invalid")
 
+    raw_op_id = ctx.get("operation_id") or receipt.outbox_event_id
+    op_uuid = raw_op_id if isinstance(raw_op_id, UUID) else UUID(str(raw_op_id))
+
     reviews = review_model.objects.using(using).filter(
         proposal_id=proposal_id, approved=True, scan_sha256=receipt.signed_pdf_sha256
     )
-    review_id = ctx.get("review_id")
-    if review_id is not None:
-        reviews = reviews.filter(pk=review_id)
+    explicit_review_id = ctx.get("review_id")
+    if explicit_review_id is not None:
+        reviews = reviews.filter(pk=explicit_review_id)
     review = reviews.order_by("-reviewed_at", "pk").first()
-    if review is None:
-        raise SignatureLifecycleError("signature_amendment_review_required")
-    review_id = review.pk
+    if review is not None:
+        try:
+            apply_approved_fn(
+                dossier_id=draft.pk,
+                proposal_id=proposal_id,
+                review_id=review.pk,
+                operation_id=op_uuid,
+                actor=actor,
+            )
+        except ValueError, ObjectDoesNotExist:
+            raise SignatureLifecycleError("signature_operational_target_invalid") from None
+        return
 
-    operation_id = str(ctx.get("operation_id") or receipt.outbox_event_id)
-    apply_fn(
-        dossier_id=draft.pk,
-        proposal_id=proposal_id,
-        review_id=review_id,
-        operation_id=operation_id,
-        actor=actor,
-    )
+    # Fail closed if caller explicitly requested a review_id that does not exist/match.
+    if explicit_review_id is not None:
+        raise SignatureLifecycleError("signature_amendment_review_required")
+
+    # Verified TitanSign autonomous internal visual proof ONLY; paper-scan amendments MUST
+    # satisfy the #1005 ERP-SYNC ContractScanReview contract above (zero silent bypass).
+    if (
+        apply_verified_fn is not None
+        and type(signed_pdf_bytes) is bytes
+        and signed_pdf_bytes
+        and signature_provider == "titansign_native_visual"
+        and compare_digest(sha256(signed_pdf_bytes).hexdigest(), receipt.signed_pdf_sha256)
+    ):
+        verified_claims = {
+            **target,
+            "provider": signature_provider,
+            "proof_id": str(receipt.outbox_event_id),
+            "signed_pdf_sha256": receipt.signed_pdf_sha256,
+        }
+        try:
+            apply_verified_fn(
+                dossier_id=draft.pk,
+                proposal_id=proposal_id,
+                verified_claims=verified_claims,
+                signed_pdf_bytes=signed_pdf_bytes,
+                operation_id=op_uuid,
+                actor=actor,
+            )
+        except ValueError:
+            raise SignatureLifecycleError("signature_operational_finalization_conflict") from None
+        return
+
+    raise SignatureLifecycleError("signature_amendment_review_required")
 
 
 def _persisted_capabilities(actor: object) -> tuple[int, dict[str, bool]]:
@@ -711,6 +820,8 @@ def project_erp_signed_document_atomic(
     amendment_context: Mapping[str, object] | None = None,
     signed_by_client_name: str = "",
     signed_document_storage_path: str = "",
+    signed_pdf_bytes: bytes | None = None,
+    signature_provider: str = "",
     using: str = "default",
 ) -> None:
     """Apply authoritative ERP-SYNC business services inside the caller's PostgreSQL transaction.
@@ -790,7 +901,52 @@ def project_erp_signed_document_atomic(
     )
 
     if doc.document_type in _CONTRACT_DOCUMENT_TYPES:
-        if receipt.activity == "titan":
+        if draft.contract_revision_proposals.using(using).exists():
+            from apps.documents.contract_initial_application import apply_initial_verified_contract
+            from apps.documents.contract_revision_binding import get_bound_signature_target
+
+            v1_proposal = _find_bound_proposal_for_document(
+                draft=draft, document=doc, revision_number=1, using=using
+            )
+            if (
+                v1_proposal is None
+                or type(signed_pdf_bytes) is not bytes
+                or not signed_pdf_bytes
+                or not compare_digest(
+                    sha256(signed_pdf_bytes).hexdigest(), receipt.signed_pdf_sha256
+                )
+            ):
+                raise SignatureLifecycleError("signature_operational_finalization_conflict")
+            try:
+                target = get_bound_signature_target(
+                    scope=receipt.activity,
+                    dossier_id=draft.pk,
+                    proposal_id=v1_proposal.pk,
+                    actor=actor,
+                )
+            except ObjectDoesNotExist, ValueError:
+                raise SignatureLifecycleError("signature_operational_target_invalid") from None
+            verified_claims = {
+                **target,
+                "provider": signature_provider or "titansign_native_visual",
+                "proof_id": str(receipt.outbox_event_id),
+                "signed_pdf_sha256": receipt.signed_pdf_sha256,
+            }
+            try:
+                apply_initial_verified_contract(
+                    scope=receipt.activity,
+                    dossier_id=draft.pk,
+                    proposal_id=v1_proposal.pk,
+                    verified_claims=verified_claims,
+                    signed_pdf_bytes=signed_pdf_bytes,
+                    operation_id=receipt.outbox_event_id,
+                    actor=actor,
+                )
+            except ValueError:
+                raise SignatureLifecycleError(
+                    "signature_operational_finalization_conflict"
+                ) from None
+        elif receipt.activity == "titan":
             from apps.reservations.confirmation import mark_reservation_draft_contract_signed
 
             mark_reservation_draft_contract_signed(reservation_draft=draft, actor=actor)
@@ -811,6 +967,8 @@ def project_erp_signed_document_atomic(
                 actor=actor,
                 using=using,
                 amendment_context=amendment_context,
+                signed_pdf_bytes=signed_pdf_bytes,
+                signature_provider=signature_provider,
             )
     elif doc.document_type in _LOGISTICS_DOCUMENT_TYPES:
         if draft.status != "confirmed" or receipt.event_id is None:
@@ -1432,6 +1590,8 @@ class DjangoCommercialSignatureGateway:
                             apply_amendment_service=self._apply_amendment_service,
                             amendment_context=amend_ctx,
                             signed_document_storage_path=finalized.storage_path,
+                            signed_pdf_bytes=raw,
+                            signature_provider="titansign_paper_scan_review",
                             using=alias,
                         )
                         _mark_outbox_delivered_in_tx(
