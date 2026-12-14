@@ -5,7 +5,8 @@ import { expect, test, type Page } from '@playwright/test';
  * mutation, no device or biometric data. Requires the existing Vite dev server.
  * Run explicitly: npm exec playwright -- test e2e/titansign-visual-fixture.spec.ts --project='Desktop Chrome'
  */
-async function mountFixture(page: Page) {
+async function mountFixture(page: Page, pageErrors: Error[]) {
+  page.on('pageerror', err => pageErrors.push(err));
   await page.route('**/__titansign_visual_fixture__', route => route.fulfill({
     contentType: 'text/html; charset=utf-8',
     body: `<!doctype html><html lang="fr"><head><title>TitanSign fixture</title></head>
@@ -30,9 +31,26 @@ async function mountFixture(page: Page) {
         canvas.addEventListener('pointerdown', () => canvas.focus(), { capture: true });
       </script></body></html>`,
   }));
-  await page.goto('/__titansign_visual_fixture__');
+  await page.goto('/__titansign_visual_fixture__', { waitUntil: 'domcontentloaded' });
   await expect(page.locator('#status')).toHaveText('consent_required:false');
+  expect(pageErrors).toEqual([]);
 }
+
+test.beforeAll(async ({ request }) => {
+  // Deterministic Vite module-graph warmup before test timers start so cold
+  // worktrees without node_modules/.vite do not stall page.goto on first test.
+  for (const modulePath of [
+    '/src/features/signatures/capture/pointerCapture.ts',
+    '/src/features/signatures/capture/visualInk.ts',
+  ]) {
+    const response = await request.get(modulePath, { timeout: 60000 });
+    expect(response.ok(), `Vite failed to compile ${modulePath}: ${response.status()}`).toBe(true);
+  }
+});
+
+test.afterEach(async ({ page }) => {
+  await page.unroute('**/__titansign_visual_fixture__');
+});
 
 async function inkExists(page: Page) {
   return page.locator('canvas').evaluate((element: HTMLCanvasElement) => {
@@ -53,7 +71,8 @@ async function mouseStroke(page: Page) {
 }
 
 test('real mouse capture requires opt-in and clears pixels on revoke', async ({ page }) => {
-  await mountFixture(page);
+  const pageErrors: Error[] = [];
+  await mountFixture(page, pageErrors);
   await mouseStroke(page);
   await expect(page.locator('#status')).toHaveText('consent_required:false');
   expect(await inkExists(page)).toBe(false);
@@ -64,10 +83,12 @@ test('real mouse capture requires opt-in and clears pixels on revoke', async ({ 
   await page.getByRole('button', { name: 'Révoquer' }).click();
   await expect(page.locator('#status')).toHaveText('consent_required:false');
   expect(await inkExists(page)).toBe(false);
+  expect(pageErrors).toEqual([]);
 });
 
 test('Escape cancels a real active pointer without completing the stroke', async ({ page }) => {
-  await mountFixture(page);
+  const pageErrors: Error[] = [];
+  await mountFixture(page, pageErrors);
   await page.getByRole('button', { name: 'Autoriser' }).click();
   const bounds = await page.locator('canvas').boundingBox();
   if (!bounds) throw new Error('canvas unavailable');
@@ -79,4 +100,5 @@ test('Escape cancels a real active pointer without completing the stroke', async
   await page.mouse.up();
   await expect(page.locator('#status')).toHaveText('ready:false');
   expect(await inkExists(page)).toBe(false);
+  expect(pageErrors).toEqual([]);
 });
