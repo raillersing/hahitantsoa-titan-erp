@@ -798,21 +798,23 @@ class LazyERPEmployeeCaptureGateway:
         self, *, schema: str, tenant_id: UUID, req
     ) -> tuple[SignaturePolicySnapshot, int]:
         from apps.signatures.erp_sync_adapter import _load_operational_revision_with_bytes
+        from apps.signatures.policy_repository import load_request_policy
 
+        policy, page_count = load_request_policy(
+            tenant_id=tenant_id, request_id=req.pk, using=self._using
+        )
+        if policy.consent_version != "v1":
+            raise SignatureLifecycleError("signature_policy_unavailable")
         op_rev = _load_operational_revision_with_bytes(
             schema=schema,
             tenant_id=tenant_id,
             revision_id=req.revision_id,
             using=self._using,
         )
-        policy_key = APPROVED_TEMPLATE_POLICIES.get(op_rev.template_key)
-        if not policy_key:
-            raise SignatureLifecycleError("signature_policy_unavailable")
-        policies = build_default_erp_policies(tenant_id)
-        policy = policies.get((tenant_id, op_rev.target.activity, policy_key))
-        if policy is None:
-            raise SignatureLifecycleError("signature_policy_unavailable")
-        page_count = read_pdf_page_count_pypdf(op_rev.pdf_bytes)
+        if not hmac.compare_digest(op_rev.pdf_sha256, req.document_sha256):
+            raise SignatureLifecycleError("signature_operational_target_invalid")
+        if read_pdf_page_count_pypdf(op_rev.pdf_bytes) != page_count:
+            raise SignatureLifecycleError("signature_operational_target_invalid")
         return policy, page_count
 
     def issue(
