@@ -2,7 +2,10 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   TitanSignApiError,
   type CaptureChallenge,
+  type ClientSignerCapacity,
   type DossierEvidenceEntry,
+  type DossierSignatureCustomer,
+  type DossierSignatureParticipant,
   type IssuedSignatureRequest,
   type TitanSignActivity,
   type TitanSignApiClient,
@@ -22,12 +25,29 @@ export interface CommercialSignaturePanelProps {
   documentId: string;
   revisionId?: string | null;
   participantId?: string;
+  participants?: DossierSignatureParticipant[];
+  customer?: DossierSignatureCustomer | null;
+  workflowStage?: string;
   eventId?: string | null;
   initialActiveRequest?: IssuedSignatureRequest | null;
   initialUploadedScan?: UploadedPaperScan | null;
   onRequestIssued?: (issued: IssuedSignatureRequest) => void | Promise<void>;
+  onStateMutated?: () => void | Promise<void>;
   onAuthorizedPdfReady?: (kind: 'original' | 'signed', blob: Blob, sha256: string) => void;
 }
+
+const WORKFLOW_STAGE_LABELS: Record<string, string> = {
+  no_request: 'Aucune demande créée',
+  request_created: 'Demande créée',
+  awaiting_operator: 'Opérateur en attente',
+  awaiting_client: 'Client en attente',
+  ready_to_finalize: 'Preuves enregistrées — prêt à finaliser',
+  finalizing: 'Finalisation en cours',
+  finalized_unprojected: 'Signature finalisée — reprise de projection ERP nécessaire',
+  projected: 'Signature finalisée — projection ERP réussie',
+  rejected_scan: 'Rejet — nouvelle preuve nécessaire',
+  expired_or_cancelled: 'Demande expirée ou annulée',
+};
 
 const CANVAS_WIDTH = 900;
 const CANVAS_HEIGHT = 300;
@@ -57,10 +77,14 @@ export function CommercialSignaturePanel({
   documentId,
   revisionId,
   participantId,
+  participants = [],
+  customer = null,
+  workflowStage,
   eventId = null,
   initialActiveRequest = null,
   initialUploadedScan = null,
   onRequestIssued,
+  onStateMutated,
   onAuthorizedPdfReady,
 }: CommercialSignaturePanelProps) {
   const headingId = useId();
@@ -76,8 +100,12 @@ export function CommercialSignaturePanel({
     initialActiveRequest,
   );
   const [captureChallenge, setCaptureChallenge] = useState<CaptureChallenge | null>(null);
+  const [captureRole, setCaptureRole] = useState<'operator' | 'client' | null>(null);
   const [captureConsent, setCaptureConsent] = useState(false);
   const [hasVisualStroke, setHasVisualStroke] = useState(false);
+  const [clientSignerName, setClientSignerName] = useState(customer?.display_name ?? '');
+  const [clientSignerCapacity, setClientSignerCapacity] =
+    useState<ClientSignerCapacity>('client_signatory');
   const [selectedPdfFile, setSelectedPdfFile] = useState<File | null>(null);
   const [uploadedScan, setUploadedScan] = useState<UploadedPaperScan | null>(initialUploadedScan);
   const [reviewNote, setReviewNote] = useState('');
@@ -85,6 +113,43 @@ export function CommercialSignaturePanel({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [finalizing, setFinalizing] = useState(false);
+
+  useEffect(() => {
+    setActiveRequest(initialActiveRequest);
+  }, [initialActiveRequest]);
+
+  useEffect(() => {
+    setUploadedScan(initialUploadedScan);
+  }, [initialUploadedScan]);
+
+  const lastCustomerIdRef = useRef<string | null>(customer?.id ?? null);
+  useEffect(() => {
+    const nextId = customer?.id ?? null;
+    if (nextId !== lastCustomerIdRef.current) {
+      lastCustomerIdRef.current = nextId;
+      setClientSignerName(customer?.display_name ?? '');
+    }
+  }, [customer?.id, customer?.display_name]);
+
+  const operatorParticipant =
+    participants.find(p => p.role === 'operator') ??
+    (participantId
+      ? { participant_id: participantId, role: 'operator', signer_ref: '', position: 0 }
+      : undefined);
+  const clientParticipant = participants.find(p => p.role === 'client');
+  const effectiveStage = finalizing
+    ? 'finalizing'
+    : workflowStage ??
+      (activeRequest
+        ? activeRequest.state === 'completed'
+          ? history.some(
+              e => e.request_id === activeRequest.request_id && e.projection_status === 'projected',
+            )
+            ? 'projected'
+            : 'finalized_unprojected'
+          : 'request_created'
+        : 'no_request');
 
   const loadState = useCallback(async () => {
     setLoading(true);
@@ -197,25 +262,57 @@ export function CommercialSignaturePanel({
     }
   };
 
-  const handleStartVisualCapture = async () => {
-    if (!activeRequest || !participantId) return;
+  const handleStartVisualCapture = async (targetRole: 'operator' | 'client' = 'operator') => {
+    const targetParticipant = targetRole === 'client' ? clientParticipant : operatorParticipant;
+    if (!activeRequest || !targetParticipant) return;
+    if (targetRole === 'client') {
+      if (!customer?.id) {
+        setErrorMessage('Référence client ERP introuvable pour ce dossier.');
+        return;
+      }
+      if (clientSignerName.trim().length < 2) {
+        setErrorMessage('Saisissez le nom complet du signataire client avant d’ouvrir sa session.');
+        return;
+      }
+    }
     setBusy(true);
     setErrorMessage(null);
     setStatusMessage(null);
     try {
-      const challenge = await api.issueCaptureChallenge(
-        activeRequest.request_id,
-        participantId,
-        activeRequest.document_sha256,
-      );
-      if (!challenge.consent_text || !challenge.consent_version || !/^[a-f0-9]{64}$/.test(challenge.consent_sha256)) {
+      const challenge =
+        targetRole === 'client' && customer
+          ? await api.issueCaptureChallenge(
+              activeRequest.request_id,
+              targetParticipant.participant_id,
+              activeRequest.document_sha256,
+              {
+                customer_id: customer.id,
+                signer_name: clientSignerName.trim(),
+                signer_capacity: clientSignerCapacity,
+              },
+            )
+          : await api.issueCaptureChallenge(
+              activeRequest.request_id,
+              targetParticipant.participant_id,
+              activeRequest.document_sha256,
+            );
+      if (
+        !challenge.consent_text ||
+        !challenge.consent_version ||
+        !/^[a-f0-9]{64}$/.test(challenge.consent_sha256)
+      ) {
         setErrorMessage('Le texte de consentement de cette session est indisponible.');
         return;
       }
+      setCaptureRole(targetRole);
       setCaptureChallenge(challenge);
       setCaptureConsent(false);
       setHasVisualStroke(false);
-      setStatusMessage('Session de capture interne initialisée. Autorisez le tracé pour signer.');
+      setStatusMessage(
+        targetRole === 'client'
+          ? 'Mode client borné ouvert. Le client doit lire le consentement et signer lui-même.'
+          : 'Session de capture interne opérateur initialisée. Autorisez le tracé pour signer.',
+      );
     } catch (err) {
       setErrorMessage(mapError(err));
     } finally {
@@ -226,6 +323,7 @@ export function CommercialSignaturePanel({
   const handleSubmitVisualCapture = async () => {
     if (!captureChallenge || !captureConsent || !latestSnapshotRef.current) return;
     setBusy(true);
+    setFinalizing(captureRole === 'client');
     setErrorMessage(null);
     setStatusMessage(null);
     try {
@@ -242,12 +340,55 @@ export function CommercialSignaturePanel({
         captureChallenge.consent_sha256,
       );
       setCaptureChallenge(null);
-      setStatusMessage(`Preuve visuelle interne enregistrée (${submitted.evidence_id}).`);
+      setCaptureRole(null);
+      setCaptureConsent(false);
+      setHasVisualStroke(false);
+      if (submitted.state === 'completed' && submitted.finalization) {
+        if (submitted.finalization.projection_status === 'projected') {
+          setStatusMessage(
+            `Signature visuelle interne finalisée et projetée dans l’ERP (PDF signé : ${submitted.finalization.signed_pdf_sha256.slice(0, 12)}…).`,
+          );
+        } else {
+          setStatusMessage(
+            `Signature finalisée (${submitted.finalization.signed_pdf_sha256.slice(0, 12)}…), mais projection ERP en attente (reprise nécessaire).`,
+          );
+        }
+      } else {
+        setStatusMessage(
+          `Preuve visuelle interne enregistrée (${submitted.evidence_id}) — en attente du participant suivant.`,
+        );
+      }
       const refreshed = await api.getDossierHistory(activity, dossierId);
       setHistory(refreshed);
+      await onStateMutated?.();
     } catch (err) {
       setErrorMessage(mapError(err));
     } finally {
+      setFinalizing(false);
+      setBusy(false);
+    }
+  };
+
+  const handleManualFinalize = async () => {
+    if (!activeRequest || typeof api.finalizeRequest !== 'function') return;
+    setBusy(true);
+    setFinalizing(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const res = await api.finalizeRequest(activeRequest.request_id);
+      setStatusMessage(
+        res.projection_status === 'projected'
+          ? `Signature finalisée et projetée dans l’ERP (${res.signed_pdf_sha256.slice(0, 12)}…).`
+          : `Signature finalisée (${res.signed_pdf_sha256.slice(0, 12)}…), projection ERP en attente (reprise nécessaire).`,
+      );
+      const refreshed = await api.getDossierHistory(activity, dossierId);
+      setHistory(refreshed);
+      await onStateMutated?.();
+    } catch (err) {
+      setErrorMessage(mapError(err));
+    } finally {
+      setFinalizing(false);
       setBusy(false);
     }
   };
@@ -296,6 +437,7 @@ export function CommercialSignaturePanel({
       );
       const refreshed = await api.getDossierHistory(activity, dossierId);
       setHistory(refreshed);
+      await onStateMutated?.();
     } catch (err) {
       setErrorMessage(mapError(err));
     } finally {
@@ -359,7 +501,11 @@ export function CommercialSignaturePanel({
     <section aria-labelledby={headingId}>
       <h2 id={headingId}>Signature documentaire TitanSign</h2>
       <p>
-        Révision active : <code>{activeRequest?.revision_id ?? revisionId ?? 'en attente de gel'}</code>
+        Révision active : <code>{activeRequest?.revision_id ?? revisionId ?? 'en attente de gel'}</code>{' '}
+        — Étape :{' '}
+        <strong data-testid="titansign-workflow-stage">
+          {WORKFLOW_STAGE_LABELS[effectiveStage] ?? effectiveStage}
+        </strong>
       </p>
 
       {errorMessage ? (
@@ -384,22 +530,136 @@ export function CommercialSignaturePanel({
           <h3>Demande active</h3>
           <p>
             Identifiant : <code>{activeRequest.request_id}</code> — État :{' '}
-            <strong>{activeRequest.state}</strong>
+            <strong>{activeRequest.state}</strong>{' '}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleDownloadAuthorizedPdf(activeRequest.request_id, 'original')}
+            >
+              Consulter le document exact avant signature
+            </button>
           </p>
 
-          {flags.employee_capture_enabled && participantId ? (
+          {participants.length > 0 ? (
+            <ul aria-label="Participants requis">
+              {participants.map(p => (
+                <li key={p.participant_id}>
+                  <strong>{p.role === 'operator' ? 'Opérateur Ergon' : 'Client'}</strong> (
+                  <code>{p.signer_ref}</code>) —{' '}
+                  {p.signed
+                    ? 'Preuve enregistrée'
+                    : p.is_next_turn
+                      ? 'En attente de signature'
+                      : 'En attente du participant précédent'}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+
+          {flags.employee_capture_enabled && operatorParticipant ? (
             <fieldset>
-              <legend>Capture visuelle interne</legend>
+              <legend>Capture visuelle interne (opérateur et client)</legend>
               {!captureChallenge ? (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleStartVisualCapture()}
-                >
-                  Démarrer la capture visuelle interne
-                </button>
-              ) : (
                 <div>
+                  {!operatorParticipant.signed && activeRequest.state !== 'completed' ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleStartVisualCapture('operator')}
+                    >
+                      Démarrer la capture visuelle interne
+                    </button>
+                  ) : null}
+
+                  {clientParticipant &&
+                  operatorParticipant.signed &&
+                  !clientParticipant.signed &&
+                  activeRequest.state !== 'completed' ? (
+                    <div data-testid="titansign-client-counter-setup">
+                      <p>
+                        <strong>Passage au signataire client (poste Ergon) :</strong> l’opérateur
+                        accompagne la procédure sans signer à la place du client.
+                      </p>
+                      <label>
+                        Nom du signataire client
+                        <input
+                          type="text"
+                          value={clientSignerName}
+                          onChange={e => setClientSignerName(e.currentTarget.value)}
+                        />
+                      </label>
+                      <label>
+                        Qualité du signataire
+                        <select
+                          value={clientSignerCapacity}
+                          onChange={e =>
+                            setClientSignerCapacity(e.currentTarget.value as ClientSignerCapacity)
+                          }
+                        >
+                          <option value="client_signatory">Signataire client</option>
+                          <option value="authorized_representative">Représentant autorisé</option>
+                          <option value="legal_representative">Représentant légal</option>
+                        </select>
+                      </label>
+                      <button
+                        type="button"
+                        disabled={busy || !customer?.id || clientSignerName.trim().length < 2}
+                        onClick={() => void handleStartVisualCapture('client')}
+                      >
+                        Ouvrir la signature client au poste
+                      </button>
+                    </div>
+                  ) : null}
+
+                  {effectiveStage === 'ready_to_finalize' &&
+                  typeof api.finalizeRequest === 'function' ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleManualFinalize()}
+                    >
+                      Finaliser la signature interne
+                    </button>
+                  ) : null}
+                </div>
+              ) : (
+                <div
+                  role={captureRole === 'client' ? 'dialog' : undefined}
+                  aria-modal={captureRole === 'client' ? 'true' : undefined}
+                  aria-label={
+                    captureRole === 'client'
+                      ? 'Signature visuelle client — mode borné'
+                      : 'Capture visuelle opérateur'
+                  }
+                  data-testid={
+                    captureRole === 'client'
+                      ? 'titansign-client-bounded-dialog'
+                      : 'titansign-operator-capture-box'
+                  }
+                >
+                  <p>
+                    Rôle signataire :{' '}
+                    <strong>
+                      {captureRole === 'client'
+                        ? `Client (${clientSignerName.trim() || captureChallenge.signer_ref || ''})`
+                        : 'Opérateur Ergon'}
+                    </strong>{' '}
+                    —{' '}
+                    {captureConsent
+                      ? hasVisualStroke
+                        ? 'Consentement accepté · Capture effectuée'
+                        : 'Consentement accepté'
+                      : 'Consentement requis'}
+                  </p>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      void handleDownloadAuthorizedPdf(activeRequest.request_id, 'original')
+                    }
+                  >
+                    Afficher le document exact
+                  </button>
                   <label>
                     <input
                       type="checkbox"
@@ -412,15 +672,35 @@ export function CommercialSignaturePanel({
                     ref={canvasRef}
                     width={CANVAS_WIDTH}
                     height={CANVAS_HEIGHT}
-                    aria-label="Zone de signature interne"
+                    aria-label={
+                      captureRole === 'client'
+                        ? 'Zone de signature client interne'
+                        : 'Zone de signature interne'
+                    }
                   />
-                  <button
-                    type="button"
-                    disabled={busy || !captureConsent || !hasVisualStroke}
-                    onClick={() => void handleSubmitVisualCapture()}
-                  >
-                    Soumettre la capture interne
-                  </button>
+                  <div>
+                    <button
+                      type="button"
+                      disabled={busy || !captureConsent || !hasVisualStroke}
+                      onClick={() => void handleSubmitVisualCapture()}
+                    >
+                      {captureRole === 'client'
+                        ? 'Valider la signature client et finaliser'
+                        : 'Soumettre la capture interne'}
+                    </button>{' '}
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        setCaptureChallenge(null);
+                        setCaptureRole(null);
+                        setCaptureConsent(false);
+                        setHasVisualStroke(false);
+                      }}
+                    >
+                      Annuler la session
+                    </button>
+                  </div>
                 </div>
               )}
             </fieldset>

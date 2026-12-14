@@ -221,4 +221,102 @@ describe('CommercialSignaturePanel', () => {
     fireEvent.click(approveBtn);
     expect(await screen.findByRole('alert')).toHaveTextContent(/auto-revue interdite/i);
   });
+
+  it('supports bounded counter client signing mode with distinct client consent and autonomous finalization', async () => {
+    const issueCaptureChallenge = vi.fn().mockResolvedValue({
+      session_id: '88888888-8888-4888-8888-888888888881',
+      document_sha256: 'a'.repeat(64),
+      challenge: 'e'.repeat(64),
+      consent_text: 'En qualité de signataire client sur le poste Ergon, j’accepte ce document.',
+      consent_version: 'v1',
+      consent_sha256: 'b'.repeat(64),
+      participant_role: 'client',
+      signer_ref: 'customer-11111111-1111-4111-8111-111111111119',
+    });
+    const api = makeApi({ issueCaptureChallenge });
+
+    render(
+      <CommercialSignaturePanel
+        api={api}
+        activity="titan"
+        dossierId={SAMPLE_ENTRY.dossier_id}
+        documentId={SAMPLE_ENTRY.document_id}
+        revisionId={SAMPLE_ENTRY.revision_id}
+        customer={{ id: '11111111-1111-4111-8111-111111111119', display_name: 'Client Ergon SA' }}
+        workflowStage="awaiting_client"
+        participants={[
+          {
+            participant_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+            role: 'operator',
+            signer_ref: 'employee-1',
+            position: 0,
+            signed: true,
+            is_next_turn: false,
+          },
+          {
+            participant_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+            role: 'client',
+            signer_ref: 'customer-11111111-1111-4111-8111-111111111119',
+            position: 1,
+            signed: false,
+            is_next_turn: true,
+          },
+        ]}
+        initialActiveRequest={{
+          request_id: SAMPLE_ENTRY.request_id,
+          revision_id: SAMPLE_ENTRY.revision_id,
+          document_sha256: 'a'.repeat(64),
+          policy_sha256: 'c'.repeat(64),
+          state: 'partially_signed',
+          expires_at: '2026-12-31T23:59:59+00:00',
+        }}
+      />,
+    );
+
+    expect(await screen.findByTestId('titansign-workflow-stage')).toHaveTextContent(
+      /Client en attente/i,
+    );
+
+    // Preview exact original PDF before signing
+    fireEvent.click(
+      screen.getByRole('button', { name: /Consulter le document exact avant signature/i }),
+    );
+    await waitFor(() =>
+      expect(api.downloadAuthorizedPdf).toHaveBeenCalledWith(SAMPLE_ENTRY.request_id, 'original'),
+    );
+
+    // Open bounded client dialog with server customer confirmation
+    // Verify operator can clear default customer name to enter an authorized representative (P2 #4)
+    const signerNameInput = screen.getByLabelText(/Nom du signataire client/i);
+    fireEvent.change(signerNameInput, { target: { value: '' } });
+    expect((signerNameInput as HTMLInputElement).value).toBe('');
+    fireEvent.change(signerNameInput, { target: { value: 'Marie Mandataire' } });
+    expect((signerNameInput as HTMLInputElement).value).toBe('Marie Mandataire');
+    fireEvent.change(signerNameInput, { target: { value: 'Client Ergon SA' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Ouvrir la signature client au poste/i }));
+    await waitFor(() =>
+      expect(issueCaptureChallenge).toHaveBeenCalledWith(
+        SAMPLE_ENTRY.request_id,
+        'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        'a'.repeat(64),
+        {
+          customer_id: '11111111-1111-4111-8111-111111111119',
+          signer_name: 'Client Ergon SA',
+          signer_capacity: 'client_signatory',
+        },
+      ),
+    );
+    const dialog = await screen.findByTestId('titansign-client-bounded-dialog');
+    expect(dialog.getAttribute('role')).toBe('dialog');
+    const consent = await screen.findByRole<HTMLInputElement>('checkbox', {
+      name: /signataire client sur le poste Ergon.*version v1/i,
+    });
+    expect(consent.checked).toBe(false);
+    expect(
+      screen.getByRole<HTMLButtonElement>('button', {
+        name: /Valider la signature client et finaliser/i,
+      }).disabled,
+    ).toBe(true);
+  });
 });

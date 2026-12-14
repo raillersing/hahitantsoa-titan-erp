@@ -116,10 +116,14 @@ export function DossierCommercialSignatureSection({
         documentId={context.document_id}
         revisionId={context.revision_id}
         participantId={operatorParticipant?.participant_id}
+        participants={context.participants}
+        customer={context.customer}
+        workflowStage={context.workflow_stage}
         eventId={context.event_id}
         initialActiveRequest={context.active_request}
         initialUploadedScan={initialScan}
         onRequestIssued={loadContext}
+        onStateMutated={loadContext}
         onAuthorizedPdfReady={handleAuthorizedPdfReady}
       />
     </div>

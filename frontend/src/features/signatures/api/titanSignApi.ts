@@ -26,6 +26,17 @@ export interface IssuedSignatureRequest {
   expires_at: string;
 }
 
+export type ClientSignerCapacity =
+  | 'client_signatory'
+  | 'authorized_representative'
+  | 'legal_representative';
+
+export interface ClientCounterConfirmation {
+  customer_id: string;
+  signer_name: string;
+  signer_capacity: ClientSignerCapacity;
+}
+
 export interface CaptureChallenge {
   consent_text: string;
   consent_version: string;
@@ -33,6 +44,35 @@ export interface CaptureChallenge {
   session_id: string;
   document_sha256: string;
   challenge: string;
+  participant_role?: string;
+  signer_ref?: string;
+}
+
+export interface VisualSubmissionFinalizationSummary {
+  request_id: string;
+  original_pdf_sha256: string;
+  signed_pdf_sha256: string;
+  manifest_sha256: string;
+  outbox_event_id: string;
+  projection_status: string;
+  signature_mode?: string;
+}
+
+export interface VisualSubmissionResult {
+  evidence_id: string;
+  state?: string;
+  finalization?: VisualSubmissionFinalizationSummary;
+}
+
+export interface FinalizeRequestResult {
+  request_id: string;
+  revision_id: string;
+  original_pdf_sha256: string;
+  signed_pdf_sha256: string;
+  manifest_sha256: string;
+  outbox_event_id: string;
+  projection_status: string;
+  signature_mode?: string;
 }
 
 export interface UploadedPaperScan {
@@ -83,6 +123,10 @@ export interface DossierSignatureParticipant {
   role: string;
   signer_ref: string;
   position: number;
+  signed?: boolean;
+  consumed_at?: string | null;
+  evidence_id?: string | null;
+  is_next_turn?: boolean;
 }
 
 export interface DossierLatestPaperScan {
@@ -93,15 +137,22 @@ export interface DossierLatestPaperScan {
   uploaded_by_current_actor: boolean;
 }
 
+export interface DossierSignatureCustomer {
+  id: string;
+  display_name: string;
+}
+
 export interface DossierSignatureContext {
   activity: TitanSignActivity;
   dossier_id: string;
+  customer?: DossierSignatureCustomer | null;
   document_id: string | null;
   document_type: string | null;
   template_key: string | null;
   document_sha256: string | null;
   revision_id: string | null;
   event_id: string | null;
+  workflow_stage?: string;
   active_request: IssuedSignatureRequest | null;
   participants: DossierSignatureParticipant[];
   latest_paper_scan: DossierLatestPaperScan | null;
@@ -110,6 +161,7 @@ export interface DossierSignatureContext {
     can_issue: boolean;
     can_review_scan: boolean;
     can_capture: boolean;
+    can_finalize?: boolean;
   };
 }
 
@@ -138,6 +190,7 @@ export interface TitanSignApiClient {
     requestId: string,
     participantId: string,
     documentSha256: string,
+    clientConfirmation?: ClientCounterConfirmation,
   ): Promise<CaptureChallenge>;
   submitVisualCapture(
     sessionId: string,
@@ -145,7 +198,8 @@ export interface TitanSignApiClient {
     challengeToken: string,
     idempotencyKey: string,
     consentSha256: string,
-  ): Promise<{ evidence_id: string }>;
+  ): Promise<VisualSubmissionResult>;
+  finalizeRequest?(requestId: string): Promise<FinalizeRequestResult>;
   uploadPaperScan(requestId: string, pdfFile: Blob): Promise<UploadedPaperScan>;
   reviewPaperScan(
     requestId: string,
@@ -249,14 +303,20 @@ export function createTitanSignApiClient(
         },
       });
     },
-    issueCaptureChallenge(requestId, participantId, documentSha256) {
+    issueCaptureChallenge(requestId, participantId, documentSha256, clientConfirmation) {
       return requestJson<CaptureChallenge>(
         `/requests/${encodeURIComponent(requestId)}/participants/${encodeURIComponent(participantId)}/capture/challenge/`,
-        { method: 'POST', body: { document_sha256: documentSha256 } },
+        {
+          method: 'POST',
+          body: {
+            document_sha256: documentSha256,
+            ...(clientConfirmation ? { client_confirmation: clientConfirmation } : {}),
+          },
+        },
       );
     },
     submitVisualCapture(sessionId, encodedVisualJson, challengeToken, idempotencyKey, consentSha256) {
-      return requestJson<{ evidence_id: string }>(
+      return requestJson<VisualSubmissionResult>(
         `/sessions/${encodeURIComponent(sessionId)}/capture/submit/`,
         {
           method: 'POST',
@@ -267,6 +327,12 @@ export function createTitanSignApiClient(
             'Idempotency-Key': idempotencyKey,
           },
         },
+      );
+    },
+    finalizeRequest(requestId) {
+      return requestJson<FinalizeRequestResult>(
+        `/requests/${encodeURIComponent(requestId)}/finalize/`,
+        { method: 'POST', body: {} },
       );
     },
     async uploadPaperScan(requestId, pdfFile) {
