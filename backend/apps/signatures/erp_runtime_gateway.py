@@ -105,15 +105,18 @@ def _titansign_search_path(*, schema: str, using: str = "default"):
     db = connections[using]
     if db.vendor != "postgresql":
         raise SignatureLifecycleError("signature_erp_sync_provenance_unavailable")
-    if db.in_atomic_block:
-        with db.cursor() as cursor:
-            cursor.execute(f'SET LOCAL search_path TO "{s}", public')
-        yield
-        return
     with transaction.atomic(using=using):
         with db.cursor() as cursor:
+            cursor.execute("SHOW search_path")
+            previous_path = cursor.fetchone()[0]
             cursor.execute(f'SET LOCAL search_path TO "{s}", public')
+        # If the body fails, PostgreSQL restores the setting with the savepoint.
         yield
+        if not db.needs_rollback:
+            with db.cursor() as cursor:
+                cursor.execute(
+                    "SELECT pg_catalog.set_config('search_path', %s, true)", [previous_path]
+                )
 
 
 def _validate_private_storage_path(storage_path: str) -> str:

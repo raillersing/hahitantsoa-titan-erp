@@ -83,7 +83,7 @@ from django.contrib.auth import get_user_model
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
 from django.core.management import call_command
-from django.db import connection, connections
+from django.db import connection, connections, transaction
 from django.test import override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -94,6 +94,7 @@ from apps.hahitantsoa.models import HahitantsoaEventDraft
 from apps.identity.models import ApplicationRole, UserRoleAssignment
 from apps.identity.roles import CompanyRole
 from apps.reservations.models import ReservationDraft, ReservationDraftStatus
+from apps.signatures.erp_runtime_gateway import _titansign_search_path
 from apps.signatures.evidence_guards import require_evidence_runtime_privileges
 from apps.signatures.provisioning import require_operational_runtime_ready
 
@@ -145,6 +146,27 @@ try:
         require_evidence_runtime_privileges(cur, schema=schema, runtime_role=role)
         require_operational_runtime_ready(cur, schema=schema, require_paper_scan=True)
         cur.execute('ROLLBACK')
+
+    # A gateway must restore the caller's path before the outer transaction ends.
+    with transaction.atomic(), connection.cursor() as cur:
+        cur.execute('SHOW search_path')
+        original_path = cur.fetchone()[0]
+        with _titansign_search_path(schema=schema):
+            cur.execute('SELECT current_schema()')
+            assert cur.fetchone()[0] == schema
+        cur.execute('SHOW search_path')
+        assert cur.fetchone()[0] == original_path
+        try:
+            with _titansign_search_path(schema=schema):
+                raise RuntimeError('synthetic rollback')
+        except RuntimeError as exc:
+            assert str(exc) == 'synthetic rollback'
+        cur.execute('SHOW search_path')
+        assert cur.fetchone()[0] == original_path
+        with _titansign_search_path(schema=schema):
+            transaction.set_rollback(True)
+        cur.execute('SHOW search_path')
+        assert cur.fetchone()[0] == original_path
 
     User = get_user_model()
     suffix = uuid4().hex[:8]
