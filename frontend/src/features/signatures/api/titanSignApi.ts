@@ -27,6 +27,9 @@ export interface IssuedSignatureRequest {
 }
 
 export interface CaptureChallenge {
+  consent_text: string;
+  consent_version: string;
+  consent_sha256: string;
   session_id: string;
   document_sha256: string;
   challenge: string;
@@ -141,6 +144,7 @@ export interface TitanSignApiClient {
     encodedVisualJson: string,
     challengeToken: string,
     idempotencyKey: string,
+    consentSha256: string,
   ): Promise<{ evidence_id: string }>;
   uploadPaperScan(requestId: string, pdfFile: Blob): Promise<UploadedPaperScan>;
   reviewPaperScan(
@@ -251,7 +255,7 @@ export function createTitanSignApiClient(
         { method: 'POST', body: { document_sha256: documentSha256 } },
       );
     },
-    submitVisualCapture(sessionId, encodedVisualJson, challengeToken, idempotencyKey) {
+    submitVisualCapture(sessionId, encodedVisualJson, challengeToken, idempotencyKey, consentSha256) {
       return requestJson<{ evidence_id: string }>(
         `/sessions/${encodeURIComponent(sessionId)}/capture/submit/`,
         {
@@ -259,6 +263,7 @@ export function createTitanSignApiClient(
           rawBody: encodedVisualJson,
           extraHeaders: {
             'X-TitanSign-Challenge': challengeToken,
+            'X-TitanSign-Consent-SHA256': consentSha256,
             'Idempotency-Key': idempotencyKey,
           },
         },

@@ -47,6 +47,9 @@ function makeApi(overrides: Partial<TitanSignApiClient> = {}): TitanSignApiClien
       session_id: '88888888-8888-4888-8888-888888888888',
       document_sha256: 'a'.repeat(64),
       challenge: 'f'.repeat(64),
+      consent_text: 'Je confirme la capture et la conservation de ma preuve.',
+      consent_version: 'v1',
+      consent_sha256: 'a'.repeat(64),
     }),
     submitVisualCapture: vi.fn().mockResolvedValue({
       evidence_id: '99999999-9999-4999-8999-999999999999',
@@ -127,10 +130,12 @@ describe('CommercialSignaturePanel', () => {
     fireEvent.click(issueBtn);
 
     expect(await screen.findByText(/Demande 55555555/)).toBeTruthy();
-    // Internal capture button is available when employee_capture_enabled is true
-    expect(
-      screen.getByRole('button', { name: /démarrer la capture visuelle interne/i }),
-    ).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /démarrer la capture visuelle interne/i }));
+    const consent = await screen.findByRole<HTMLInputElement>('checkbox', {
+      name: /je confirme la capture et la conservation de ma preuve.*version v1/i,
+    });
+    expect(consent.checked).toBe(false);
+    expect(api.submitVisualCapture).not.toHaveBeenCalled();
 
     // Real PDF file upload (zero client-entered SHA-256)
     const pdfFile = new File(['%PDF-1.7\nreal-paper-scan\n%%EOF\n'], 'contrat-signe.pdf', {

@@ -208,6 +208,10 @@ export function CommercialSignaturePanel({
         participantId,
         activeRequest.document_sha256,
       );
+      if (!challenge.consent_text || !challenge.consent_version || !/^[a-f0-9]{64}$/.test(challenge.consent_sha256)) {
+        setErrorMessage('Le texte de consentement de cette session est indisponible.');
+        return;
+      }
       setCaptureChallenge(challenge);
       setCaptureConsent(false);
       setHasVisualStroke(false);
@@ -220,7 +224,7 @@ export function CommercialSignaturePanel({
   };
 
   const handleSubmitVisualCapture = async () => {
-    if (!captureChallenge || !latestSnapshotRef.current) return;
+    if (!captureChallenge || !captureConsent || !latestSnapshotRef.current) return;
     setBusy(true);
     setErrorMessage(null);
     setStatusMessage(null);
@@ -235,6 +239,7 @@ export function CommercialSignaturePanel({
         encoded,
         captureChallenge.challenge,
         idempotencyKey,
+        captureChallenge.consent_sha256,
       );
       setCaptureChallenge(null);
       setStatusMessage(`Preuve visuelle interne enregistrée (${submitted.evidence_id}).`);
@@ -401,7 +406,7 @@ export function CommercialSignaturePanel({
                       checked={captureConsent}
                       onChange={e => setCaptureConsent(e.currentTarget.checked)}
                     />
-                    Autoriser la capture visuelle pour ce document
+                    {captureChallenge.consent_text} (version {captureChallenge.consent_version})
                   </label>
                   <canvas
                     ref={canvasRef}
