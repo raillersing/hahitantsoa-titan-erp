@@ -408,3 +408,37 @@ This validates the required profiles and contract fields without inspecting secr
 - Activation lifecycle:
   - `PROPOSED -> GOVERNANCE_INTEGRATED -> QUALIFICATION_ONLY -> QUALIFICATION_ACCEPTED -> ACTIVE`
   - syntactic validation (`bash scripts/dev/erp-agent-profile-validate`) is necessary but NOT operational acceptance evidence; `ACTIVE` requires accepted operational proofs under [cross-agent-acceptance-tests.md](cross-agent-acceptance-tests.md) and explicit owner activation
+
+### `gemini-native-wsl-erp-integration`
+
+- Approved environment:
+  - native Ubuntu/WSL bash session only (no Windows-to-WSL bridges)
+- Allowed autonomy levels:
+  - `ACTIVE`: Level 1 through global Level 3 within the owner-authorized ERP Ergon ONE GO integration scope (`#975` `#7703253056`) without intermediate micro-lot approvals; stops on missing human merge/irreversible authorization, business/legal/licensing decision, or real capability limit
+- Allowed command mode:
+  - native WSL/bash only
+  - 100% wrapped in `scripts/dev/erp-logged-run <task-name> <<'EOF'`
+- Allowed worktree behavior:
+  - isolated ERP integration worktree and dedicated Gemini delivery branch (plus dedicated TitanSign worktrees when needed)
+  - preserve existing PR sources (`#999`–`#1005`) and never overwrite unpushed third-party work or delete sibling worktrees without verification
+- Allowed mutation scope:
+  - strictly enforced by the bounded `erp-integration` allowlist in `scripts/dev/erp-agent-scope-guard` before every commit and push (never an unrestricted wildcard):
+    - `backend/apps/**`, `backend/config/**`, `tests/**`
+    - `frontend/src/**`, `frontend/e2e/**`, `frontend/package.json`, `frontend/package-lock.json`, `frontend/playwright.config.ts`, `frontend/vite.config.ts`, `frontend/tsconfig*.json`
+    - `packages/**`
+    - `pyproject.toml`, `requirements*.txt`
+    - `.github/workflows/ci.yml` (owner-authorized CI-critical exception for ERP/TitanSign CI integration only; subject to unchanged `erp-ci-change-policy` and `erp-ci-policy-gate`; all other `.github/**` paths forbidden)
+    - `docs/audits/**`, `docs/runbooks/**`, `docs/deployment/**`, `docs/architecture/application-map/**`
+    - `compose.yaml`, `compose.prod.yaml`, `compose.ergon.yaml`, `Dockerfile*`, `deploy/**` (`compose.agent-ci.yaml` explicitly forbidden)
+  - `TITANSIGN_ENABLED=False` by default in delivery config; physical Wacom, live external providers, experimental biometrics (`TS-026/027`), and SaaS (`TS-028/030/031`) remain OFF
+- Forbidden actions:
+  - self-modifying `AGENTS.md`, `docs/ai-agents/**`, `scripts/dev/**` (including `erp-agent-scope-guard`, `erp-agent-profile-validate`, and `erp-ci-change-policy`), `compose.agent-ci.yaml`, `.github/workflows/*` other than `ci.yml`, `.github/copilot-instructions.md`, `docs/decisions/**`, `docs/business-rules/**`, `CLAUDE.md`, or `.agents/skills/**`
+  - `frontend/dist/**`, `.env*` and secret-looking files (case-insensitive), real client or biometric data, live SMTP/KMS/provider calls, Windows/WSL bridge wrappers (`wsl`, `wsl.exe`, PowerShell pipes), `/tmp` script workflows, unauthorized `chmod`, force push, third-party branch deletion, fake independent approvals, automatic or agent merge, and production migrations or deployment
+- Required live baseline behavior:
+  - run `bash scripts/dev/erp-agent-task-start` inside `scripts/dev/erp-logged-run` before mutations; verify live GitHub SHAs, `#975`, worktrees, and migrations; live baseline wins over stale static docs
+- Required deliverable format:
+  - consolidated report in French with exact SHAs, 7-PR consolidation matrix, PostgreSQL/Chromium/backend/frontend proofs, exact-SHA CI links, honest G0–G7 gate status, ErgonServer readiness dossier, and remaining human decisions
+- Merge/push policy:
+  - commit, push to dedicated Gemini integration/delivery branches, and open/update PRs when authorized; no automatic merge and no agent merge authority; human remains final merge authority after independent review and green exact-SHA CI
+- Activation lifecycle:
+  - differential qualification from already-`ACTIVE` `gemini-native-wsl-titansign-mutating`: `PROPOSED -> GOVERNANCE_INTEGRATED -> ACTIVE` after owner integration of the governance patches, green `erp-agent-profile-validate` + `test-erp-titansign-scope-guard` (covering `erp-integration` positive/negative cases), and explicit owner activation (`#975` `#7703253056`)
