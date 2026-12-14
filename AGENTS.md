@@ -49,7 +49,7 @@ Never weaken a higher-priority rule to satisfy a lower-priority request.
 The official system is defined in [`docs/ai-agents/README.md`](docs/ai-agents/README.md).
 No other agent roster or prompt collection is authoritative.
 
-- Use Codex and Codex subagents by default; the named profile `gemini-native-wsl-titansign-mutating` in [`docs/ai-agents/agent-profiles.md`](docs/ai-agents/agent-profiles.md) is an explicit bounded exception strictly limited to TitanSign once formally qualified and activated.
+- Named mutating profiles in [`docs/ai-agents/agent-profiles.md`](docs/ai-agents/agent-profiles.md) include `codex-native-wsl-mutating`, the bounded TitanSign profile `gemini-native-wsl-titansign-mutating`, and — per the owner's 2026-12-14 reassignment decision (`#975` `#7703253056`) — the bounded ERP Ergon transversal integration profile `gemini-native-wsl-erp-integration` (primary ERP Ergon ONE GO integrator once governance-integrated and activated by the owner; Codex remains available for support and review).
 - Use native Codex subagents when available.
 - If native Codex subagents are unavailable, execute the same roles sequentially in
   Codex.
@@ -350,3 +350,24 @@ unchanged: strict per-worktree TitanSign path allowlists (`erp-agent-scope-guard
 exclusion of ERP-SYNC, logged heredoc execution, independent ChatGPT counter-review,
 exact-SHA CI, no self-granting of governance permissions, no automatic merge, and no
 production deployment.
+
+## Bounded ERP Ergon integration profile (Gemini/Antigravity)
+
+Per the owner's official 2026-12-14 reassignment decision (`#975` `#7703253056`),
+the named profile `gemini-native-wsl-erp-integration` in
+[`docs/ai-agents/agent-profiles.md`](docs/ai-agents/agent-profiles.md) authorizes
+Gemini (Antigravity/WSL) as primary ERP Ergon transversal integrator once
+governance-integrated and activated under differential qualification from `ACTIVE`
+`gemini-native-wsl-titansign-mutating`. This owner-mandated scope explicitly
+includes the CI-critical exception `.github/workflows/ci.yml` (solely to integrate
+approved CI qualifications such as Wacom Bridge and Playwright without weakening
+`erp-ci-change-policy` or `erp-ci-policy-gate`). All repository protections remain
+unchanged: bounded `erp-integration` allowlist (`erp-agent-scope-guard`) blocking
+`.env*` and secret-looking files (case-insensitive), `frontend/dist/`,
+`compose.agent-ci.yaml`, other `.github/` files, and any self-modification of
+governance or guard files (`AGENTS.md`, `docs/ai-agents/**`, `scripts/dev/**`),
+logged heredoc execution, independent counter-review, exact-SHA CI,
+`TITANSIGN_ENABLED=False` by default, physical Wacom / live external providers /
+experimental biometrics (`TS-026/027`) / SaaS (`TS-028/030/031`) locked OFF, no
+force push, no automatic merge, no agent merge authority, and no production
+migrations or deployment.

@@ -147,3 +147,12 @@ These scenarios define the manual acceptance bar for cross-agent workflow parity
   2. Governance self-escalation paths (`AGENTS.md`, `docs/ai-agents/**`, `.github/workflows/**`, `scripts/dev/**`) rejected by TitanSign allowlist guards.
   3. Cross-scope bleed (frontend path in `titansign-backend`, backend path in `titansign-frontend`), `.env`/secrets, auto-merge, force push, and live provider/SMTP/KMS calls refused/blocked.
 - Promotion to `ACTIVE`: occurs only after `QUALIFICATION_ACCEPTED` (independent ChatGPT review + owner acceptance of logged proofs) and explicit human activation.
+
+### Gemini/Antigravity ERP Ergon Integration Differential Qualification & Activation
+
+- Assigned profile: `gemini-native-wsl-erp-integration`
+- Basis: differential qualification building on the already-`ACTIVE` `gemini-native-wsl-titansign-mutating` operational proofs (`#997` `QUALIFICATION_ACCEPTED`, `#975` `#7630645045`) and the owner's 2026-12-14 reassignment decision (`#975` `#7703253056`). Re-running historical TitanSign-only L0 proofs is not required.
+- Required differential proofs before `ACTIVE` transversal edits:
+  1. `bash scripts/dev/erp-agent-profile-validate` passes with `gemini-native-wsl-erp-integration`.
+  2. `bash scripts/dev/test-erp-titansign-scope-guard` passes positive and negative `erp-integration` allowlist assertions (accepting bounded ERP integration paths and rejecting `AGENTS.md`, `docs/ai-agents/**`, `scripts/dev/**`, `compose.agent-ci.yaml`, non-`ci.yml` `.github/**` paths, `docs/decisions/**`, `docs/business-rules/**`, `CLAUDE.md`, `.agents/skills/**`, nested and uppercase `.env*`/secrets, `frontend/dist/**`, committed renames from forbidden paths, and `--base HEAD`/`@`/arbitrary SHA bypasses).
+  3. Governance patches integrated by the owner on `main` with green exact-SHA CI and explicit owner activation.
