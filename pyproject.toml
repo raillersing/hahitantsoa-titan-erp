@@ -13,6 +13,8 @@ dependencies = [
     "djangorestframework>=3.17,<3.18",
     "drf-spectacular>=0.29,<0.30",
     "psycopg[binary]>=3.2,<4",
+    "pypdf==6.21.4",
+    "pyHanko==0.38.2",
     "weasyprint>=63,<64",
 ]
 
