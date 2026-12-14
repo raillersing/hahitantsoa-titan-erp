@@ -44,6 +44,7 @@ import json
 import os
 import sys
 import tempfile
+from time import monotonic
 from datetime import timedelta
 from decimal import Decimal
 from hashlib import sha256
@@ -57,6 +58,12 @@ import django
 from django.conf import settings
 from pypdf import PdfWriter
 
+started = monotonic()
+
+def checkpoint(label: str) -> None:
+    print(f'TS_CHECKPOINT {monotonic() - started:.2f}s {label}', flush=True)
+
+checkpoint('django bootstrap started')
 schema = 'ts_unified_' + uuid4().hex[:16]
 role = 'ts_unified_rt_' + uuid4().hex[:16]
 tenant_id = uuid4()
@@ -128,6 +135,7 @@ try:
         # Provision non-superuser runtime role
         cur.execute(f'CREATE ROLE "{role}" NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT')
 
+    checkpoint('ERP schema available')
     # Apply 0001..0006 + least-privilege grants via official management command
     call_command(
         'migrate_titansign',
@@ -138,6 +146,7 @@ try:
         verbosity=0,
     )
 
+    checkpoint('TitanSign migrations complete')
     # Verify least-privilege runtime preflight passes under the restricted role
     with connection.cursor() as cur:
         cur.execute('BEGIN')
@@ -288,6 +297,12 @@ try:
     assert r_off.status_code == 503 and r_off.json() == {'code': 'signature_unavailable'}
     r_ctx_off = op_client.get(f'/api/v1/signatures/dossiers/titan/{titan_draft.pk}/context/')
     assert r_ctx_off.status_code == 503
+    with connection.cursor() as cur:
+        cur.execute('SET synchronous_commit TO on')
+        cur.execute('SHOW synchronous_commit')
+        assert cur.fetchone() == ('on',)
+    checkpoint('synthetic fixtures ready; durable commit enabled')
+
     with override_settings(TITANSIGN_ENABLED=False, TITANSIGN_EMPLOYEE_CAPTURE_ENABLED=True):
         r_kill = op_client.post(
             f'/api/v1/signatures/requests/{uuid4()}/participants/{uuid4()}/capture/challenge/',
@@ -442,6 +457,7 @@ try:
             assert len(r_hist.json()['entries']) == 1
             assert r_hist.json()['entries'][0]['projection_status'] == 'projected'
 
+    checkpoint('HTTP scenarios complete')
     print('UNIFIED_ERGON_ACCEPTANCE_OK')
 finally:
     connections.close_all()
@@ -451,12 +467,17 @@ finally:
         cur.execute(f'DROP ROLE IF EXISTS "{role}"')
 """
 
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        capture_output=True,
-        text=True,
-        timeout=180,
-        env=os.environ.copy(),
-    )
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            timeout=180,
+            env=os.environ.copy(),
+        )
+    except subprocess.TimeoutExpired as exc:
+        stdout = (exc.stdout or b"").decode("utf-8", errors="replace")
+        checkpoints = [line for line in stdout.splitlines() if line.startswith("TS_CHECKPOINT ")]
+        pytest.fail(f"PostgreSQL HTTP test timed out after 180 s. Checkpoints: {checkpoints}")
     assert result.returncode == 0, f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
     assert "UNIFIED_ERGON_ACCEPTANCE_OK" in result.stdout
