@@ -275,6 +275,24 @@ jobs:
             backend-runtime.log
           if-no-files-found: ignore
 
+  titansign-bridge:
+    name: TitanSign Bridge synthetic qualification
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        if: hashFiles('packages/titansign_bridge/bridge_pairing.py') != ''
+        with:
+          python-version: '3.14'
+      - name: Install Bridge test dependencies
+        if: hashFiles('packages/titansign_bridge/bridge_pairing.py') != ''
+        run: python -m pip install 'pytest>=9,<10' 'cryptography==51.0.1'
+      - name: Test Bridge package
+        if: hashFiles('packages/titansign_bridge/bridge_pairing.py') != ''
+        working-directory: packages/titansign_bridge
+        run: python -m pytest -c /dev/null --rootdir=. -ra tests
+
   ci-policy-gate:
     name: CI policy gate
     runs-on: ubuntu-latest
@@ -284,9 +302,15 @@ jobs:
       - backend-quality
       - frontend-quality
       - tooling-quality
+      - titansign-bridge
     steps:
       - name: Check out repository
         uses: actions/checkout@v5
+
+      - name: Verify Bridge qualification completed
+        env:
+          BRIDGE_RESULT: ${{ needs.titansign-bridge.result }}
+        run: test "$BRIDGE_RESULT" = success
 
       - name: Verify required checks completed
         env:
