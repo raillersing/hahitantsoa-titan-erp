@@ -750,6 +750,8 @@ describe('ReservationDetailPage', () => {
         document_type: "invoice",
         document_reference: "2026/0010-FA",
         status: "generated",
+        pdf_generated_at: "2026-06-02T10:00:00Z",
+        pdf_storage_path: "test/generated.pdf",
         prepared_at: "2026-06-02T10:00:00Z",
       },
       {
@@ -760,6 +762,8 @@ describe('ReservationDetailPage', () => {
         document_type: "delivery_note",
         document_reference: "2026/0005-BL",
         status: "generated",
+        pdf_generated_at: "2026-06-02T10:00:00Z",
+        pdf_storage_path: "test/generated.pdf",
         prepared_at: "2026-06-02T10:00:00Z",
       },
     ]);
@@ -771,6 +775,8 @@ describe('ReservationDetailPage', () => {
 
     expect(screen.getAllByText(/2026\/0010-FA/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/2026\/0005-BL/).length).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: "Aperçu de la facture" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Aperçu du bon de livraison" })).toBeEnabled();
   });
 
   it("permet d'émettre la facture et le bon de livraison sur un dossier confirmé", async () => {
@@ -829,6 +835,7 @@ describe('ReservationDetailPage', () => {
 
     const emitBlBtn = await screen.findByRole("button", { name: /Générer le bon/i });
     expect(emitBlBtn).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Aperçu du bon de livraison" })).toBeEnabled();
     fireEvent.click(emitBlBtn);
 
     await waitFor(() => {
@@ -857,6 +864,14 @@ describe('ReservationDetailPage', () => {
     expect(screen.getByText("Solde requis pour émission")).toBeInTheDocument();
     const emitInvoiceBtn = screen.getByRole("button", { name: /Émettre la facture/i });
     expect(emitInvoiceBtn).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Aperçu de la facture" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Aperçu du bon de livraison" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: /Sortie \/ Livraison/i }));
+    const deliveryPreview = screen.getByRole("button", { name: "Aperçu Bon de livraison" });
+    expect(deliveryPreview).toBeDisabled();
+    expect(deliveryPreview).toHaveClass("disabled:grayscale");
+    expect(screen.getByText("Paiement intégral requis")).toBeInTheDocument();
+
   });
 
   it("régénère le proforma Titan avec le template valide titan.proforma.v1 lors de l'application d'un avenant (F21)", async () => {

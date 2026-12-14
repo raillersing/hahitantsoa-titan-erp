@@ -1465,6 +1465,15 @@ export default function ReservationDetailPage({
 
   const depositShortfall = Math.max(0, requiredDepositAmount - confirmedDepositAmount);
   const remainingAmount = Math.max(0, safeAmount - paidAmount);
+  const invoiceBlockReason = remainingAmount > 0
+    ? "Paiement intégral requis"
+    : (draft?.commercial_status ?? draft?.status) !== "confirmed" ? "Réservation confirmée requise" : null;
+  const deliveryBlockReason = invoiceBlockReason ?? (hasIssuedTitanInvoice ? null : "Facture émise requise");
+  const hasIssuedTitanDeliveryNote = Boolean(titanDeliveryNoteInstance && (
+    titanDeliveryNoteInstance.status === "issued" ||
+    (titanDeliveryNoteInstance.status === "generated" && titanDeliveryNoteInstance.pdf_generated_at && titanDeliveryNoteInstance.pdf_storage_path)
+  ));
+
 
   const materials =
     draft?.lines
@@ -2926,7 +2935,7 @@ export default function ReservationDetailPage({
                   </div>
 
                   {/* 3. Facture */}
-                  <div className="border border-slate-200 rounded-xl p-4 bg-slate-50/60 flex flex-col justify-between">
+                  <div className={`border border-slate-200 rounded-xl p-4 bg-slate-50/60 flex flex-col justify-between ${invoiceBlockReason && !hasIssuedTitanInvoice ? "grayscale" : ""}`}>
                     <div>
                       <div className="flex items-center justify-between mb-3">
                         <div className="flex items-center gap-3">
@@ -2954,9 +2963,10 @@ export default function ReservationDetailPage({
                               type: "facture",
                             })
                           }
-                          className="p-2 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors cursor-pointer"
-                          disabled={remainingAmount > 0 && !hasIssuedTitanInvoice}
-                          title={remainingAmount > 0 && !hasIssuedTitanInvoice ? "Paiement intégral requis" : "Aperçu de la facture"}
+                          className="disabled:grayscale disabled:opacity-50 disabled:cursor-not-allowed p-2 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors cursor-pointer"
+                          disabled={Boolean(invoiceBlockReason) && !hasIssuedTitanInvoice}
+                          title={(!hasIssuedTitanInvoice && invoiceBlockReason) || "Aperçu de la facture"}
+                          aria-label="Aperçu de la facture"
                         >
                           <i className="fa-solid fa-eye text-base"></i>
                         </button>
@@ -2968,6 +2978,7 @@ export default function ReservationDetailPage({
                       </p>
                     </div>
 
+                    {invoiceBlockReason && !hasIssuedTitanInvoice && <p className="mt-2 text-xs text-slate-700">{invoiceBlockReason}</p>}
                     <div className="mt-4 pt-3 border-t border-slate-200/80 flex items-center justify-between">
                       {titanInvoiceInstance ? (
                         <div className="flex items-center gap-2">
@@ -2985,7 +2996,8 @@ export default function ReservationDetailPage({
                                 type: "facture",
                               })
                             }
-                            className="text-xs font-bold text-emerald-700 hover:text-emerald-800 hover:underline cursor-pointer"
+                            disabled={Boolean(invoiceBlockReason) && !hasIssuedTitanInvoice}
+                            className="disabled:grayscale disabled:opacity-50 disabled:cursor-not-allowed text-xs font-bold text-emerald-700 hover:text-emerald-800 hover:underline cursor-pointer"
                           >
                             Consulter
                           </button>
@@ -3003,9 +3015,9 @@ export default function ReservationDetailPage({
                               <button
                                 type="button"
                                 onClick={() => void handleGenerateInvoice()}
-                                disabled={actionLoading === "generate-invoice" || remainingAmount > 0}
+                                disabled={actionLoading === "generate-invoice" || Boolean(invoiceBlockReason)}
                                 title={remainingAmount > 0 ? "Facture bloquée : le dossier n'est pas intégralement soldé." : "Émettre la facture définitive"}
-                                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer"
+                                className="disabled:grayscale disabled:opacity-50 disabled:cursor-not-allowed px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer"
                               >
                                 <i className={`fa-solid ${actionLoading === "generate-invoice" ? "fa-spinner fa-spin" : "fa-file-invoice-dollar"}`}></i>
                                 <span>Émettre la facture</span>
@@ -3062,7 +3074,7 @@ export default function ReservationDetailPage({
                   </div>
 
                   {/* 5. Bon de livraison / Sortie */}
-                  <div className="border border-slate-200 rounded-xl p-4 bg-slate-50/60 flex flex-col justify-between">
+                  <div className={`border border-slate-200 rounded-xl p-4 bg-slate-50/60 flex flex-col justify-between ${deliveryBlockReason && !hasIssuedTitanDeliveryNote ? "grayscale" : ""}`}>
                     <div>
                       <div className="flex items-center justify-between mb-3">
                         <div className="flex items-center gap-3">
@@ -3090,9 +3102,10 @@ export default function ReservationDetailPage({
                               type: "bon_livraison",
                             })
                           }
-                          className="p-2 text-slate-400 hover:text-cyan-600 hover:bg-cyan-50 rounded-lg transition-colors cursor-pointer"
-                          disabled={!hasIssuedTitanInvoice && !titanDeliveryNoteInstance}
-                          title={!hasIssuedTitanInvoice && !titanDeliveryNoteInstance ? "Facture émise requise" : "Aperçu du bon de livraison"}
+                          className="disabled:grayscale disabled:opacity-50 disabled:cursor-not-allowed p-2 text-slate-400 hover:text-cyan-600 hover:bg-cyan-50 rounded-lg transition-colors cursor-pointer"
+                          disabled={Boolean(deliveryBlockReason) && !hasIssuedTitanDeliveryNote}
+                          title={(!hasIssuedTitanDeliveryNote && deliveryBlockReason) || "Aperçu du bon de livraison"}
+                          aria-label="Aperçu du bon de livraison"
                         >
                           <i className="fa-solid fa-eye text-base"></i>
                         </button>
@@ -3104,6 +3117,7 @@ export default function ReservationDetailPage({
                       </p>
                     </div>
 
+                    {deliveryBlockReason && !hasIssuedTitanDeliveryNote && <p className="mt-2 text-xs text-slate-700">{deliveryBlockReason}</p>}
                     <div className="mt-4 pt-3 border-t border-slate-200/80 flex items-center justify-between">
                       {titanDeliveryNoteInstance ? (
                         <div className="flex items-center gap-2">
@@ -3121,7 +3135,8 @@ export default function ReservationDetailPage({
                                 type: "bon_livraison",
                               })
                             }
-                            className="text-xs font-bold text-cyan-700 hover:text-cyan-800 hover:underline cursor-pointer"
+                            disabled={Boolean(deliveryBlockReason) && !hasIssuedTitanDeliveryNote}
+                            className="disabled:grayscale disabled:opacity-50 disabled:cursor-not-allowed text-xs font-bold text-cyan-700 hover:text-cyan-800 hover:underline cursor-pointer"
                           >
                             Consulter
                           </button>
@@ -3133,8 +3148,8 @@ export default function ReservationDetailPage({
                             <button
                               type="button"
                               onClick={() => void handleGenerateDeliveryNote()}
-                              disabled={actionLoading === "generate-delivery-note" || remainingAmount > 0}
-                              className="px-3 py-1.5 bg-cyan-600 hover:bg-cyan-700 text-white rounded-lg text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer"
+                              disabled={actionLoading === "generate-delivery-note" || Boolean(deliveryBlockReason)}
+                              className="disabled:grayscale disabled:opacity-50 disabled:cursor-not-allowed px-3 py-1.5 bg-cyan-600 hover:bg-cyan-700 text-white rounded-lg text-xs font-bold transition flex items-center gap-1.5 shadow-xs cursor-pointer"
                             >
                               <i className={`fa-solid ${actionLoading === "generate-delivery-note" ? "fa-spinner fa-spin" : "fa-file-lines"}`}></i>
                               <span>Générer le bon</span>
@@ -3415,10 +3430,13 @@ export default function ReservationDetailPage({
                         : "Expédition, transport et décharge de livraison"}
                     </p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {deliveryBlockReason && !hasIssuedTitanDeliveryNote && <p className="text-xs text-slate-700">{deliveryBlockReason}</p>}
                     {titanDeliveryNoteInstance ? (
                       <button
                         type="button"
+                        disabled={Boolean(deliveryBlockReason) && !hasIssuedTitanDeliveryNote}
+                        title={(!hasIssuedTitanDeliveryNote && deliveryBlockReason) || undefined}
                         onClick={() =>
                           setPreviewModal({
                             title: `Bon de livraison Titan — ${titanDeliveryNoteInstance.document_reference || titanDeliveryNoteInstance.id.slice(0, 8)}`,
@@ -3427,7 +3445,7 @@ export default function ReservationDetailPage({
                             type: "bon_livraison",
                           })
                         }
-                        className="px-3 py-1.5 bg-cyan-50 hover:bg-cyan-100 text-cyan-800 border border-cyan-300 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs"
+                        className="disabled:grayscale disabled:opacity-50 disabled:cursor-not-allowed px-3 py-1.5 bg-cyan-50 hover:bg-cyan-100 text-cyan-800 border border-cyan-300 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs"
                       >
                         <i className="fa-solid fa-file-lines text-cyan-600"></i>
                         <span>BL {titanDeliveryNoteInstance.document_reference ? `(${titanDeliveryNoteInstance.document_reference})` : "prêt"}</span>
@@ -3436,6 +3454,8 @@ export default function ReservationDetailPage({
                       <>
                         <button
                           type="button"
+                          disabled={Boolean(deliveryBlockReason)}
+                          title={deliveryBlockReason ?? undefined}
                           onClick={() =>
                             setPreviewModal({
                               title: "Bon de livraison / Sortie Titan",
@@ -3443,7 +3463,7 @@ export default function ReservationDetailPage({
                               type: "bon_livraison",
                             })
                           }
-                          className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs"
+                          className="disabled:grayscale disabled:opacity-50 disabled:cursor-not-allowed px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs"
                         >
                           <i className="fa-solid fa-file-lines text-indigo-600"></i>
                           <span>Aperçu Bon de livraison</span>
@@ -3452,8 +3472,8 @@ export default function ReservationDetailPage({
                           <button
                             type="button"
                             onClick={() => void handleGenerateDeliveryNote()}
-                            disabled={actionLoading === "generate-delivery-note" || remainingAmount > 0}
-                            className="px-3 py-1.5 bg-cyan-600 hover:bg-cyan-700 text-white rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs"
+                            disabled={actionLoading === "generate-delivery-note" || Boolean(deliveryBlockReason)}
+                            className="disabled:grayscale disabled:opacity-50 disabled:cursor-not-allowed px-3 py-1.5 bg-cyan-600 hover:bg-cyan-700 text-white rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs"
                           >
                             <i className={`fa-solid ${actionLoading === "generate-delivery-note" ? "fa-spinner fa-spin" : "fa-file-lines"}`}></i>
                             <span>Générer le BL</span>
