@@ -128,7 +128,7 @@ export interface TitanSignApiClient {
     activity: TitanSignActivity;
     dossier_id: string;
     document_id: string;
-    revision_id: string;
+    revision_id?: string | null;
     event_id?: string | null;
   }): Promise<IssuedSignatureRequest>;
   issueCaptureChallenge(
@@ -240,7 +240,7 @@ export function createTitanSignApiClient(
           activity: input.activity,
           dossier_id: input.dossier_id,
           document_id: input.document_id,
-          revision_id: input.revision_id,
+          ...(input.revision_id !== undefined ? { revision_id: input.revision_id } : {}),
           ...(input.event_id !== undefined ? { event_id: input.event_id } : {}),
         },
       });

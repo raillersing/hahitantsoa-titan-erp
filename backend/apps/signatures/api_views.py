@@ -147,7 +147,7 @@ class CommercialSignatureGateway(Protocol):
         activity: str,
         dossier_id: UUID,
         document_id: UUID,
-        revision_id: UUID,
+        revision_id: UUID | None,
         event_id: UUID | None,
     ) -> IssuedRequestDTO: ...
 
@@ -266,7 +266,6 @@ class IssueOperationalSignatureRequestView(_TitanSignAPIView):
             "activity",
             "dossier_id",
             "document_id",
-            "revision_id",
         }.issubset(payload):
             raise WireError(400, "signature_invalid_request")
         activity = payload["activity"]
@@ -274,7 +273,8 @@ class IssueOperationalSignatureRequestView(_TitanSignAPIView):
             raise WireError(400, "signature_invalid_request")
         dossier_id = _parse_uuid(payload["dossier_id"])
         document_id = _parse_uuid(payload["document_id"])
-        revision_id = _parse_uuid(payload["revision_id"])
+        raw_revision = payload.get("revision_id")
+        revision_id = None if raw_revision is None else _parse_uuid(raw_revision)
         raw_event = payload.get("event_id")
         event_id = None if raw_event is None else _parse_uuid(raw_event)
         issued = gateway.issue_request(

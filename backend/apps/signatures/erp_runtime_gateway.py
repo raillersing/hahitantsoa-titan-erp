@@ -42,8 +42,10 @@ from apps.signatures.employee_capture_http import CaptureChallengeResponse
 from apps.signatures.erp_sync_adapter import (
     DjangoCommercialSignatureGateway,
     _default_erp_sync_provenance_resolver,
+    _lock_document_orm,
     _lock_dossier_orm,
     _persisted_capabilities,
+    _require_dossier_write_actor,
     _require_private_document_read_actor,
     _validated_schema,
     _verify_stored_document_pdf,
@@ -450,20 +452,36 @@ class LazyERPCommercialSignatureGateway:
     def dossier_context(
         self, *, actor: object, activity: str, dossier_id: UUID
     ) -> dict[str, object]:
-        """Resolve authoritative server signature context for a Titan or Hahitantsoa dossier."""
+        """Read-only server signature context with object-level RBAC (zero locks/writes)."""
         from apps.documents.models import DocumentInstance
+        from apps.hahitantsoa.models import HahitantsoaEventDraft
         from apps.logistics.models import LogisticsEvent
+        from apps.reservations.models import ReservationDraft
+        from apps.signatures.erp_sync_bridge import load_dossier_evidence_history
         from apps.signatures.models import SignatureParticipant, SignatureRequest
 
         actor_pk, caps = _persisted_capabilities(actor)
         _require_private_document_read_actor(actor)
-        schema, tenant_id, gw = self._build_gateway(actor_pk=actor_pk)
+        has_commercial_or_finance = bool(
+            caps.get("canSensitiveWrite") or caps.get("canManageFinance")
+        )
+        allowed_doc_types = (
+            _SIGNABLE_DOCUMENT_TYPES
+            if has_commercial_or_finance
+            else ("delivery_note", "return_note")
+        )
+        schema = _runtime_schema()
+        tenant_id = _runtime_tenant_id()
         try:
             with transaction.atomic(using=self._using):
                 with _titansign_search_path(schema=schema, using=self._using):
-                    draft = _lock_dossier_orm(
-                        activity=activity, dossier_id=dossier_id, using=self._using
-                    )
+                    model = ReservationDraft if activity == "titan" else HahitantsoaEventDraft
+                    if (
+                        not model.objects.using(self._using)
+                        .filter(pk=dossier_id, is_deleted=False)
+                        .exists()
+                    ):
+                        raise SignatureLifecycleError("signature_operational_target_invalid")
                     owner_filter = (
                         {
                             "reservation_draft_id": dossier_id,
@@ -481,11 +499,10 @@ class LazyERPCommercialSignatureGateway:
                             **owner_filter,
                             voided_at__isnull=True,
                             status__in=("generated", "issued"),
-                            document_type__in=_SIGNABLE_DOCUMENT_TYPES,
+                            document_type__in=allowed_doc_types,
                         )
                         .order_by("-created_at", "-id")
                     )
-                    # Prefer contract / amendment / logistics document that has stored PDF bytes
                     selected_doc = None
                     for candidate_doc in docs:
                         if (
@@ -511,71 +528,108 @@ class LazyERPCommercialSignatureGateway:
                                 .first()
                             )
                             event_id = ev.pk if ev is not None else None
-                        revision_id = ensure_operational_revision_for_document(
-                            schema=schema,
-                            tenant_id=tenant_id,
-                            activity=activity,
-                            draft=draft,
-                            document=selected_doc,
-                            event_id=event_id,
-                            pdf_store=self._pdf_store,
-                            using=self._using,
-                        )
-                        req = (
-                            SignatureRequest.objects.using(self._using)
-                            .filter(tenant_id=tenant_id, revision_id=revision_id)
-                            .order_by("-created_at")
-                            .first()
-                        )
-                        if req is not None:
-                            active_request_payload = {
-                                "request_id": str(req.pk),
-                                "revision_id": str(req.revision_id),
-                                "document_sha256": req.document_sha256,
-                                "policy_sha256": req.policy_sha256,
-                                "state": req.state,
-                                "expires_at": req.expires_at.astimezone(UTC).isoformat(),
-                            }
-                            parts = list(
-                                SignatureParticipant.objects.using(self._using)
-                                .filter(request=req)
-                                .order_by("position")
+                        rev_table = f'"{schema}"."titansign_operational_revision"'
+                        with connections[self._using].cursor() as cursor:
+                            cursor.execute(
+                                f"""
+                                SELECT revision_id
+                                FROM {rev_table}
+                                WHERE tenant_id = %s AND document_id = %s AND pdf_sha256 = %s
+                                """,
+                                [tenant_id, selected_doc.pk, selected_doc.pdf_content_checksum],
                             )
-                            participants_payload = [
-                                {
-                                    "participant_id": str(p.pk),
-                                    "role": p.role,
-                                    "signer_ref": p.signer_ref,
-                                    "position": p.position,
+                            rev_row = cursor.fetchone()
+                        if rev_row is not None:
+                            revision_id = rev_row[0]
+                            req = (
+                                SignatureRequest.objects.using(self._using)
+                                .filter(tenant_id=tenant_id, revision_id=revision_id)
+                                .order_by("-created_at")
+                                .first()
+                            )
+                            if req is not None:
+                                active_request_payload = {
+                                    "request_id": str(req.pk),
+                                    "revision_id": str(req.revision_id),
+                                    "document_sha256": req.document_sha256,
+                                    "policy_sha256": req.policy_sha256,
+                                    "state": req.state,
+                                    "expires_at": req.expires_at.astimezone(UTC).isoformat(),
                                 }
-                                for p in parts
-                            ]
-                            scan_table = f'"{schema}"."titansign_paper_scan_submission"'
-                            with connections[self._using].cursor() as cursor:
-                                cursor.execute(
-                                    f"""
-                                    SELECT scan_id, scan_sha256, scan_size_bytes,
-                                           review_status, uploader_actor_id
-                                    FROM {scan_table}
-                                    WHERE tenant_id = %s AND request_id = %s
-                                    ORDER BY created_at DESC
-                                    LIMIT 1
-                                    """,
-                                    [tenant_id, req.pk],
+                                parts = list(
+                                    SignatureParticipant.objects.using(self._using)
+                                    .filter(request=req)
+                                    .order_by("position")
                                 )
-                                srow = cursor.fetchone()
-                            if srow is not None:
-                                pending_scan_payload = {
-                                    "scan_id": str(srow[0]),
-                                    "scan_sha256": srow[1],
-                                    "scan_size_bytes": srow[2],
-                                    "status": srow[3],
-                                    "uploaded_by_current_actor": srow[4] == actor_pk,
-                                }
+                                participants_payload = [
+                                    {
+                                        "participant_id": str(p.pk),
+                                        "role": p.role,
+                                        "signer_ref": p.signer_ref,
+                                        "position": p.position,
+                                    }
+                                    for p in parts
+                                ]
+                                scan_table = f'"{schema}"."titansign_paper_scan_submission"'
+                                with connections[self._using].cursor() as cursor:
+                                    cursor.execute(
+                                        f"""
+                                        SELECT scan_id, scan_sha256, scan_size_bytes,
+                                               review_status, uploader_actor_id
+                                        FROM {scan_table}
+                                        WHERE tenant_id = %s AND request_id = %s
+                                        ORDER BY created_at DESC
+                                        LIMIT 1
+                                        """,
+                                        [tenant_id, req.pk],
+                                    )
+                                    srow = cursor.fetchone()
+                                if srow is not None:
+                                    pending_scan_payload = {
+                                        "scan_id": str(srow[0]),
+                                        "scan_sha256": srow[1],
+                                        "scan_size_bytes": srow[2],
+                                        "status": srow[3],
+                                        "uploaded_by_current_actor": srow[4] == actor_pk,
+                                    }
 
-                    history = gw.dossier_history(
-                        actor=actor, activity=activity, dossier_id=dossier_id
+                    raw_entries = load_dossier_evidence_history(
+                        schema=schema,
+                        tenant_id=tenant_id,
+                        activity=activity,
+                        dossier_id=dossier_id,
+                        using=self._using,
                     )
+                    if not has_commercial_or_finance:
+                        logistics_templates = frozenset(
+                            {
+                                "titan.delivery_note.v1",
+                                "hahitantsoa.delivery_note.v1",
+                                "shared.return_note.v1",
+                            }
+                        )
+                        raw_entries = [
+                            e for e in raw_entries if e.template_key in logistics_templates
+                        ]
+                    history = [
+                        {
+                            "outbox_event_id": str(e.outbox_event_id),
+                            "activity": e.activity,
+                            "dossier_id": str(e.dossier_id),
+                            "document_id": str(e.document_id),
+                            "revision_id": str(e.revision_id),
+                            "event_id": str(e.event_id) if e.event_id else None,
+                            "template_key": e.template_key,
+                            "request_id": str(e.request_id),
+                            "original_pdf_sha256": e.original_pdf_sha256,
+                            "signed_pdf_sha256": e.signed_pdf_sha256,
+                            "projection_status": e.projection_status.value,
+                            "created_at": e.created_at.astimezone(UTC).isoformat()
+                            if hasattr(e.created_at, "astimezone")
+                            else str(e.created_at),
+                        }
+                        for e in raw_entries
+                    ]
                     return {
                         "activity": activity,
                         "dossier_id": str(dossier_id),
@@ -609,20 +663,49 @@ class LazyERPCommercialSignatureGateway:
         activity: str,
         dossier_id: UUID,
         document_id: UUID,
-        revision_id: UUID,
+        revision_id: UUID | None,
         event_id: UUID | None,
     ) -> IssuedRequestDTO:
         actor_pk, _ = _persisted_capabilities(actor)
-        schema, _, gw = self._build_gateway(actor_pk=actor_pk)
-        with _titansign_search_path(schema=schema, using=self._using):
-            return gw.issue_request(
-                actor=actor,
-                activity=activity,
-                dossier_id=dossier_id,
-                document_id=document_id,
-                revision_id=revision_id,
-                event_id=event_id,
-            )
+        schema, tenant_id, gw = self._build_gateway(actor_pk=actor_pk)
+        with transaction.atomic(using=self._using):
+            with _titansign_search_path(schema=schema, using=self._using):
+                resolved_revision_id = revision_id
+                if resolved_revision_id is None:
+                    if getattr(settings, "TITANSIGN_OPERATIONAL_FREEZE_ENABLED", False) is not True:
+                        raise SignatureLifecycleError("signature_erp_sync_provenance_unavailable")
+                    draft = _lock_dossier_orm(
+                        activity=activity, dossier_id=dossier_id, using=self._using
+                    )
+                    doc = _lock_document_orm(
+                        activity=activity,
+                        dossier_id=dossier_id,
+                        document_id=document_id,
+                        using=self._using,
+                    )
+                    _require_dossier_write_actor(actor, document_type=doc.document_type)
+                    if doc.valid_until is not None and doc.valid_until.astimezone(
+                        UTC
+                    ) <= timezone.now().astimezone(UTC):
+                        raise SignatureLifecycleError("signature_revision_obsolete")
+                    resolved_revision_id = ensure_operational_revision_for_document(
+                        schema=schema,
+                        tenant_id=tenant_id,
+                        activity=activity,
+                        draft=draft,
+                        document=doc,
+                        event_id=event_id,
+                        pdf_store=self._pdf_store,
+                        using=self._using,
+                    )
+                return gw.issue_request(
+                    actor=actor,
+                    activity=activity,
+                    dossier_id=dossier_id,
+                    document_id=document_id,
+                    revision_id=resolved_revision_id,
+                    event_id=event_id,
+                )
 
     def invalidate_obsolete(
         self,
@@ -796,28 +879,52 @@ class LazyERPEmployeeCaptureGateway:
         token: str,
         idempotency_key: UUID,
     ) -> UUID:
-        from apps.signatures.models import SignatureSession
+        from apps.signatures.models import SignatureParticipant, SignatureRequest, SignatureSession
         from apps.signatures.native_visual_record import stage_native_visual_record
 
         schema = _runtime_schema()
         tenant_id = _runtime_tenant_id()
-        key_seed = getattr(settings, "TITANSIGN_EVIDENCE_WRAPPING_KEY", "") or settings.SECRET_KEY
+        key_seed = getattr(settings, "TITANSIGN_EVIDENCE_WRAPPING_KEY", "")
+        if not isinstance(key_seed, str) or len(key_seed.strip()) < 32:
+            raise SignatureLifecycleError("signature_evidence_key_unavailable")
         key_provider = _LocalDerivedEvidenceKeyProvider(secret_seed=key_seed)
         with transaction.atomic(using=self._using):
             with _titansign_search_path(schema=schema, using=self._using):
+                # Unlocked ID lookup first, then lock in canonical Core order:
+                # SignatureRequest -> SignatureParticipant -> SignatureSession (no deadlock).
+                ids = (
+                    SignatureSession.objects.using(self._using)
+                    .filter(pk=session_id)
+                    .values_list("participant__request_id", "participant_id")
+                    .first()
+                )
+                if ids is None:
+                    raise SignatureLifecycleError("signature_challenge_invalid")
+                req_id, participant_id = ids
+                req = (
+                    SignatureRequest.objects.using(self._using)
+                    .select_for_update()
+                    .filter(pk=req_id, tenant_id=tenant_id)
+                    .first()
+                )
+                if req is None:
+                    raise SignatureLifecycleError("signature_employee_access_denied")
+                participant = (
+                    SignatureParticipant.objects.using(self._using)
+                    .select_for_update()
+                    .filter(pk=participant_id, request=req)
+                    .first()
+                )
+                if participant is None:
+                    raise SignatureLifecycleError("signature_employee_access_denied")
                 session = (
                     SignatureSession.objects.using(self._using)
                     .select_for_update()
-                    .select_related("participant", "participant__request")
-                    .filter(pk=session_id)
+                    .filter(pk=session_id, participant=participant)
                     .first()
                 )
                 if session is None:
                     raise SignatureLifecycleError("signature_challenge_invalid")
-                participant = session.participant
-                req = participant.request
-                if req.tenant_id != tenant_id:
-                    raise SignatureLifecycleError("signature_employee_access_denied")
                 employee_ref = require_employee_operator(
                     actor=actor,
                     tenant_id=tenant_id,

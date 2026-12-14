@@ -20,8 +20,8 @@ export interface DossierCommercialSignatureSectionProps {
  * Fail-closed & zero-regression guarantee:
  * - When `TITANSIGN_ENABLED` is `false` (HTTP 503 or flag false), or unavailable,
  *   renders `null` so the validated commercial interface stays 100% unchanged.
- * - When enabled, resolves authoritative `document_id`, `revision_id`, `event_id`,
- *   active request, participants, and pending scan exclusively from the backend.
+ * - Resolves authoritative `document_id`, `revision_id`, `event_id`, active request,
+ *   participants, and pending scan exclusively from the read-only backend context.
  */
 export function DossierCommercialSignatureSection({
   activity,
@@ -31,7 +31,6 @@ export function DossierCommercialSignatureSection({
   const client = useMemo(() => api ?? createTitanSignApiClient(), [api]);
   const [enabled, setEnabled] = useState(false);
   const [context, setContext] = useState<DossierSignatureContext | null>(null);
-  const [contextError, setContextError] = useState<string | null>(null);
 
   const loadContext = useCallback(async () => {
     try {
@@ -41,12 +40,11 @@ export function DossierCommercialSignatureSection({
         setContext(null);
         return;
       }
-      setEnabled(true);
       if (typeof client.getDossierContext === 'function') {
         const ctx = await client.getDossierContext(activity, dossierId);
         setContext(ctx);
-        setContextError(null);
       }
+      setEnabled(true);
     } catch {
       // Fail-closed: 503 / disabled / unauthenticated keeps historical UI intact.
       setEnabled(false);
@@ -82,15 +80,7 @@ export function DossierCommercialSignatureSection({
     return null;
   }
 
-  if (contextError) {
-    return (
-      <div className="mt-6 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
-        {contextError}
-      </div>
-    );
-  }
-
-  if (!context || !context.document_id || !context.revision_id) {
+  if (!context || !context.document_id) {
     return (
       <section
         className="mt-6 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-xs text-slate-600"
@@ -129,6 +119,7 @@ export function DossierCommercialSignatureSection({
         eventId={context.event_id}
         initialActiveRequest={context.active_request}
         initialUploadedScan={initialScan}
+        onRequestIssued={loadContext}
         onAuthorizedPdfReady={handleAuthorizedPdfReady}
       />
     </div>

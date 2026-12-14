@@ -20,17 +20,34 @@ export interface CommercialSignaturePanelProps {
   activity: TitanSignActivity;
   dossierId: string;
   documentId: string;
-  revisionId: string;
+  revisionId?: string | null;
   participantId?: string;
   eventId?: string | null;
   initialActiveRequest?: IssuedSignatureRequest | null;
   initialUploadedScan?: UploadedPaperScan | null;
+  onRequestIssued?: (issued: IssuedSignatureRequest) => void | Promise<void>;
   onAuthorizedPdfReady?: (kind: 'original' | 'signed', blob: Blob, sha256: string) => void;
 }
 
 const CANVAS_WIDTH = 900;
 const CANVAS_HEIGHT = 300;
 const MAX_PDF_BYTES = 10 * 1024 * 1024;
+
+function generateIdempotencyUuidV4(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 16; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 
 /** Plug-and-play commercial signature panel (fail-closed when backend flag is OFF). */
 export function CommercialSignaturePanel({
@@ -43,6 +60,7 @@ export function CommercialSignaturePanel({
   eventId = null,
   initialActiveRequest = null,
   initialUploadedScan = null,
+  onRequestIssued,
   onAuthorizedPdfReady,
 }: CommercialSignaturePanelProps) {
   const headingId = useId();
@@ -161,13 +179,14 @@ export function CommercialSignaturePanel({
         activity,
         dossier_id: dossierId,
         document_id: documentId,
-        revision_id: revisionId,
+        revision_id: revisionId ?? null,
         event_id: eventId,
       });
       setActiveRequest(issued);
       setCaptureChallenge(null);
       setUploadedScan(null);
       setStatusMessage(`Demande ${issued.request_id} créée sur la révision courante.`);
+      await onRequestIssued?.(issued);
     } catch (err) {
       if (err instanceof TitanSignApiError && err.code === 'signature_revision_obsolete') {
         setActiveRequest(null);
@@ -210,10 +229,7 @@ export function CommercialSignaturePanel({
         sessionId: captureChallenge.session_id,
         documentSha256: captureChallenge.document_sha256,
       });
-      const idempotencyKey =
-        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-          ? crypto.randomUUID()
-          : '11111111-1111-4111-8111-111111111111';
+      const idempotencyKey = generateIdempotencyUuidV4();
       const submitted = await api.submitVisualCapture(
         captureChallenge.session_id,
         encoded,
@@ -338,7 +354,7 @@ export function CommercialSignaturePanel({
     <section aria-labelledby={headingId}>
       <h2 id={headingId}>Signature documentaire TitanSign</h2>
       <p>
-        Révision active : <code>{revisionId}</code>
+        Révision active : <code>{activeRequest?.revision_id ?? revisionId ?? 'en attente de gel'}</code>
       </p>
 
       {errorMessage ? (

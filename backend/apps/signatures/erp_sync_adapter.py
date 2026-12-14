@@ -1487,8 +1487,12 @@ class DjangoCommercialSignatureGateway:
     def dossier_history(
         self, *, actor: object, activity: str, dossier_id: UUID
     ) -> list[dict[str, object]]:
-        """Read chronological evidence history after verifying persisted actor & dossier (F05)."""
+        """Read chronological evidence history with object-level document-type RBAC (F05)."""
+        _, caps = _persisted_capabilities(actor)
         _require_private_document_read_actor(actor)
+        has_commercial_or_finance = bool(
+            caps.get("canSensitiveWrite") or caps.get("canManageFinance")
+        )
         with transaction.atomic(using=self._using):
             _lock_dossier_orm(activity=activity, dossier_id=dossier_id, using=self._using)
         entries = load_dossier_evidence_history(
@@ -1498,6 +1502,13 @@ class DjangoCommercialSignatureGateway:
             dossier_id=dossier_id,
             using=self._using,
         )
+        if not has_commercial_or_finance:
+            logistics_templates = frozenset(
+                k
+                for k, fam in _DOCUMENT_FAMILY_BY_TEMPLATE.items()
+                if fam in _LOGISTICS_DOCUMENT_TYPES
+            )
+            entries = [e for e in entries if e.template_key in logistics_templates]
         return [
             {
                 "outbox_event_id": str(e.outbox_event_id),

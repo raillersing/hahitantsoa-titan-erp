@@ -16,6 +16,7 @@ from apps.signatures.native_visual_submission import MAX_BODY_BYTES
 
 @pytest.fixture
 def transport(settings):
+    settings.TITANSIGN_ENABLED = True
     settings.TITANSIGN_EMPLOYEE_CAPTURE_ENABLED = True
     actor = SimpleNamespace(is_authenticated=True, is_active=True)
     calls = []
@@ -91,6 +92,10 @@ def test_invalid_issue_never_reaches_gateway(transport, payload):
 def test_disabled_or_unauthenticated(transport, settings):
     assert issue(transport, authenticate=False).status_code == 403
     settings.TITANSIGN_EMPLOYEE_CAPTURE_ENABLED = False
+    assert issue(transport).status_code == 503
+    settings.TITANSIGN_EMPLOYEE_CAPTURE_ENABLED = True
+    # Master kill switch TITANSIGN_ENABLED=False MUST close capture even if sub-flag is True
+    settings.TITANSIGN_ENABLED = False
     assert issue(transport).status_code == 503
     assert transport[2] == []
 

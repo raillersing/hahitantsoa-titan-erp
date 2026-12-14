@@ -154,9 +154,13 @@ try:
     reviewer = User.objects.create_user(
         username=f'rev_{suffix}', email=f'rev_{suffix}@ergon.test', password='x'
     )
+    storekeeper = User.objects.create_user(
+        username=f'stk_{suffix}', email=f'stk_{suffix}@ergon.test', password='x'
+    )
     for user, role_code in (
         (operator, CompanyRole.MANAGER),
         (reviewer, CompanyRole.OWNER_MANAGER),
+        (storekeeper, CompanyRole.STOREKEEPER),
     ):
         app_role, _ = ApplicationRole.objects.get_or_create(
             slug=role_code.value,
@@ -253,13 +257,22 @@ try:
     op_client.force_authenticate(user=operator)
     rev_client = APIClient()
     rev_client.force_authenticate(user=reviewer)
+    stk_client = APIClient()
+    stk_client.force_authenticate(user=storekeeper)
 
-    # 1. Default OFF mode: fail closed 503 on every route
+    # 1. Default OFF mode & master kill-switch: fail closed 503 on every route
     assert settings.TITANSIGN_ENABLED is False
     r_off = op_client.get('/api/v1/signatures/status/')
     assert r_off.status_code == 503 and r_off.json() == {'code': 'signature_unavailable'}
     r_ctx_off = op_client.get(f'/api/v1/signatures/dossiers/titan/{titan_draft.pk}/context/')
     assert r_ctx_off.status_code == 503
+    with override_settings(TITANSIGN_ENABLED=False, TITANSIGN_EMPLOYEE_CAPTURE_ENABLED=True):
+        r_kill = op_client.post(
+            f'/api/v1/signatures/requests/{uuid4()}/participants/{uuid4()}/capture/challenge/',
+            data=json.dumps({'document_sha256': 'a' * 64}),
+            content_type='application/json',
+        )
+        assert r_kill.status_code == 503
 
     # 2. ON mode: complete Titan + Hahitantsoa real HTTP + PostgreSQL + DEC-009 journeys
     with override_settings(
@@ -267,6 +280,7 @@ try:
         TITANSIGN_EMPLOYEE_CAPTURE_ENABLED=True,
         TITANSIGN_PAPER_SCAN_ENABLED=True,
         TITANSIGN_OPERATIONAL_FREEZE_ENABLED=True,
+        TITANSIGN_EVIDENCE_WRAPPING_KEY='ergon-test-only-wrapping-key-32bytes-0001',
     ):
         r_status = op_client.get('/api/v1/signatures/status/')
         assert r_status.status_code == 200
@@ -281,14 +295,22 @@ try:
             ('titan', titan_draft, titan_contract, titan_orig_pdf, titan_signed_pdf),
             ('hahitantsoa', hahit_draft, hahit_contract, hahit_orig_pdf, hahit_signed_pdf),
         ):
-            # Context resolves canonical frozen revision server-side
+            # Logistics-only actor must NOT see confidential commercial contract metadata
+            r_stk_ctx = stk_client.get(
+                f'/api/v1/signatures/dossiers/{activity}/{draft.pk}/context/'
+            )
+            assert r_stk_ctx.status_code == 200, r_stk_ctx.content
+            assert r_stk_ctx.json()['document_id'] is None
+            assert r_stk_ctx.json()['history'] == []
+
+            # Strictly read-only GET /context/ before issuance: revision_id is None (zero write)
             r_ctx = op_client.get(f'/api/v1/signatures/dossiers/{activity}/{draft.pk}/context/')
             assert r_ctx.status_code == 200, r_ctx.content
             ctx = r_ctx.json()
             assert ctx['document_id'] == str(doc.pk)
-            assert ctx['revision_id'] is not None
+            assert ctx['revision_id'] is None
 
-            # Issue signature request
+            # Issue signature request (freezes operational revision atomically on POST)
             r_issue = op_client.post(
                 '/api/v1/signatures/requests/issue/',
                 data=json.dumps({
@@ -302,14 +324,15 @@ try:
             assert r_issue.status_code == 201, r_issue.content
             req_id = r_issue.json()['request_id']
 
-            # Reload context -> verifies active_request & operator participant persisted
+            # Reload context -> verifies revision_id, active_request & operator participant
             r_ctx2 = op_client.get(f'/api/v1/signatures/dossiers/{activity}/{draft.pk}/context/')
             assert r_ctx2.status_code == 200
             ctx2 = r_ctx2.json()
+            assert ctx2['revision_id'] == r_issue.json()['revision_id']
             assert ctx2['active_request']['request_id'] == req_id
             op_part = next(p for p in ctx2['participants'] if p['role'] == 'operator')
 
-            # Native employee capture challenge + real visual submission staging
+            # Native employee capture challenge + fail-closed check when wrapping key missing
             r_chal = op_client.post(
                 f'/api/v1/signatures/requests/{req_id}/participants/{op_part["participant_id"]}/capture/challenge/',
                 data=json.dumps({'document_sha256': ctx['document_sha256']}),
@@ -327,6 +350,15 @@ try:
                     {'x': 0.72, 'y': 0.4},
                 ]],
             })
+            with override_settings(TITANSIGN_EVIDENCE_WRAPPING_KEY=''):
+                r_nokey = op_client.post(
+                    f'/api/v1/signatures/sessions/{chal["session_id"]}/capture/submit/',
+                    data=visual_payload,
+                    content_type='application/json',
+                    HTTP_X_TITANSIGN_CHALLENGE=chal['challenge'],
+                    HTTP_IDEMPOTENCY_KEY=str(uuid4()),
+                )
+                assert r_nokey.status_code == 503
             r_sub = op_client.post(
                 f'/api/v1/signatures/sessions/{chal["session_id"]}/capture/submit/',
                 data=visual_payload,

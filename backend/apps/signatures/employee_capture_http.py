@@ -12,7 +12,6 @@ from dataclasses import dataclass, field
 from typing import Protocol
 from uuid import UUID
 
-from django.conf import settings
 from django.core.exceptions import RequestDataTooBig
 from django.http import RawPostDataException
 from rest_framework.authentication import SessionAuthentication
@@ -21,6 +20,7 @@ from rest_framework.renderers import JSONRenderer
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.signatures.config import is_employee_capture_enabled
 from apps.signatures.lifecycle import SignatureLifecycleError
 from apps.signatures.native_visual_submission import MAX_BODY_BYTES
 
@@ -143,7 +143,7 @@ class _EmployeeCaptureView(APIView):
         return response
 
     def _require_gateway(self) -> EmployeeCaptureGateway:
-        if getattr(settings, "TITANSIGN_EMPLOYEE_CAPTURE_ENABLED", False) is not True:
+        if not is_employee_capture_enabled():
             raise WireError(503, "signature_unavailable")
         if self.gateway is None:
             raise WireError(503, "signature_unavailable")
@@ -155,6 +155,8 @@ class _EmployeeCaptureView(APIView):
         if isinstance(exc, SignatureLifecycleError):
             if exc.code in ("signature_employee_access_denied", "signature_challenge_invalid"):
                 return Response({"code": "signature_access_denied"}, status=403)
+            if exc.code == "signature_evidence_key_unavailable":
+                return Response({"code": "signature_unavailable"}, status=503)
             if exc.code in ("signature_capture_invalid", "signature_consent_required"):
                 return Response({"code": "signature_invalid_submission"}, status=400)
             return Response({"code": "signature_operation_refused"}, status=409)
