@@ -377,6 +377,9 @@ try:
             )
             assert r_chal.status_code == 201, r_chal.content
             chal = r_chal.json()
+            assert chal['consent_version'] == 'v1'
+            assert chal['consent_text']
+            assert sha256(chal['consent_text'].encode()).hexdigest() == chal['consent_sha256']
             visual_payload = json.dumps({
                 'version': 'titansign-visual-v1',
                 'session_id': chal['session_id'],
@@ -387,13 +390,22 @@ try:
                     {'x': 0.72, 'y': 0.4},
                 ]],
             })
+            r_wrong_consent = op_client.post(
+                f'/api/v1/signatures/sessions/{chal["session_id"]}/capture/submit/',
+                data=visual_payload,
+                content_type='application/json',
+                HTTP_X_TITANSIGN_CHALLENGE=chal['challenge'],
+                HTTP_X_TITANSIGN_CONSENT_SHA256='0' * 64,
+                HTTP_IDEMPOTENCY_KEY=str(uuid4()),
+            )
+            assert r_wrong_consent.status_code == 400, r_wrong_consent.content
             with override_settings(TITANSIGN_EVIDENCE_WRAPPING_KEY=''):
                 r_nokey = op_client.post(
                     f'/api/v1/signatures/sessions/{chal["session_id"]}/capture/submit/',
                     data=visual_payload,
                     content_type='application/json',
                     HTTP_X_TITANSIGN_CHALLENGE=chal['challenge'],
-                HTTP_X_TITANSIGN_CONSENT_SHA256=chal['consent_sha256'],
+                    HTTP_X_TITANSIGN_CONSENT_SHA256=chal['consent_sha256'],
                     HTTP_IDEMPOTENCY_KEY=str(uuid4()),
                 )
                 assert r_nokey.status_code == 503
