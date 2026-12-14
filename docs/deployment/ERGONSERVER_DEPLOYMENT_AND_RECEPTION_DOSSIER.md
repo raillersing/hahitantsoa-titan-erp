@@ -163,3 +163,15 @@ ErgonServer conserve les drapeaux OFF de la section 2. L'activation requiert les
 preuves R01 à R04 applicables, la CI du SHA fusionné, la recette utilisateur et
 les décisions de la section 7. Aucun déploiement de production n'est couvert par
 cette contre-revue.
+
+### Consentement de capture interne
+
+Pour la capture opérateur, la session fournit le texte, sa version et son empreinte.
+Le formulaire affiche ce texte avec une case décochée par défaut. La soumission
+est refusée si son empreinte de consentement est absente ou différente. Les deux
+deltas doivent être livrés ensemble. [Backend #1010](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1010)
+et [frontend #1012](https://github.com/raillersing/hahitantsoa-titan-erp/pull/1012).
+
+Le reçu de capture conserve une empreinte liée au consentement de l'opérateur
+authentifié. La preuve de consentement du client, la finalisation autonome et
+la reprise de la projection après redémarrage restent des critères de réception.
