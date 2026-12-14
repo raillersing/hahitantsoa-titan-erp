@@ -61,3 +61,17 @@ an isolated private `DJANGO_MEDIA_ROOT` directory (zero production data):
   - Private `MEDIA_ROOT` tar SHA-256: `255f35a1550ee2654fa8e9fee88d4465bea9c7def68a9209c7a805dc5536ff44`
   - Isolated restore into fresh DB (`restore_post0006`) + fresh `MEDIA_ROOT`: **`6.455 s`**; verified **`15`** append-only/guard triggers restored in `titansign`, ERP `DocumentInstance` row preserved, and restored PDF SHA-256 matched `b3ff7c9880d4e5a6a1a56aa9d78d5b97ea65847d8ee6c12647d5709f0a5f38fa`.
 - **Important distinction**: these timings are measured on a synthetic isolated drill dataset, **not** production RPO/RTO SLAs. Production RPO/RTO targets and off-site escrow remain subject to owner approval before G5/G7 sign-off.
+
+## Isolated 3-state in-flight recovery & outbox replay drill (LOT K — 2026-12-15)
+
+Executed on an isolated PostgreSQL 17.10 container (`postgres:17.10-bookworm`) + isolated private `MEDIA_ROOT` with `synchronous_commit = on`:
+
+- **Backup**:
+  - `pg_dump -Fc` (`public` + `titansign` `0001..0006`): **`1.758 s`**, SHA-256 `f2daf2a28ff6e5433a7acb0a47336538142f2ffb2c9e7f1276824b67817f21c2`.
+  - Private `MEDIA_ROOT` tarball: SHA-256 `6ce920081614f2ef2dd2de0ee1e335cb18621ff8f0fd1c3a72d82c0b158b5c7b`.
+- **Isolated restore into fresh DB + fresh `MEDIA_ROOT`**: **`11.364 s`**.
+- **3 in-flight states verified end-to-end after restore (`LOTK_RESTORE_ALL_3_STATES_OK`)**:
+  1. **State A (operator captured only, `PARTIALLY_SIGNED`)**: resumed after restore by client counter signing → autonomous visual PDF finalization + real ERP-SYNC projection (`contract_signed_at` set).
+  2. **State B (finalized `UNPROJECTED` before crash/snapshot)**: replayed cleanly via `python backend/manage.py process_titansign_outbox` (rebuilding and re-verifying `FinalizationBinding` + manifest + signed PDF digest) → `PROJECTED` with zero duplicate writes.
+  3. **State C (already `PROJECTED` before snapshot)**: restored private signed PDF verified byte-for-byte against persisted `signed_pdf_sha256`.
+- **Important distinction**: laboratory measurements on isolated synthetic data; production RPO/RTO targets, off-site escrow, and production KMS key escrow remain subject to human approval before G5/G7 sign-off.
