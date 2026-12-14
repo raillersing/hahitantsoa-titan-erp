@@ -276,6 +276,7 @@ try:
     assert not SignatureSession.objects.using(alias).exists()
 
     from rest_framework.test import APIRequestFactory, force_authenticate
+    settings.TITANSIGN_ENABLED = True
     settings.TITANSIGN_EMPLOYEE_CAPTURE_ENABLED = True
     factory = APIRequestFactory()
     issue_view = EmployeeSessionIssueView.as_view(gateway=gateway)
