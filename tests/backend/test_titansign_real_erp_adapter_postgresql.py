@@ -62,7 +62,6 @@ os.environ['DJANGO_SETTINGS_MODULE'] = 'config.settings'
 
 import django
 from django.conf import settings
-from django.core.management import call_command
 
 schema = 'ts_r01r03_' + uuid4().hex
 role = 'ts_r01r03_rt_' + uuid4().hex
@@ -72,6 +71,7 @@ tenant_id = uuid4()
 settings.INSTALLED_APPS = [*settings.INSTALLED_APPS, 'apps.signatures']
 settings.TITANSIGN_SCHEMA = schema
 settings.TITANSIGN_SINGLE_TENANT_ID = str(tenant_id)
+settings.PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']
 settings.DATABASES['default'].update(
     {
         'ENGINE': 'django.db.backends.postgresql',
@@ -267,24 +267,34 @@ def insert_frozen_revision(
 
 with connection.cursor() as cur:
     cur.execute(f'CREATE SCHEMA "{schema}"')
-    cur.execute(f'SET search_path TO "{schema}", public')
 
 try:
+    # Single-pass ERP baseline migration into public (avoids 14x graph rebuild & post_migrate).
+    # synchronous_commit=off applies ONLY to ERP fixture bootstrap, then is restored to ON
+    # before TitanSign migrations 0001..0006 and all durability/concurrency assertions.
     with connection.cursor() as cur:
         cur.execute('SET search_path TO public')
-    for app_label in (
-        'contenttypes', 'auth', 'sessions', 'admin',
-        'identity', 'audit', 'customers', 'finance', 'inventory',
-        'material_package', 'reservations', 'hahitantsoa', 'documents', 'logistics',
-    ):
-        call_command('migrate', app_label, verbosity=0)
+        cur.execute('SET synchronous_commit = off')
+    erp_executor = MigrationExecutor(connection)
+    erp_targets = [
+        node for node in erp_executor.loader.graph.leaf_nodes()
+        if node[0] != 'signatures'
+    ]
+    if erp_executor.migration_plan(erp_targets):
+        erp_executor.migrate(erp_targets)
 
+    # Restore full PostgreSQL commit durability before TitanSign 0001..0006 and all tests.
+    # Isolate search_path strictly to "{schema}" during signatures migration so
+    # "{schema}"."django_migrations" never collides with public.django_migrations on shared DBs.
     with connection.cursor() as cur:
-        cur.execute(f'SET search_path TO "{schema}", public')
+        cur.execute('SET synchronous_commit = on')
+        cur.execute(f'SET search_path TO "{schema}"')
     MigrationExecutor(connection).migrate([('signatures', '0006_paper_scan_submission')])
     assert MigrationExecutor(connection).migration_plan(
         [('signatures', '0006_paper_scan_submission')]
     ) == []
+    with connection.cursor() as cur:
+        cur.execute(f'SET search_path TO "{schema}", public')
 
     # Verify least-privilege role grants include 0006 titansign_paper_scan_submission
     with transaction.atomic(), connection.cursor() as cur:
@@ -1003,6 +1013,16 @@ try:
         assert exc.code == 'signature_employee_access_denied', exc.code
     else:
         raise AssertionError('F05: unprivileged cleaner accessed dossier history')
+
+    # Verify zero leaked idle-in-transaction sessions or blocking PIDs in PostgreSQL
+    with connection.cursor() as cur:
+        cur.execute(
+            "SELECT pid, state, pg_blocking_pids(pid) FROM pg_stat_activity "
+            "WHERE datname = current_database() AND pid <> pg_backend_pid() "
+            "AND (state = 'idle in transaction' OR cardinality(pg_blocking_pids(pid)) > 0)"
+        )
+        leaked = cur.fetchall()
+        assert leaked == [], f'Leaked/blocking PG sessions detected: {leaked}'
 
     print('PASS [F01-F05-R01-R03-REAL-ERP-ORM-POSTGRESQL]')
 finally:
