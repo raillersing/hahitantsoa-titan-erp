@@ -111,6 +111,7 @@ class TransactionalEmployeeCaptureGateway:
         body: bytes,
         token: str,
         idempotency_key: UUID,
+        consent_sha256: str,
     ) -> UUID:
         self._require_boundary()
         with transaction.atomic(using="default"):
@@ -121,6 +122,8 @@ class TransactionalEmployeeCaptureGateway:
                 or facts.scope.session_id != session_id
             ):
                 raise SignatureLifecycleError(_ERROR)
+            if consent_sha256 != facts.consent_text_sha256:
+                raise SignatureLifecycleError("signature_consent_required")
             # The resolver retrieves the original server-recorded consent, including
             # its timestamp, for retry; it must never invent consent from ink.
             with transaction.atomic(using=self.using, durable=True):

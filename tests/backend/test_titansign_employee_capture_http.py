@@ -51,7 +51,11 @@ def issue(transport, payload=None, *, authenticate=True, path="/candidate", **he
 
 def submit(transport, body=b"{}", **headers):
     actor, gateway, _, session, _ = transport
-    facts = {"HTTP_X_TITANSIGN_CHALLENGE": "c" * 64, "HTTP_IDEMPOTENCY_KEY": str(uuid4())}
+    facts = {
+        "HTTP_X_TITANSIGN_CHALLENGE": "c" * 64,
+        "HTTP_IDEMPOTENCY_KEY": str(uuid4()),
+        "HTTP_X_TITANSIGN_CONSENT_SHA256": "a" * 64,
+    }
     facts.update(headers)
     request = APIRequestFactory().post("/candidate", body, content_type="application/json", **facts)
     force_authenticate(request, user=actor)
@@ -121,7 +125,14 @@ def test_submission_returns_only_staged_metadata(transport):
     assert response.data == {"evidence_id": str(evidence), "state": "staged"}
     assert response["Cache-Control"] == "no-store, private"
     assert calls == [
-        dict(actor=actor, session_id=session, body=b"{}", token="c" * 64, idempotency_key=key)
+        dict(
+            actor=actor,
+            session_id=session,
+            body=b"{}",
+            token="c" * 64,
+            idempotency_key=key,
+            consent_sha256="a" * 64,
+        )
     ]
 
 
@@ -132,6 +143,8 @@ def test_submission_returns_only_staged_metadata(transport):
         {"HTTP_IDEMPOTENCY_KEY": "bad"},
         {"HTTP_IDEMPOTENCY_KEY": "00000000-0000-0000-0000-000000000000"},
         {"HTTP_CONTENT_ENCODING": "gzip"},
+        {"HTTP_X_TITANSIGN_CONSENT_SHA256": ""},
+        {"HTTP_X_TITANSIGN_CONSENT_SHA256": "refused"},
     ],
 )
 def test_invalid_submission_headers_rejected(transport, headers):

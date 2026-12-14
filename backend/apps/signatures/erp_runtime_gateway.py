@@ -873,6 +873,9 @@ class LazyERPEmployeeCaptureGateway:
                     session_id=issued.scope.session_id,
                     document_sha256=issued.scope.document_sha256,
                     challenge=issued.token,
+                    consent_text=_CONSENT_TEXT_V1,
+                    consent_version=policy.consent_version,
+                    consent_sha256=_CONSENT_TEXT_SHA256,
                 )
 
     def submit(
@@ -883,10 +886,15 @@ class LazyERPEmployeeCaptureGateway:
         body: bytes,
         token: str,
         idempotency_key: UUID,
+        consent_sha256: str,
     ) -> UUID:
         from apps.signatures.models import SignatureParticipant, SignatureRequest, SignatureSession
         from apps.signatures.native_visual_record import stage_native_visual_record
 
+        if not isinstance(consent_sha256, str) or not hmac.compare_digest(
+            consent_sha256, _CONSENT_TEXT_SHA256
+        ):
+            raise SignatureLifecycleError("signature_consent_required")
         schema = _runtime_schema()
         tenant_id = _runtime_tenant_id()
         key_seed = getattr(settings, "TITANSIGN_EVIDENCE_WRAPPING_KEY", "")

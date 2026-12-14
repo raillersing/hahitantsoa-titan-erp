@@ -33,6 +33,9 @@ class CaptureChallengeResponse:
     session_id: UUID
     document_sha256: str
     challenge: str = field(repr=False)
+    consent_text: str | None = None
+    consent_version: str | None = None
+    consent_sha256: str | None = None
 
 
 class EmployeeCaptureGateway(Protocol):
@@ -48,6 +51,7 @@ class EmployeeCaptureGateway(Protocol):
         body: bytes,
         token: str,
         idempotency_key: UUID,
+        consent_sha256: str,
     ) -> UUID: ...
 
 
@@ -187,6 +191,15 @@ class EmployeeSessionIssueView(_EmployeeCaptureView):
                 "session_id": str(issued.session_id),
                 "document_sha256": issued.document_sha256,
                 "challenge": issued.challenge,
+                **(
+                    {
+                        "consent_text": issued.consent_text,
+                        "consent_version": issued.consent_version,
+                        "consent_sha256": issued.consent_sha256,
+                    }
+                    if issued.consent_text is not None
+                    else {}
+                ),
             },
             status=201,
         )
@@ -198,6 +211,9 @@ class EmployeeVisualSubmitView(_EmployeeCaptureView):
         if not _uuid(session_id):
             raise WireError(400, "signature_invalid_request")
         token, key = _submission_headers(request)
+        consent_sha256 = request.META.get("HTTP_X_TITANSIGN_CONSENT_SHA256")
+        if not _digest(consent_sha256):
+            raise WireError(400, "signature_invalid_submission")
         body = _bounded_body(request, maximum=MAX_BODY_BYTES)
         evidence_id = gateway.submit(
             actor=request.user,
@@ -205,6 +221,7 @@ class EmployeeVisualSubmitView(_EmployeeCaptureView):
             body=body,
             token=token,
             idempotency_key=key,
+            consent_sha256=consent_sha256,
         )
         if not _uuid(evidence_id):
             raise WireError(503, "signature_unavailable")

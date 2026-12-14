@@ -378,6 +378,7 @@ try:
                     data=visual_payload,
                     content_type='application/json',
                     HTTP_X_TITANSIGN_CHALLENGE=chal['challenge'],
+                HTTP_X_TITANSIGN_CONSENT_SHA256=chal['consent_sha256'],
                     HTTP_IDEMPOTENCY_KEY=str(uuid4()),
                 )
                 assert r_nokey.status_code == 503
@@ -386,6 +387,7 @@ try:
                 data=visual_payload,
                 content_type='application/json',
                 HTTP_X_TITANSIGN_CHALLENGE=chal['challenge'],
+                HTTP_X_TITANSIGN_CONSENT_SHA256=chal['consent_sha256'],
                 HTTP_IDEMPOTENCY_KEY=str(uuid4()),
             )
             assert r_sub.status_code == 200, r_sub.content

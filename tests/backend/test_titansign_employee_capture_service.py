@@ -324,6 +324,7 @@ try:
         http = factory.post(
             '/candidate', payload, content_type='application/json',
             HTTP_X_TITANSIGN_CHALLENGE=token, HTTP_IDEMPOTENCY_KEY=key,
+            HTTP_X_TITANSIGN_CONSENT_SHA256='e' * 64,
         )
         force_authenticate(http, user=user)
         return submit_view(http, session_id=session_id)
