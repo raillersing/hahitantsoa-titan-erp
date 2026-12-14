@@ -12,6 +12,7 @@ from apps.signatures.api_views import (
     AuthorizedPDFDownloadView,
     CommercialSignatureGateway,
     DossierEvidenceHistoryView,
+    DossierSignatureContextView,
     InvalidateObsoleteRequestsView,
     IssueOperationalSignatureRequestView,
     PaperScanReviewView,
@@ -65,6 +66,11 @@ def build_signature_urlpatterns(
             name="titansign-paper-scan-review",
         ),
         path(
+            "dossiers/<str:activity>/<uuid:dossier_id>/context/",
+            DossierSignatureContextView.as_view(gateway=commercial_gateway),
+            name="titansign-dossier-context",
+        ),
+        path(
             "dossiers/<str:activity>/<uuid:dossier_id>/history/",
             DossierEvidenceHistoryView.as_view(gateway=commercial_gateway),
             name="titansign-dossier-history",
@@ -80,6 +86,19 @@ def build_signature_urlpatterns(
             name="titansign-authorized-pdf-download",
         ),
     ]
+
+
+def build_erp_runtime_urlpatterns() -> list:
+    """Build URL patterns wired to the real lazy ERP-SYNC & capture gateways (OFF by default)."""
+    from apps.signatures.erp_runtime_gateway import (
+        LazyERPCommercialSignatureGateway,
+        LazyERPEmployeeCaptureGateway,
+    )
+
+    return build_signature_urlpatterns(
+        commercial_gateway=LazyERPCommercialSignatureGateway(),
+        capture_gateway=LazyERPEmployeeCaptureGateway(),
+    )
 
 
 urlpatterns = build_signature_urlpatterns()

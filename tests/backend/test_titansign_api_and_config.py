@@ -15,6 +15,7 @@ from apps.signatures.api_views import (
     AuthorizedPDFDownloadDTO,
     AuthorizedPDFDownloadView,
     DossierEvidenceHistoryView,
+    DossierSignatureContextView,
     InvalidateObsoleteRequestsView,
     IssuedRequestDTO,
     IssueOperationalSignatureRequestView,
@@ -130,6 +131,24 @@ class _FakeCommercialGateway:
     def dossier_history(self, *, actor, activity, dossier_id) -> list[dict[str, object]]:
         self._maybe_fail()
         return [{"activity": activity, "dossier_id": str(dossier_id), "status": "projected"}]
+
+    def dossier_context(self, *, actor, activity, dossier_id) -> dict[str, object]:
+        self._maybe_fail()
+        return {
+            "activity": activity,
+            "dossier_id": str(dossier_id),
+            "document_id": None,
+            "document_type": None,
+            "template_key": None,
+            "document_sha256": None,
+            "revision_id": None,
+            "event_id": None,
+            "active_request": None,
+            "participants": [],
+            "latest_paper_scan": None,
+            "history": [],
+            "capabilities": {"can_issue": True, "can_review_scan": True, "can_capture": True},
+        }
 
     def verified_pdf_metadata(self, *, actor, request_id) -> VerifiedPDFMetadataDTO:
         self._maybe_fail()
@@ -364,9 +383,18 @@ def test_api_views_happy_paths_real_pdf_upload_and_error_mappings():
         assert res_dl["X-TitanSign-PDF-SHA256"] == sha256(expected_bytes).hexdigest()
         assert res_dl.content == expected_bytes
 
-    # 8. URL pattern builder exposes expected 10 routes
+    req_ctx = factory.get(f"/api/v1/signatures/dossiers/titan/{dossier_id}/context/")
+    force_authenticate(req_ctx, user=user)
+    res_ctx = DossierSignatureContextView.as_view(gateway=gateway)(
+        req_ctx, activity="titan", dossier_id=dossier_id
+    )
+    assert res_ctx.status_code == 200
+    assert res_ctx.data["activity"] == "titan"
+    assert res_ctx.data["dossier_id"] == str(dossier_id)
+
+    # 8. URL pattern builder exposes expected 11 routes
     patterns = build_signature_urlpatterns(commercial_gateway=gateway)
-    assert len(patterns) == 10
+    assert len(patterns) == 11
     assert {p.name for p in patterns} == {
         "titansign-status",
         "titansign-issue-request",
@@ -375,6 +403,7 @@ def test_api_views_happy_paths_real_pdf_upload_and_error_mappings():
         "titansign-capture-submit",
         "titansign-paper-scan-upload",
         "titansign-paper-scan-review",
+        "titansign-dossier-context",
         "titansign-dossier-history",
         "titansign-verified-pdf",
         "titansign-authorized-pdf-download",

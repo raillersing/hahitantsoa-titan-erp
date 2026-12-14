@@ -68,7 +68,11 @@ role = 'ts_r01r03_rt_' + uuid4().hex
 tenant_id = uuid4()
 
 # Mount apps.signatures strictly inside this isolated subprocess without touching config/settings.py
-settings.INSTALLED_APPS = [*settings.INSTALLED_APPS, 'apps.signatures']
+if not any(
+    a == 'apps.signatures' or a.startswith('apps.signatures.')
+    for a in settings.INSTALLED_APPS
+):
+    settings.INSTALLED_APPS = [*settings.INSTALLED_APPS, 'apps.signatures']
 settings.TITANSIGN_SCHEMA = schema
 settings.TITANSIGN_SINGLE_TENANT_ID = str(tenant_id)
 settings.PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']

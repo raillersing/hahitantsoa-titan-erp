@@ -185,6 +185,10 @@ class CommercialSignatureGateway(Protocol):
         self, *, actor: object, activity: str, dossier_id: UUID
     ) -> list[dict[str, object]]: ...
 
+    def dossier_context(
+        self, *, actor: object, activity: str, dossier_id: UUID
+    ) -> dict[str, object]: ...
+
     def verified_pdf_metadata(
         self, *, actor: object, request_id: UUID
     ) -> VerifiedPDFMetadataDTO: ...
@@ -394,6 +398,23 @@ class PaperScanReviewView(_TitanSignAPIView):
             },
             status=200,
         )
+
+
+class DossierSignatureContextView(_TitanSignAPIView):
+    """Server-authoritative signature context for a Titan or Hahitantsoa dossier."""
+
+    http_method_names = ["get", "options"]
+
+    def get(self, request, activity: str, dossier_id: UUID):
+        gateway = self._require_gateway()
+        if activity not in {"titan", "hahitantsoa"} or not _valid_uuid(dossier_id):
+            raise WireError(400, "signature_invalid_request")
+        context = gateway.dossier_context(
+            actor=request.user,
+            activity=activity,
+            dossier_id=dossier_id,
+        )
+        return Response(context, status=200)
 
 
 class DossierEvidenceHistoryView(_TitanSignAPIView):

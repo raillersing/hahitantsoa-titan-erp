@@ -21,7 +21,10 @@ from apps.signatures.lifecycle import SignatureLifecycleError
 def test_amendment_projection_requires_exact_approved_scan(
     monkeypatch, activity, case, error_code, settings
 ):
-    settings.INSTALLED_APPS = [*settings.INSTALLED_APPS, "apps.signatures"]
+    if not any(
+        a == "apps.signatures" or a.startswith("apps.signatures.") for a in settings.INSTALLED_APPS
+    ):
+        settings.INSTALLED_APPS = [*settings.INSTALLED_APPS, "apps.signatures"]
     from apps.signatures import erp_sync_adapter
 
     draft = SimpleNamespace(pk=uuid4())
