@@ -40,6 +40,7 @@ from types import MappingProxyType
 from typing import Protocol
 from uuid import UUID, uuid5
 
+from django.core.exceptions import ObjectDoesNotExist
 from django.db import connections, transaction
 from django.utils import timezone
 
@@ -305,11 +306,9 @@ def _default_erp_sync_amendment_service(
     if receipt.activity == "titan":
         module_name = "apps.documents.contract_titan_amendment"
         fn_name = "apply_titan_approved_amendment"
-        owner_field = "reservation_draft"
     elif receipt.activity == "hahitantsoa":
         module_name = "apps.documents.contract_hahitantsoa_amendment"
         fn_name = "apply_hahitantsoa_approved_amendment"
-        owner_field = "hahitantsoa_event_draft"
     else:
         raise SignatureLifecycleError("signature_operational_target_invalid")
 
@@ -317,42 +316,44 @@ def _default_erp_sync_amendment_service(
         amendment_mod = import_module(module_name)
         apply_fn = getattr(amendment_mod, fn_name)
         doc_models = import_module("apps.documents.models")
-        proposal_model = doc_models.ContractRevisionProposal
+        binding = import_module("apps.documents.contract_revision_binding")
+        resolve_target = binding.get_bound_signature_target
         review_model = doc_models.ContractScanReview
     except ImportError, AttributeError:
         raise SignatureLifecycleError("signature_amendment_service_unavailable") from None
 
+    # The ERP amendment services and signing target use the default ERP transaction.
+    if using != "default":
+        raise SignatureLifecycleError("signature_amendment_service_unavailable")
+
     ctx = amendment_context or {}
     proposal_id = ctx.get("proposal_id")
     if proposal_id is None:
-        proposal = (
-            proposal_model.objects.using(using)
-            .filter(**{owner_field: draft, "document_instance_id": document.pk})
-            .order_by("-revision_number")
-            .first()
-        )
-        if proposal is None:
-            raise SignatureLifecycleError("signature_amendment_proposal_required")
-        proposal_id = proposal.pk
-    else:
-        if (
-            not proposal_model.objects.using(using)
-            .filter(pk=proposal_id, **{owner_field: draft})
-            .exists()
-        ):
-            raise SignatureLifecycleError("signature_amendment_proposal_required")
+        raise SignatureLifecycleError("signature_amendment_proposal_required")
 
-    review_id = ctx.get("review_id")
-    if review_id is None:
-        review = (
-            review_model.objects.using(using)
-            .filter(proposal_id=proposal_id, approved=True)
-            .order_by("-created_at")
-            .first()
+    try:
+        target = resolve_target(
+            scope=receipt.activity, dossier_id=draft.pk, proposal_id=proposal_id, actor=actor
         )
-        if review is None:
-            raise SignatureLifecycleError("signature_amendment_review_required")
-        review_id = review.pk
+    except ObjectDoesNotExist, ValueError:
+        raise SignatureLifecycleError("signature_operational_target_invalid") from None
+    if (
+        target["revision"] <= 1
+        or target["document_id"] != str(document.pk)
+        or not compare_digest(target["unsigned_pdf_sha256"], receipt.original_pdf_sha256)
+    ):
+        raise SignatureLifecycleError("signature_operational_target_invalid")
+
+    reviews = review_model.objects.using(using).filter(
+        proposal_id=proposal_id, approved=True, scan_sha256=receipt.signed_pdf_sha256
+    )
+    review_id = ctx.get("review_id")
+    if review_id is not None:
+        reviews = reviews.filter(pk=review_id)
+    review = reviews.order_by("-reviewed_at", "pk").first()
+    if review is None:
+        raise SignatureLifecycleError("signature_amendment_review_required")
+    review_id = review.pk
 
     operation_id = str(ctx.get("operation_id") or receipt.outbox_event_id)
     apply_fn(
