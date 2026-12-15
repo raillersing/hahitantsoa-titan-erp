@@ -438,6 +438,7 @@ cmd_deploy_off() {
     docker exec -u 0 \
       -e POSTGRES_USER="$ERGON_COLLECTIVE_PG_ADMIN_USER" \
       -e POSTGRES_PASSWORD="$ERGON_COLLECTIVE_PG_ADMIN_PASSWORD" \
+      -e ERGON_COLLECTIVE_PG_APP_USER="$ERGON_COLLECTIVE_PG_APP_USER" \
       "$backend_cid" sh -c 'trap "rm -f \"$1\"" EXIT; chmod 600 "$1" && python /app/deploy/collective-uat/seed_collective.py --mode seed-initial <"$1"' -- "$tmp_cont"
 
     cat >"$CREDS_FILE" <<EOF
@@ -885,6 +886,7 @@ cmd_add_tester() {
   docker exec -u 0 \
     -e POSTGRES_USER="$ERGON_COLLECTIVE_PG_ADMIN_USER" \
     -e POSTGRES_PASSWORD="$ERGON_COLLECTIVE_PG_ADMIN_PASSWORD" \
+    -e ERGON_COLLECTIVE_PG_APP_USER="$ERGON_COLLECTIVE_PG_APP_USER" \
     "$backend_cid" sh -c 'trap "rm -f \"$1\"" EXIT; chmod 600 "$1" && python /app/deploy/collective-uat/seed_collective.py --mode add-tester --username "$2" --email "$3" --first-name "$4" --last-name "$5" --role "$6" <"$1"' \
     -- "$tmp_cont" "$username" "$email" "$first_name" "$last_name" "$role"
 
