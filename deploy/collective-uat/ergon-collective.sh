@@ -43,7 +43,7 @@ SEEDED_MARKER="$CONFIG_DIR/seeded.marker"
 CERTS_DIR="$CONFIG_DIR/certs"
 BACKUPS_ROOT="${ERGON_COLLECTIVE_BACKUP_ROOT:-$CONFIG_DIR/backups}"
 
-ALLOWED_ENV_KEYS="COLLECTIVE_FQDN|COLLECTIVE_BIND_IP|COLLECTIVE_HTTPS_PORT|COLLECTIVE_ALLOWED_CIDRS|ERGON_COLLECTIVE_PG_DB|ERGON_COLLECTIVE_PG_ADMIN_USER|ERGON_COLLECTIVE_PG_APP_USER|ERGON_COLLECTIVE_DJANGO_SECRET_KEY|ERGON_COLLECTIVE_PG_ADMIN_PASSWORD|ERGON_COLLECTIVE_PG_APP_PASSWORD|ERGON_COLLECTIVE_REDIS_PASSWORD|ERGON_COLLECTIVE_TITANSIGN_TENANT_ID|ERGON_COLLECTIVE_TITANSIGN_WRAPPING_KEY|ERGON_COLLECTIVE_TITANSIGN_KEYRING_JSON|ERGON_COLLECTIVE_TITANSIGN_ACTIVE_KEY_REF|TITANSIGN_ENABLED|TITANSIGN_EMPLOYEE_CAPTURE_ENABLED|TITANSIGN_PAPER_SCAN_ENABLED|TITANSIGN_OPERATIONAL_FREEZE_ENABLED"
+ALLOWED_ENV_KEYS="COLLECTIVE_FQDN|COLLECTIVE_BIND_IP|COLLECTIVE_HTTPS_PORT|COLLECTIVE_ALLOWED_CIDRS|ERGON_COLLECTIVE_GIT_SHA|ERGON_COLLECTIVE_PG_DB|ERGON_COLLECTIVE_PG_ADMIN_USER|ERGON_COLLECTIVE_PG_APP_USER|ERGON_COLLECTIVE_DJANGO_SECRET_KEY|ERGON_COLLECTIVE_PG_ADMIN_PASSWORD|ERGON_COLLECTIVE_PG_APP_PASSWORD|ERGON_COLLECTIVE_REDIS_PASSWORD|ERGON_COLLECTIVE_TITANSIGN_TENANT_ID|ERGON_COLLECTIVE_TITANSIGN_WRAPPING_KEY|ERGON_COLLECTIVE_TITANSIGN_KEYRING_JSON|ERGON_COLLECTIVE_TITANSIGN_ACTIVE_KEY_REF|TITANSIGN_ENABLED|TITANSIGN_EMPLOYEE_CAPTURE_ENABLED|TITANSIGN_PAPER_SCAN_ENABLED|TITANSIGN_OPERATIONAL_FREEZE_ENABLED"
 
 print_usage() {
   cat <<'USAGE'
@@ -392,11 +392,13 @@ cmd_deploy_off() {
   ensure_backup_key
   verify_qualified_checkout "$APPROVED_SHA_ARG"
 
+  set_env_key ERGON_COLLECTIVE_GIT_SHA "$VERIFIED_GIT_SHA"
   set_env_key TITANSIGN_ENABLED false
   set_env_key TITANSIGN_EMPLOYEE_CAPTURE_ENABLED false
   set_env_key TITANSIGN_PAPER_SCAN_ENABLED false
   set_env_key TITANSIGN_OPERATIONAL_FREEZE_ENABLED false
   load_env_safely
+  export ERGON_COLLECTIVE_GIT_SHA="$VERIFIED_GIT_SHA"
 
   echo "[1/4] Construction des images Gunicorn + SPA statique Caddy HTTPS alignées au SHA ${VERIFIED_GIT_SHA}..."
   if [ "${ERGON_COLLECTIVE_SKIP_BUILD:-0}" != "1" ]; then
@@ -404,7 +406,11 @@ cmd_deploy_off() {
   fi
 
   echo "[2/4] Démarrage DB, Redis, migrations et services (TitanSign OFF)..."
-  dc up -d --wait
+  if [ "${ERGON_COLLECTIVE_SKIP_BUILD:-0}" = "1" ]; then
+    dc up -d --no-build --pull=never --wait
+  else
+    dc up -d --wait
+  fi
 
   if [ ! -f "$SEEDED_MARKER" ]; then
     echo "[3/4] Peuplement initial unique des données synthétiques et des 5 comptes de référence..."
@@ -815,10 +821,15 @@ cmd_update_from_main() {
   echo "[1/3] Sauvegarde cohérente quiescée obligatoire avant mise à jour (conservation des données testeurs)..."
   cmd_backup
   echo "[2/3] Reconstruction alignée au SHA ${VERIFIED_GIT_SHA} et migrations forward-only..."
+  set_env_key ERGON_COLLECTIVE_GIT_SHA "$VERIFIED_GIT_SHA"
+  load_env_safely
+  export ERGON_COLLECTIVE_GIT_SHA="$VERIFIED_GIT_SHA"
   if [ "${ERGON_COLLECTIVE_SKIP_BUILD:-0}" != "1" ]; then
     dc build --build-arg ERGON_GIT_SHA="$VERIFIED_GIT_SHA"
+    dc up -d --wait
+  else
+    dc up -d --no-build --pull=never --wait
   fi
-  dc up -d --wait
   echo "[3/3] Contrôle du rôle runtime et de la concordance SHA..."
   dc exec -T backend python /app/deploy/collective-uat/seed_collective.py --mode verify-runtime
   cmd_status
