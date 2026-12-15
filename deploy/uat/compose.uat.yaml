@@ -1,0 +1,79 @@
+services:
+  db:
+    image: postgres:17.10-bookworm
+    command:
+      - postgres
+      - -c
+      - synchronous_commit=on
+    environment:
+      POSTGRES_DB: ${ERGON_UAT_POSTGRES_DB:-ergon_uat_erp}
+      POSTGRES_USER: ${ERGON_UAT_POSTGRES_ADMIN_USER:?admin user required}
+      POSTGRES_PASSWORD: ${ERGON_UAT_POSTGRES_ADMIN_PASSWORD:?admin password required}
+    ports:
+      - "127.0.0.1:${ERGON_UAT_PG_PORT:?pg port required}:5432"
+    volumes:
+      - ergon_uat_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+    labels:
+      com.ergon.uat.managed: "true"
+      com.ergon.uat.instance: "${ERGON_UAT_INSTANCE_ID:?instance id required}"
+      com.ergon.uat.state_dir: "${ERGON_UAT_STATE_DIR:?state dir required}"
+      com.ergon.uat.repo_root: "${ERGON_UAT_REPO_ROOT:?repo root required}"
+      com.ergon.uat.role: "postgres-uat"
+    networks:
+      - ergon_uat_net
+
+  redis:
+    image: redis:7.4.9-alpine
+    environment:
+      REDIS_PASSWORD: ${ERGON_UAT_REDIS_PASSWORD:?redis password required}
+    command:
+      - sh
+      - -c
+      - redis-server --appendonly yes --requirepass "$${REDIS_PASSWORD:?redis password required}"
+    ports:
+      - "127.0.0.1:${ERGON_UAT_REDIS_PORT:?redis port required}:6379"
+    volumes:
+      - ergon_uat_redisdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$${REDIS_PASSWORD}\" redis-cli ping | grep PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 3s
+    labels:
+      com.ergon.uat.managed: "true"
+      com.ergon.uat.instance: "${ERGON_UAT_INSTANCE_ID:?instance id required}"
+      com.ergon.uat.state_dir: "${ERGON_UAT_STATE_DIR:?state dir required}"
+      com.ergon.uat.repo_root: "${ERGON_UAT_REPO_ROOT:?repo root required}"
+      com.ergon.uat.role: "redis-uat"
+    networks:
+      - ergon_uat_net
+
+volumes:
+  ergon_uat_pgdata:
+    labels:
+      com.ergon.uat.managed: "true"
+      com.ergon.uat.instance: "${ERGON_UAT_INSTANCE_ID:?instance id required}"
+      com.ergon.uat.state_dir: "${ERGON_UAT_STATE_DIR:?state dir required}"
+      com.ergon.uat.repo_root: "${ERGON_UAT_REPO_ROOT:?repo root required}"
+  ergon_uat_redisdata:
+    labels:
+      com.ergon.uat.managed: "true"
+      com.ergon.uat.instance: "${ERGON_UAT_INSTANCE_ID:?instance id required}"
+      com.ergon.uat.state_dir: "${ERGON_UAT_STATE_DIR:?state dir required}"
+      com.ergon.uat.repo_root: "${ERGON_UAT_REPO_ROOT:?repo root required}"
+
+networks:
+  ergon_uat_net:
+    driver: bridge
+    labels:
+      com.ergon.uat.managed: "true"
+      com.ergon.uat.instance: "${ERGON_UAT_INSTANCE_ID:?instance id required}"
+      com.ergon.uat.state_dir: "${ERGON_UAT_STATE_DIR:?state dir required}"
+      com.ergon.uat.repo_root: "${ERGON_UAT_REPO_ROOT:?repo root required}"
