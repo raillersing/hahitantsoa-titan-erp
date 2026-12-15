@@ -435,7 +435,7 @@ cmd_deploy_off() {
     tmp_cont="/tmp/ergon_seed_$(openssl rand -hex 6).json"
     docker cp "$tmp_host" "${backend_cid}:${tmp_cont}"
     rm -f "$tmp_host"
-    docker exec \
+    docker exec -u 0 \
       -e POSTGRES_USER="$ERGON_COLLECTIVE_PG_ADMIN_USER" \
       -e POSTGRES_PASSWORD="$ERGON_COLLECTIVE_PG_ADMIN_PASSWORD" \
       "$backend_cid" sh -c 'trap "rm -f \"$1\"" EXIT; chmod 600 "$1" && python /app/deploy/collective-uat/seed_collective.py --mode seed-initial <"$1"' -- "$tmp_cont"
@@ -781,6 +781,7 @@ PY
   backend_img="$(docker inspect --format '{{.Config.Image}}' "$(dc ps -q backend 2>/dev/null || dc ps -aq migrate | head -n 1)")"
   internal_net="${COMPOSE_PROJECT}_collective_internal"
   verify_cid="$(docker create \
+    --user 0 \
     --network "$internal_net" \
     -e ERGON_COLLECTIVE_ISOLATED=1 \
     -e DJANGO_SETTINGS_MODULE=config.settings \
@@ -881,7 +882,7 @@ cmd_add_tester() {
   tmp_cont="/tmp/ergon_tester_$(openssl rand -hex 6).json"
   docker cp "$tmp_host" "${backend_cid}:${tmp_cont}"
   rm -f "$tmp_host"
-  docker exec \
+  docker exec -u 0 \
     -e POSTGRES_USER="$ERGON_COLLECTIVE_PG_ADMIN_USER" \
     -e POSTGRES_PASSWORD="$ERGON_COLLECTIVE_PG_ADMIN_PASSWORD" \
     "$backend_cid" sh -c 'trap "rm -f \"$1\"" EXIT; chmod 600 "$1" && python /app/deploy/collective-uat/seed_collective.py --mode add-tester --username "$2" --email "$3" --first-name "$4" --last-name "$5" --role "$6" <"$1"' \
