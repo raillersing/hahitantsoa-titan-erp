@@ -191,8 +191,8 @@ export default function CommercialActivityCalendar() {
   const reportDocs = docs !== null && validRange;
   const reportPayments = payments !== null && validRange;
 
-  return <section aria-labelledby="dashboard-commercial-statistics" className="mb-6 rounded-2xl border border-slate-200 bg-white p-5">
-    <h3 id="dashboard-commercial-statistics" className="text-lg font-bold text-slate-900">Statistiques commerciales et financières</h3>
+  return <section aria-labelledby="dashboard-commercial-statistics" className="mb-6 rounded-2xl border border-slate-200 border-t-4 border-t-emerald-600 bg-white p-5 shadow-sm">
+    <h3 id="dashboard-commercial-statistics" className="text-xl font-bold tracking-tight text-slate-950"><i aria-hidden="true" className="fas fa-chart-column mr-2 text-emerald-700" />Statistiques commerciales et financières</h3>
     <div className="mt-4 space-y-4">
       <div className="flex flex-wrap gap-3">
         <label className="text-sm">Période <select aria-label="Période statistique" value={rangeMode} onChange={(e) => { setRangeMode(e.target.value as typeof rangeMode); setSelected(null); }} className="rounded border p-2"><option value="week">7 derniers jours</option><option value="month">Mois</option><option value="custom">Personnalisée</option></select></label>
@@ -208,16 +208,46 @@ export default function CommercialActivityCalendar() {
         {(!docs || !payments || !invoiceDocs || !requestsAvailable || !signedAvailable || !confirmedAvailable || !expiredAvailable) && <p className="text-sm text-amber-700" role="alert">Certaines données sont indisponibles. Les indicateurs concernés ne sont pas calculés.</p>}
         {!validRange && <p role="alert" className="text-sm text-rose-700">Choisissez une période valide : la date de début doit précéder ou égaler la date de fin.</p>}
         {validRange && <p className="text-sm font-medium">Statistiques du {rangeStart} au {rangeEnd} inclus.</p>}
-        <div className="grid grid-cols-2 gap-2 text-sm md:grid-cols-4">
-          <div>Demandes enregistrées <strong className="block">{requestsAvailable && validRange ? requestTotal : "—"}</strong></div>
-          <div>Proformas émis <strong className="block">{reportDocs ? totals.proformas : "—"}</strong></div>
-          <div>Proformas : validité dépassée <strong className="block">{expiredAvailable && validRange ? countInRange(expiredDays) : "—"}</strong></div>
-          <div>Contrats signés <strong className="block">{signedAvailable && validRange ? countInRange(signedDays) : "—"}</strong></div>
-          <div>Réservations confirmées <strong className="block">{confirmedAvailable && validRange ? countInRange(confirmedDays) : "—"}</strong></div>
-          <div>Factures finales PDF émises <strong className="block">{invoiceDocs !== null && validRange ? invoiceTotal : "—"}</strong></div>
-          <div>Transactions validées <strong className="block">{reportPayments ? totals.transactions : "—"}</strong></div>
-          <div>Encaissements bruts <strong className="block">{reportPayments ? money(totals.received) : "—"}</strong></div>
-          <div>Remboursements <strong className="block">{reportPayments ? money(totals.refunds) : "—"}</strong></div>
+        <div className="grid gap-3 xl:grid-cols-2">
+          {[
+            {
+              heading: "Activité commerciale",
+              panel: "border-indigo-200 bg-indigo-50/70",
+              valueClass: "text-indigo-950",
+              icon: "fa-file-lines text-indigo-700",
+              metrics: [
+                ["Demandes enregistrées", requestsAvailable && validRange ? requestTotal : "—"],
+                ["Proformas émis", reportDocs ? totals.proformas : "—"],
+                ["Proformas : validité dépassée", expiredAvailable && validRange ? countInRange(expiredDays) : "—"],
+                ["Contrats signés", signedAvailable && validRange ? countInRange(signedDays) : "—"],
+                ["Réservations confirmées", confirmedAvailable && validRange ? countInRange(confirmedDays) : "—"],
+              ],
+            },
+            {
+              heading: "Flux financiers",
+              panel: "border-emerald-200 bg-emerald-50/70",
+              valueClass: "text-emerald-950",
+              icon: "fa-wallet text-emerald-700",
+              metrics: [
+                ["Factures finales PDF émises", invoiceDocs !== null && validRange ? invoiceTotal : "—"],
+                ["Transactions validées", reportPayments ? totals.transactions : "—"],
+                ["Encaissements bruts", reportPayments ? money(totals.received) : "—"],
+                ["Remboursements", reportPayments ? money(totals.refunds) : "—"],
+              ],
+            },
+          ].map(({ heading, panel, valueClass, icon, metrics }) => (
+            <section key={heading} className={`min-w-0 rounded-xl border p-3 sm:p-4 ${panel}`}>
+              <h4 className="mb-3 text-sm font-bold text-slate-900"><i aria-hidden="true" className={`fas mr-2 ${icon}`} />{heading}</h4>
+              <dl className="grid grid-cols-2 gap-2">
+                {metrics.map(([label, value]) => (
+                  <div key={label} className="min-w-0 rounded-lg border border-white bg-white/80 p-2.5">
+                    <dt className="text-xs font-medium text-slate-700">{label}</dt>
+                    <dd className={`mt-1 break-words text-base font-bold tabular-nums sm:text-lg ${valueClass}`}>{value}</dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
+          ))}
         </div>
         <details className="rounded-lg border border-slate-200 p-3">
           <summary className="cursor-pointer font-medium text-slate-700">Détail par jour</summary>

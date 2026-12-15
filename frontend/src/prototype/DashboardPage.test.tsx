@@ -118,7 +118,7 @@ describe("DashboardPage", () => {
     expect(within(agenda).getByRole("button", { name: "Agenda du 2026-08-30" })).toHaveAttribute("aria-pressed", "true");
     fireEvent.click(within(agenda).getByRole("button", { name: "Agenda du 2026-09-05" }));
     expect(within(agenda).queryByText("Demande non confirmée")).not.toBeInTheDocument();
-    const entry = within(within(agenda).getByRole("list")).getByRole("button", { name: /Rakoto/ });
+    const entry = within(within(agenda).getByRole("list", { name: "Programme de la journée sélectionnée" })).getByRole("button", { name: /Rakoto/ });
     fireEvent.click(entry);
     expect(onNavigate).toHaveBeenCalledWith("reservation-detail", "titan:draft-1");
   });
