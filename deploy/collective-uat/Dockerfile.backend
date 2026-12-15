@@ -1,0 +1,44 @@
+# syntax=docker/dockerfile:1.7
+# Ergon ERP — Private Collective Reception Backend Image (Gunicorn, non-root).
+# NEVER uses Django runserver. Build context is the repository root.
+
+FROM python:3.14-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        libpango-1.0-0 \
+        libpangocairo-1.0-0 \
+        libgdk-pixbuf-2.0-0 \
+        libcairo2 \
+        libffi-dev \
+        libglib2.0-0 \
+        shared-mime-info \
+        postgresql-client \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 ergon \
+    && useradd --uid 10001 --gid 10001 --shell /usr/sbin/nologin --create-home ergon
+
+COPY pyproject.toml /app/
+COPY backend/config/ /app/backend/config/
+
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python -m pip install --upgrade pip \
+    && python -m pip install .
+
+COPY backend/ /app/backend/
+COPY deploy/collective-uat/seed_collective.py /app/deploy/collective-uat/seed_collective.py
+
+RUN mkdir -p /var/lib/ergon/media /var/lib/ergon/staticfiles \
+    && chown -R ergon:ergon /app /var/lib/ergon \
+    && chmod 700 /var/lib/ergon/media
+
+USER ergon
+
+EXPOSE 8000
+
+CMD ["gunicorn", "--chdir", "/app/backend", "--bind", "0.0.0.0:8000", "--workers", "4", "--timeout", "120", "--access-logfile", "-", "--error-logfile", "-", "config.wsgi:application"]
