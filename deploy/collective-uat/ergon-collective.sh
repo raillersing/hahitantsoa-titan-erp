@@ -700,11 +700,12 @@ cmd_restore_verify() {
   fi
 
   cleanup_verify() {
-    local db_to_drop="$1" work_to_remove="$2"
+    local db_to_drop="$1" work_to_remove="$2" cleanup_rc=0
     dc exec -T -e PGPASSWORD="$ERGON_COLLECTIVE_PG_ADMIN_PASSWORD" db \
       psql -U "$ERGON_COLLECTIVE_PG_ADMIN_USER" -d postgres \
-      -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS \"${db_to_drop}\";" >/dev/null
-    rm -rf -- "$work_to_remove"
+      -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS \"${db_to_drop}\";" >/dev/null || cleanup_rc=$?
+    rm -rf -- "$work_to_remove" || cleanup_rc=$?
+    return "$cleanup_rc"
   }
   local cleanup_command
   printf -v cleanup_command 'cleanup_verify %q %q' "$verify_db" "$verify_work"
@@ -829,7 +830,14 @@ PY
     -e TITANSIGN_EVIDENCE_ACTIVE_KEY_REF="$bk_active" \
     --entrypoint sh \
     "$backend_img" -c 'python /app/deploy/collective-uat/seed_collective.py --mode verify-restore --restored-media-dir /tmp/restored-media </tmp/manifest.json')"
-  trap "docker rm -f $verify_cid >/dev/null 2>&1 || true; $cleanup_command" EXIT
+  remove_verify_helper() {
+    local cid="$1"
+    if [ "$(docker inspect --format '{{.State.Running}}' "$cid")" = true ]; then
+      docker stop "$cid" >/dev/null
+    fi
+    docker rm "$cid" >/dev/null
+  }
+  trap "remove_verify_helper $verify_cid || true; $cleanup_command" EXIT
   printf '%s\n' "$manifest_json" >"$verify_work/manifest.json"
   docker cp "$verify_media" "${verify_cid}:/tmp/restored-media"
   docker cp "$verify_work/manifest.json" "${verify_cid}:/tmp/manifest.json"
@@ -837,7 +845,7 @@ PY
   docker start -a "$verify_cid" || start_rc=$?
   verify_rc="$(docker inspect --format '{{.State.ExitCode}}' "$verify_cid")"
   if [ "$start_rc" != 0 ] && [ "$verify_rc" = 0 ]; then verify_rc="$start_rc"; fi
-  docker rm -f "$verify_cid" >/dev/null 2>&1 || true
+  remove_verify_helper "$verify_cid"
   trap "$cleanup_command" EXIT
   if [ "$verify_rc" != "0" ]; then
     echo "ERROR: verify-restore a échoué (exit=$verify_rc)." >&2
