@@ -134,6 +134,17 @@ financial, concurrency, CI, or release-blocking failure: stop and correct it imm
 - `main` is validated after merge. The validation must be SHA-bound to the exact HEAD SHA of current main. Relying on the latest main CI run conclusion without HEAD SHA matching is a gate violation.
 - `main` CI is green after merge (the run matching current main HEAD SHA must be SUCCESS).
 - Human merge remains mandatory unless explicitly authorized.
+- For a repository with one human owner, the GitHub numeric approval threshold on
+  `main` may be zero. The technical review remains mandatory and must be
+  performed by a reviewer distinct from the implementer. Record the reviewer,
+  exact reviewed HEAD, verdict, and disposition of findings in the PR or its
+  linked qualification evidence. A new implementation commit invalidates the
+  prior verdict until its delta has been reviewed.
+- The owner must authorize the merge of the exact qualified candidate. Record
+  the owner's decision and the candidate SHA before invoking the finalizer.
+  Repository credentials alone do not constitute authorization. Any additional
+  GitHub requirements, including approval of the most recent push when enabled,
+  must be satisfied through the normal PR process.
 - When Codex is explicitly authorized to merge, it must use
   `scripts/dev/erp-pr-finalize-from-root` or an equivalent logged root-`main` command.
 - PR check status validation: required checks are verified via `gh pr checks` first. If
