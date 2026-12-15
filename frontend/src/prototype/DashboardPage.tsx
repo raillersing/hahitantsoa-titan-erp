@@ -49,43 +49,6 @@ function formatDateFr(iso: string): string {
   }
 }
 
-/** Build the rolling 7-day window ending today (oldest first). */
-function lastSevenDays(today = new Date()): Date[] {
-  const days: Date[] = [];
-  for (let offset = 6; offset >= 0; offset -= 1) {
-    const day = new Date(today);
-    day.setDate(day.getDate() - offset);
-    day.setHours(0, 0, 0, 0);
-    days.push(day);
-  }
-  return days;
-}
-
-function isSameDay(a: Date, b: Date): boolean {
-  return (
-    a.getFullYear() === b.getFullYear() &&
-    a.getMonth() === b.getMonth() &&
-    a.getDate() === b.getDate()
-  );
-}
-
-/** Count how many ISO timestamps fall on each day of the window. */
-function countByDay(isoDates: string[], days: Date[]): number[] {
-  const counts = days.map(() => 0);
-  for (const iso of isoDates) {
-    const date = new Date(iso);
-    if (Number.isNaN(date.getTime())) continue;
-    const index = days.findIndex((day) => isSameDay(date, day));
-    if (index >= 0) counts[index] += 1;
-  }
-  return counts;
-}
-
-function dayLabel(day: Date, today: Date): string {
-  if (isSameDay(day, today)) return "Auj.";
-  return day.toLocaleDateString("fr-FR", { weekday: "short", day: "numeric" });
-}
-
 /** Determine severity icon class for a notification. */
 function notificationIconClass(severity: string): string {
   switch (severity) {
@@ -233,22 +196,6 @@ export default function DashboardPage({ onNavigate, canSensitiveWrite = false }:
     return sum + (isNaN(bal) ? 0 : bal);
   }, 0);
 
-  // Real 7-day activity: dossiers created per day, split Titan / Hahitantsoa
-  const today = new Date();
-  const activityDays = lastSevenDays(today);
-  const titanActivity = countByDay(
-    drafts.filter((d) => d.status !== "cancelled").map((d) => d.created_at),
-    activityDays,
-  );
-  const hahActivity = countByDay(
-    eventDrafts.map((d) => d.created_at),
-    activityDays,
-  );
-  const activityMax = Math.max(1, ...titanActivity, ...hahActivity);
-  const activityTotal =
-    titanActivity.reduce((sum, count) => sum + count, 0) +
-    hahActivity.reduce((sum, count) => sum + count, 0);
-
   // Unified recent dossiers (Titan & Hahitantsoa)
   const recentDossiers = useMemo(() => {
     const combined = [
@@ -329,7 +276,6 @@ export default function DashboardPage({ onNavigate, canSensitiveWrite = false }:
         </div>
       )}
 
-      <CommercialActivityCalendar />
 
       {/* KPI Cards */}
       <div data-tutorial="dashboard-kpi-summary" className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
@@ -447,42 +393,8 @@ export default function DashboardPage({ onNavigate, canSensitiveWrite = false }:
 
       {/* Activity chart + Alerts */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
-        <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-100 p-6">
-          <div className="flex items-center justify-between mb-6">
-            <h3 className="font-bold text-slate-800">Activité des 7 derniers jours</h3>
-            <div className="flex gap-2">
-              <span className="flex items-center gap-1 text-xs text-slate-500"><span className="w-3 h-3 rounded-full bg-hah-500"></span> Hahitantsoa</span>
-              <span className="flex items-center gap-1 text-xs text-slate-500"><span className="w-3 h-3 rounded-full bg-tit-500"></span> Titan</span>
-            </div>
-          </div>
-          {activityTotal === 0 ? (
-            <div className="h-64 flex items-center justify-center text-slate-400">
-              <div className="text-center">
-                <i className="fas fa-chart-bar text-3xl mb-3"></i>
-                <p className="text-sm">Aucune activité sur les 7 derniers jours</p>
-              </div>
-            </div>
-          ) : (
-            <div className="h-64 flex items-end justify-between gap-2">
-              {activityDays.map((day, i) => (
-                <div key={day.toISOString()} className="flex-1 flex flex-col gap-1 justify-end h-full">
-                  <div
-                    className="w-full bg-tit-500 rounded-t-lg opacity-80"
-                    style={{ height: `${(titanActivity[i] / activityMax) * 100}%` }}
-                    title={`${titanActivity[i]} réservation(s) Titan`}
-                  ></div>
-                  <div
-                    className="w-full bg-hah-500 rounded-t-lg"
-                    style={{ height: `${(hahActivity[i] / activityMax) * 100}%` }}
-                    title={`${hahActivity[i]} événement(s) Hahitantsoa`}
-                  ></div>
-                  <p className={`text-center text-xs mt-2 ${isSameDay(day, today) ? "text-slate-700 font-semibold" : "text-slate-400"}`}>
-                    {dayLabel(day, today)}
-                  </p>
-                </div>
-              ))}
-            </div>
-          )}
+        <div className="min-w-0 lg:col-span-2">
+          <CommercialActivityCalendar />
         </div>
 
         <div className="bg-white rounded-2xl border border-slate-100 p-6">

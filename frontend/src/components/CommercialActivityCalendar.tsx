@@ -120,10 +120,10 @@ export function summarizeActivity(days: Map<string, Activity>, start: string, en
 }
 
 export default function CommercialActivityCalendar() {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(true);
   const [month, setMonth] = useState(() => activityDate(new Date().toISOString())!.slice(0, 7));
   const [domain, setDomain] = useState<Domain>("all");
-  const [rangeMode, setRangeMode] = useState<"month" | "custom">("month");
+  const [rangeMode, setRangeMode] = useState<"week" | "month" | "custom">("week");
   const [fromDate, setFromDate] = useState(() => activityDate(new Date().toISOString())!);
   const [toDate, setToDate] = useState(() => activityDate(new Date().toISOString())!);
   const [selected, setSelected] = useState<string | null>(null);
@@ -176,8 +176,15 @@ export default function CommercialActivityCalendar() {
   const [year, monthNumber] = month.split("-").map(Number);
   const count = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
   const offset = (new Date(Date.UTC(year, monthNumber - 1, 1)).getUTCDay() + 6) % 7;
-  const rangeStart = rangeMode === "month" ? `${month}-01` : fromDate;
-  const rangeEnd = rangeMode === "month" ? `${month}-${String(count).padStart(2, "0")}` : toDate;
+  const today = activityDate(observedAt.toISOString())!;
+  const todayUtc = Date.parse(today + "T00:00:00Z");
+  const weekDates = Array.from({ length: 7 }, (_, index) =>
+    new Date(todayUtc - (6 - index) * 86_400_000).toISOString().slice(0, 10));
+  const isWeek = rangeMode === "week";
+  const visibleDates = isWeek ? weekDates : Array.from({ length: count }, (_, index) =>
+    `${month}-${String(index + 1).padStart(2, "0")}`);
+  const rangeStart = isWeek ? weekDates[0] : rangeMode === "month" ? `${month}-01` : fromDate;
+  const rangeEnd = isWeek ? today : rangeMode === "month" ? `${month}-${String(count).padStart(2, "0")}` : toDate;
   const validRange = Boolean(rangeStart && rangeEnd && rangeStart <= rangeEnd);
   const totals = validRange ? summarizeActivity(days, rangeStart, rangeEnd) : blank;
   const requestTotal = [...requestDays.entries()].filter(([key]) => key >= rangeStart && key <= rangeEnd).reduce((sum, [, n]) => sum + n, 0);
@@ -192,12 +199,12 @@ export default function CommercialActivityCalendar() {
     </button>
     {open && <div className="mt-4 space-y-4">
       <div className="flex flex-wrap gap-3">
-        <label className="text-sm">Période <select aria-label="Période statistique" value={rangeMode} onChange={(e) => { setRangeMode(e.target.value as "month" | "custom"); setSelected(null); }} className="rounded border p-2"><option value="month">Mois du calendrier</option><option value="custom">Personnalisée</option></select></label>
+        <label className="text-sm">Période <select aria-label="Période statistique" value={rangeMode} onChange={(e) => { setRangeMode(e.target.value as typeof rangeMode); setSelected(null); }} className="rounded border p-2"><option value="week">7 derniers jours</option><option value="month">Mois du calendrier</option><option value="custom">Personnalisée</option></select></label>
         {rangeMode === "custom" && <>
           <label className="text-sm">Du <input aria-label="Début de période" type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} className="rounded border p-2" /></label>
           <label className="text-sm">Au <input aria-label="Fin de période" type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} className="rounded border p-2" /></label>
         </>}
-        <label className="text-sm">Mois affiché <input aria-label="Mois du calendrier" type="month" value={month} onChange={(e) => { if (e.target.value) { setMonth(e.target.value); setSelected(null); } }} className="rounded border p-2" /></label>
+        {!isWeek && <label className="text-sm">Mois affiché <input aria-label="Mois du calendrier" type="month" value={month} onChange={(e) => { if (e.target.value) { setMonth(e.target.value); setSelected(null); } }} className="rounded border p-2" /></label>}
         <label className="text-sm">Volet <select value={domain} onChange={(e) => setDomain(e.target.value as Domain)} className="rounded border p-2"><option value="all">Tous</option><option value="titan">Titan</option><option value="hahitantsoa">Hahitantsoa</option></select></label>
         <button type="button" className="text-sm text-indigo-700 underline" onClick={() => setRetry((n) => n + 1)}>Actualiser</button>
       </div>
@@ -216,15 +223,14 @@ export default function CommercialActivityCalendar() {
           <div>Encaissements bruts <strong className="block">{reportPayments ? money(totals.received) : "—"}</strong></div>
           <div>Remboursements <strong className="block">{reportPayments ? money(totals.refunds) : "—"}</strong></div>
         </div>
-        <p className="text-xs text-slate-500">Détail journalier du mois affiché (indépendant de la période statistique personnalisée).</p>
+        {rangeMode === "custom" && <p className="text-xs text-slate-500">Détail journalier du mois affiché (indépendant de la période statistique personnalisée).</p>}
         <div className="grid grid-cols-7 gap-1">
-          {["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"].map((label) => <span key={label} className="text-center text-xs text-slate-500">{label}</span>)}
-          {Array.from({ length: offset }, (_, i) => <span key={`offset-${i}`} />)}
-          {Array.from({ length: count }, (_, i) => {
-            const key = `${month}-${String(i + 1).padStart(2, "0")}`;
+          {!isWeek && ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"].map((label) => <span key={label} className="text-center text-xs text-slate-500">{label}</span>)}
+          {!isWeek && Array.from({ length: offset }, (_, i) => <span key={`offset-${i}`} />)}
+          {visibleDates.map((key) => {
             const row = days.get(key) ?? blank;
             return <button type="button" key={key} aria-pressed={selected === key} aria-label={`Activité du ${key}`} onClick={() => setSelected(key)} className={`min-h-16 rounded border p-1 text-left text-xs ${selected === key ? "border-indigo-600 bg-indigo-50" : "border-slate-100"}`}>
-              <strong>{i + 1}</strong><span className="block text-slate-700">D {requestsAvailable ? requestDays.get(key) ?? 0 : "—"}</span><span className="block text-indigo-700">P {docs ? row.proformas : "—"}</span><span className="block text-emerald-700">T {payments ? row.transactions : "—"}</span><span className="block text-slate-700">F {invoiceDocs ? invoiceDays.get(key) ?? 0 : "—"}</span><span className="block text-slate-700">E {expiredAvailable ? expiredDays.get(key) ?? 0 : "—"}</span><span className="block text-slate-700">S {signedAvailable ? signedDays.get(key) ?? 0 : "—"}</span><span className="block text-slate-700">C {confirmedAvailable ? confirmedDays.get(key) ?? 0 : "—"}</span>
+              <strong>{isWeek ? key.slice(8) + "/" + key.slice(5, 7) : Number(key.slice(8))}</strong><span className="block text-slate-700">D {requestsAvailable ? requestDays.get(key) ?? 0 : "—"}</span><span className="block text-indigo-700">P {docs ? row.proformas : "—"}</span><span className="block text-emerald-700">T {payments ? row.transactions : "—"}</span><span className="block text-slate-700">F {invoiceDocs ? invoiceDays.get(key) ?? 0 : "—"}</span><span className="block text-slate-700">E {expiredAvailable ? expiredDays.get(key) ?? 0 : "—"}</span><span className="block text-slate-700">S {signedAvailable ? signedDays.get(key) ?? 0 : "—"}</span><span className="block text-slate-700">C {confirmedAvailable ? confirmedDays.get(key) ?? 0 : "—"}</span>
             </button>;
           })}
         </div>

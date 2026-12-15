@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, within } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import * as api from "../api";
@@ -9,7 +9,10 @@ import type {
 } from "../types";
 import DashboardPage from "./DashboardPage";
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 function reservationDraft(): ReservationDraft {
   return {
@@ -95,6 +98,24 @@ function mockDashboardSources() {
 }
 
 describe("DashboardPage", () => {
+  it("affiche sept jours commerciaux par défaut, même à cheval sur deux mois", async () => {
+    vi.setSystemTime(new Date("2026-09-01T22:00:00Z"));
+    mockDashboardSources();
+    vi.spyOn(api, "getDocumentInstances").mockResolvedValue([]);
+    vi.spyOn(api, "getPayments").mockResolvedValue([]);
+    vi.mocked(api.getReservationDrafts).mockResolvedValue([
+      { ...reservationDraft(), proforma_requested_at: "2026-08-26T22:00:00Z" },
+      { ...reservationDraft(), id: "older", proforma_requested_at: "2026-08-26T20:00:00Z" },
+    ]);
+
+    render(<DashboardPage onNavigate={vi.fn()} />);
+
+    expect(await screen.findAllByRole("button", { name: /^Activité du / })).toHaveLength(7);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Activité du 2026-08-27" })).toHaveTextContent("D 1"));
+    expect(screen.getByRole("button", { name: "Activité du 2026-09-02" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Activité du 2026-08-26" })).not.toBeInTheDocument();
+  });
+
   it("keeps real data visible when one secondary source is unavailable", async () => {
     mockDashboardSources();
     vi.mocked(api.getInventoryItems).mockRejectedValueOnce(new Error("Inventaire indisponible"));
