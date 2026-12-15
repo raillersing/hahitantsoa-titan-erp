@@ -4,6 +4,11 @@
  */
 
 import type { AppScope } from "../App";
+import {
+  DEFAULT_TUTORIAL_LIVE_VALUES,
+  resolveTutorialDefinition,
+  type TutorialLiveValues,
+} from "./liveValues";
 import type { TutorialDefinition } from "./types";
 import {
   CUSTOMER_TUTORIAL,
@@ -65,7 +70,7 @@ export {
 
 export const START_TUTORIAL: TutorialDefinition = {
   id: "START",
-  version: 1,
+  version: 2,
   title: "Bienvenue dans votre ERP",
   shortDescription: "Se repérer dans l'application, distinguer Titan et Hahitantsoa, comprendre la navigation et les statuts des dossiers.",
   category: "discovery",
@@ -97,7 +102,7 @@ export const START_TUTORIAL: TutorialDefinition = {
     {
       id: "start-navigation",
       title: "Retrouvez votre travail",
-      body: "Le menu latéral donne accès à vos listes de dossiers, au planning et aux clients. Les références débutent par T- pour Titan et H- pour Hahitantsoa.",
+      body: "Le menu latéral donne accès à vos listes de dossiers, au planning et aux clients. Les références métier débutent actuellement par {{titan_prefix}} pour Titan et {{hahitantsoa_prefix}} pour Hahitantsoa (l'en-tête affiche toujours la référence métier, jamais un identifiant technique brut).",
       whyExplanation: "Repérer immédiatement l'activité rattachée à chaque numéro de dossier.",
       target: "sidebar-nav-reservations",
       route: "dashboard",
@@ -107,8 +112,8 @@ export const START_TUTORIAL: TutorialDefinition = {
     {
       id: "start-statuses",
       title: "Lisez le statut avant d'agir",
-      body: "Un dossier traverse plusieurs statuts : Brouillon, Confirmé, Clos ou Annulé. Seul le statut « Confirmé » réserve définitivement les matériels et la salle.",
-      whyExplanation: "Un devis ou proforma ne bloque jamais les disponibilités pour les autres clients.",
+      body: "Un dossier traverse plusieurs statuts : Brouillon, Confirmé, Clos ou Annulé. Seul le statut « Confirmé » réserve définitivement les matériels et la salle. Sur la fiche dossier, le guidage distingue clairement un blocage métier réel, l'attente d'un collègue habilité ou un état « Confirmation en attente — vérification nécessaire » si l'information n'est pas disponible.",
+      whyExplanation: "Un devis ou proforma ne bloque jamais les disponibilités pour les autres clients, et une absence d'information ne vaut jamais confirmation possible.",
       target: "dashboard-upcoming-events",
       route: "dashboard",
       completion: "continue",
@@ -127,7 +132,7 @@ export const START_TUTORIAL: TutorialDefinition = {
     {
       id: "start-finish",
       title: "Vous pouvez revenir ici à tout moment",
-      body: "Depuis la page « Aide & Support », vous retrouverez ce centre d'apprentissage ainsi que le manuel utilisateur complet pour vous guider.",
+      body: "Depuis la page « Aide & Support », vous retrouverez ce centre d'apprentissage ainsi que le manuel utilisateur complet, tous deux synchronisés avec les paramètres actuels de l'application.",
       whyExplanation: "L'aide reste toujours disponible sans jamais effacer votre saisie en cours.",
       target: "help-tutorial-center",
       route: "help",
@@ -139,9 +144,9 @@ export const START_TUTORIAL: TutorialDefinition = {
 
 export const CONTRACT_TUTORIAL: TutorialDefinition = {
   id: "CONTRACT",
-  version: 1,
+  version: 2,
   title: "Du Proforma à la Confirmation",
-  shortDescription: "Maîtriser l'enchaînement officiel : Proforma -> Contrat officiel -> Signature obligatoire -> Versement contractuel -> Confirmation.",
+  shortDescription: "Maîtriser l'enchaînement officiel DEC-009 (Titan et Hahitantsoa) : Proforma -> Contrat officiel -> Signature obligatoire -> Versement contractuel -> Confirmation.",
   category: "daily",
   durationMinutes: 4,
   mode: "exercise",
@@ -151,7 +156,7 @@ export const CONTRACT_TUTORIAL: TutorialDefinition = {
     {
       id: "contract-proforma",
       title: "Le Proforma n'est pas un contrat",
-      body: "Le proforma (-PF) est une estimation tarifaire transmise au client. Est-ce que l'émission du proforma garantit la réservation définitive de la salle ?",
+      body: "Le proforma (-PF) est une estimation tarifaire transmise au client. Est-ce que l'émission du proforma garantit la réservation définitive de la salle ou du matériel ?",
       whyExplanation: "Tant que le contrat n'est ni signé ni validé par le versement, les créneaux restent ouverts.",
       completion: "exercise-answer",
       missingTarget: "explain",
@@ -177,8 +182,8 @@ export const CONTRACT_TUTORIAL: TutorialDefinition = {
     {
       id: "contract-validity",
       title: "Vérifiez la durée de validité",
-      body: "Le contrat officiel généré comporte une date limite de validité (paramétrable, 15 jours par défaut). Que se passe-t-il si le client signe après expiration de ce délai ?",
-      whyExplanation: "Le système protège les réservations contre les signatures tardives sur créneaux caducs.",
+      body: "Le contrat officiel généré comporte une date limite de validité (actuellement paramétrée à {{contract_validity_days}} jours pour Hahitantsoa). Selon DEC-009, cette règle s'applique aux deux volets (Titan et Hahitantsoa) : une fois expiré, le contrat bloque tout paiement, confirmation locale et marquage d'acompte.",
+      whyExplanation: "Le système protège les réservations contre les signatures et encaissements tardifs sur des créneaux caducs.",
       completion: "exercise-answer",
       missingTarget: "explain",
       exercise: {
@@ -203,8 +208,8 @@ export const CONTRACT_TUTORIAL: TutorialDefinition = {
     {
       id: "contract-signature-first",
       title: "Signature préalable obligatoire",
-      body: "Selon la décision métier DEC-009, quel est l'ordre chronologique obligatoire pour confirmer un dossier ?",
-      whyExplanation: "Aucun paiement ne peut être saisi tant que la signature n'est pas enregistrée.",
+      body: "Selon la décision métier DEC-009 (valable pour Titan comme pour Hahitantsoa), quel est l'ordre chronologique obligatoire pour confirmer un dossier ?",
+      whyExplanation: "Aucun paiement d'acompte ne peut être saisi tant que la signature d'un contrat valide n'est pas enregistrée.",
       completion: "exercise-answer",
       missingTarget: "explain",
       exercise: {
@@ -247,7 +252,7 @@ export const CONTRACT_TUTORIAL: TutorialDefinition = {
     {
       id: "contract-deposit-received",
       title: "Encaissement du versement contractuel",
-      body: "Le montant contractuel est fixé à l'Article 5 : 1 000 000 Ar (location nue) ou 1 500 000 Ar (avec logistique). Comment enregistrez-vous ce paiement ?",
+      body: "Selon les conditions en vigueur, le versement contractuel Hahitantsoa (Article 5) s'élève à {{bare_deposit_amount}} (location nue) ou {{logistics_deposit_amount}} (avec logistique), et l'acompte Titan est de {{titan_deposit_percent}} du montant du contrat. Comment enregistrez-vous ce paiement ?",
       whyExplanation: "Une référence saisie sans réception réelle constitue une anomalie financière.",
       completion: "exercise-answer",
       missingTarget: "explain",
@@ -273,15 +278,15 @@ export const CONTRACT_TUTORIAL: TutorialDefinition = {
     {
       id: "contract-revalidation",
       title: "Revalidation transactionnelle",
-      body: "Lors de la confirmation définitive, le serveur verrouille la transaction et revalide l'absence totale de conflit sur le lieu et le matériel.",
-      whyExplanation: "Cette protection empêche les surréservations concurrentes.",
+      body: "Lors de la confirmation définitive, le serveur verrouille la transaction et revalide l'absence totale de conflit sur le lieu et le matériel. Si un profil n'est pas habilité à confirmer mais que tous les prérequis sont vérifiés, l'interface indique quel collègue habilité doit agir ; en cas de blocage métier, le même motif est affiché aux équipes commerciale et comptable.",
+      whyExplanation: "Cette protection empêche les surréservations concurrentes et évite toute confusion entre un blocage métier et une habilitation manquante.",
       completion: "continue",
       missingTarget: "explain",
     },
     {
       id: "contract-summary",
       title: "Synthèse du cycle contractuel",
-      body: "Félicitations ! Vous maîtrisez désormais l'intégralité du cycle contractuel officiel de l'ERP Hahitantsoa / Titan.",
+      body: "Félicitations ! Vous maîtrisez désormais l'intégralité du cycle contractuel officiel DEC-009 de l'ERP Hahitantsoa / Titan.",
       completion: "continue",
       missingTarget: "explain",
     },
@@ -379,9 +384,9 @@ export const RECOVERY_TUTORIAL: TutorialDefinition = {
 
 export const RIGHTS_TUTORIAL: TutorialDefinition = {
   id: "RIGHTS",
-  version: 1,
+  version: 2,
   title: "Droits, Profil et Dossiers Partagés",
-  shortDescription: "Comprendre ses habilitations, le partage de dossiers entre collègues et la demande d'accès sans assimiler un refus de droit à un bug.",
+  shortDescription: "Comprendre ses habilitations, la distinction entre rôles métier et statut technique, et le partage de dossiers entre collègues.",
   category: "discovery",
   durationMinutes: 3,
   mode: "live-readonly",
@@ -391,7 +396,7 @@ export const RIGHTS_TUTORIAL: TutorialDefinition = {
     {
       id: "rights-profile",
       title: "Mon compte & profil",
-      body: "Consultez les rôles et permissions associés à votre compte dans l'en-tête et sur la page Profil.",
+      body: "Consultez les rôles et permissions associés à votre compte sur la page Profil. Votre session actuelle reflète : {{user_roles_summary}}.",
       whyExplanation: "Chaque utilisateur dispose d'un profil sécurisé issu de la session serveur.",
       target: "profile-card",
       route: "profile",
@@ -401,7 +406,7 @@ export const RIGHTS_TUTORIAL: TutorialDefinition = {
     {
       id: "rights-actions",
       title: "Mes actions autorisées",
-      body: "Vos boutons d'action (création, confirmation, paiement) s'activent uniquement si votre rôle serveur dispose de l'habilitation correspondante.",
+      body: "Vos boutons d'action (création, confirmation, paiement) s'activent uniquement si votre session serveur dispose de l'habilitation correspondante. L'ERP distingue strictement les rôles métier (Gérant, Commercial, Comptable, Logistique...), la gestion des collaborateurs (identity_admin), le statut technique (is_staff) et les capacités de plateforme. Un compte avec « Aucun rôle » reste actif en lecture de base : seul un compte suspendu ne peut plus se connecter.",
       whyExplanation: "Le frontend reflète strictement les autorisations serveur (principe du moindre privilège).",
       target: "profile-roles-section",
       route: "profile",
@@ -431,8 +436,8 @@ export const RIGHTS_TUTORIAL: TutorialDefinition = {
     {
       id: "rights-request",
       title: "Demander un accès étendu",
-      body: "Pour accéder à un module sensible (caisse, clôture, administration), adressez-vous directement à votre administrateur d'établissement.",
-      whyExplanation: "Seul l'administrateur peut faire évoluer vos rôles applicatifs.",
+      body: "Pour accéder à un module sensible (caisse, clôture, administration), adressez-vous directement à votre gérant ou administrateur d'établissement.",
+      whyExplanation: "Seul un compte habilité peut faire évoluer vos rôles applicatifs.",
       target: "help-tutorial-center",
       route: "help",
       completion: "continue",
@@ -505,7 +510,7 @@ export const SUPPORT_TUTORIAL: TutorialDefinition = {
   ],
 };
 
-export const TUTORIAL_CATALOG: readonly TutorialDefinition[] = [
+export const RAW_TUTORIAL_CATALOG: readonly TutorialDefinition[] = [
   START_TUTORIAL,
   RIGHTS_TUTORIAL,
   SUPPORT_TUTORIAL,
@@ -536,13 +541,28 @@ export const TUTORIAL_CATALOG: readonly TutorialDefinition[] = [
   SETTINGS_TUTORIAL,
 ];
 
-export function getTutorialById(id: string): TutorialDefinition | undefined {
-  return TUTORIAL_CATALOG.find((t) => t.id === id);
+export const TUTORIAL_CATALOG: readonly TutorialDefinition[] = RAW_TUTORIAL_CATALOG.map((t) =>
+  resolveTutorialDefinition(t, DEFAULT_TUTORIAL_LIVE_VALUES),
+);
+
+export function getRawTutorialById(id: string): TutorialDefinition | undefined {
+  return RAW_TUTORIAL_CATALOG.find((t) => t.id === id);
 }
 
-export function getTutorialsForScope(scope: AppScope): TutorialDefinition[] {
-  return TUTORIAL_CATALOG.filter((t) => {
+export function getTutorialById(
+  id: string,
+  values: TutorialLiveValues = DEFAULT_TUTORIAL_LIVE_VALUES,
+): TutorialDefinition | undefined {
+  const raw = getRawTutorialById(id);
+  return raw ? resolveTutorialDefinition(raw, values) : undefined;
+}
+
+export function getTutorialsForScope(
+  scope: AppScope,
+  values: TutorialLiveValues = DEFAULT_TUTORIAL_LIVE_VALUES,
+): TutorialDefinition[] {
+  return RAW_TUTORIAL_CATALOG.filter((t) => {
     if (t.associatedScopes?.includes(scope)) return true;
     return t.steps.some((s) => s.route === scope);
-  });
+  }).map((t) => resolveTutorialDefinition(t, values));
 }

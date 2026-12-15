@@ -89,7 +89,7 @@ describe("Lot T6: Advanced Domain Tutorials", () => {
       expect(tut?.steps[0].target).toBe("admin-users-table");
       expect(tut?.steps[1].target).toBe("admin-roles-matrix");
       expect(tut?.steps[2].exercise?.kind).toBe("multiple-choice");
-      expect(tut?.steps[3].target).toBe("admin-users-table");
+      expect(tut?.steps[3].target).toBe("admin-numbering-section");
     });
 
     it("defines SETTINGS module with bank profiles and commercial terms exercise", () => {
