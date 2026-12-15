@@ -40,10 +40,31 @@ TITANSIGN_EVIDENCE_KEYRING_JSON='{"ergon_local_v1":{"state":"decrypt_only","seed
 
 ## 3. Procédure de rotation planifiée (`forward-only`)
 
-1. **Séquestre préalable obligatoire** : générer la nouvelle graine `ergon_local_v2` hors dépôt (`openssl rand -hex 32`), construire le nouveau JSON conservant `ergon_local_v1` en `"decrypt_only"` avec sa graine **exactement inchangée**, puis créer et vérifier (SHA-256 + essai de déchiffrement) une archive de séquestre chiffrée hors ligne avant déploiement.
-2. **Déploiement contrôlé** : remplacer `TITANSIGN_EVIDENCE_WRAPPING_KEY` (si premier passage en multi-versions) par `TITANSIGN_EVIDENCE_KEYRING_JSON` + `TITANSIGN_EVIDENCE_ACTIVE_KEY_REF="ergon_local_v2"` dans `/etc/ergon-erp/ergon.env` (`chmod 0600`), puis redémarrer les workers Django.
-3. **Continuité des dossiers en cours** : une demande dont l'opérateur a signé sous `ergon_local_v1` avant bascule peut recevoir la capture client sous `ergon_local_v2` puis être finalisée sans erreur (`finalize_native_signature_request` déchiffre chaque enveloppe via son `key_ref` autorisé en base).
-4. **Vérification post-bascule** : confirmer la création d'une preuve `ergon_local_v2` et le déchiffrement intact d'une preuve historique `ergon_local_v1`.
+Exécuter strictement dans l'ordre suivant (aucune manipulation de clé de production dans le dépôt Git) :
+
+1. **Séquestre préalable de toutes les versions nécessaires** :
+   - Vérifier que la graine active sortante (`ergon_local_v1`) et toutes les anciennes versions `decrypt_only` déjà présentes disposent d'un séquestre chiffré hors ligne intact et vérifié (SHA-256 + test de déchiffrement en environnement isolé).
+   - Générer la nouvelle graine `ergon_local_v2` hors dépôt (`openssl rand -hex 32`), assembler le nouveau JSON conservant `ergon_local_v1` en `"decrypt_only"` avec sa graine **exactement inchangée** et `ergon_local_v2` en `"active"`.
+   - Créer et vérifier (SHA-256 + essai de déchiffrement isolé) le nouveau séquestre chiffré hors ligne contenant l'ensemble des versions (`v1` + `v2`) **avant** toute modification de l'environnement cible.
+2. **Arrêt ou drainage des anciens processus producteurs de preuves** :
+   - Mettre en maintenance / drainer les workers Django HTTP et les tâches `process_titansign_outbox` qui produisent de nouvelles enveloppes de preuves afin d'éviter toute fenêtre prolongée de configuration mixte entre workers.
+   - Si une capture est en cours entre deux étapes (opérateur signé en `v1`, client en attente), aucune perte n'est à craindre : la preuve `v1` déjà commitée reste lisible après transition.
+3. **Transition contrôlée vers la nouvelle clé active** :
+   - Mettre à jour `/etc/ergon-erp/ergon.env` (`chmod 0600`, propriétaire `root:ergon`) en vidant `TITANSIGN_EVIDENCE_WRAPPING_KEY` (un seul mode autorisé — toute double configuration échoue fail-closed) et en positionnant simultanément :
+     - `TITANSIGN_EVIDENCE_ACTIVE_KEY_REF="ergon_local_v2"`
+     - `TITANSIGN_EVIDENCE_KEYRING_JSON='{"ergon_local_v1":{"state":"decrypt_only","seed":"..."},"ergon_local_v2":{"state":"active","seed":"..."}}'`
+   - Valider la syntaxe et les contraintes fail-closed (1 seule clé `active`, pas de graine dupliquée, pas de clé JSON dupliquée, cohérence avec `TITANSIGN_EVIDENCE_ACTIVE_KEY_REF`) avant reprise du trafic.
+4. **Redémarrage avec une configuration cohérente** :
+   - Redémarrer l'ensemble des workers applicatifs Django et workers outbox avec le même `/etc/ergon-erp/ergon.env` et vérifier `/healthz/` (`200`) et `/readyz/` (`200`).
+   - Reprendre les éventuels événements en attente via `manage.py process_titansign_outbox --actor-id <id>`.
+5. **Vérification post-bascule (lecture V1 et production V2)** :
+   - Vérifier la **lecture et le déchiffrement intacts** d'au moins une preuve historique `ergon_local_v1` (sans aucune altération des lignes append-only).
+   - Vérifier la **production** d'une nouvelle preuve chiffrée sous `key_ref = "ergon_local_v2"` (sur dossier de test dédié ou premier flux contrôlé) et son déchiffrement immédiat.
+   - Confirmer la continuité d'une session en vol si applicable (opérateur en `v1` + client en `v2` → finalisation réussie).
+6. **Procédure de reprise en cas d'échec** :
+   - **Échec au démarrage (fail-closed `signature_evidence_key_unavailable`)** : aucune nouvelle preuve `v2` n'a été écrite ; restaurer immédiatement le fichier `/etc/ergon-erp/ergon.env` antérieur vérifié (conservant `v1` actif), redémarrer les workers et diagnostiquer la configuration JSON en environnement isolé.
+   - **Échec de lecture d'une preuve historique `v1` après démarrage** : ne **jamais** modifier ni ré-envelopper les lignes `titansign` ; passer temporairement `TITANSIGN_ENABLED=false` (arrêt fonctionnel immédiat), comparer la graine `ergon_local_v1` configurée contre le séquestre chiffré hors ligne vérifié, corriger la graine `v1` en conservant `v2` si des preuves `v2` ont déjà été produites, puis redémarrer et revérifier lecture `v1` + lecture/écriture `v2`.
+   - **Ne jamais supprimer une clé déjà utilisée (`v1` ou `v2`)** du keyring tant que des enveloppes référençant son `key_ref` existent en base.
 
 ---
 
