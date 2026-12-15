@@ -94,7 +94,7 @@ require_local_docker_daemon() {
 }
 
 require_tools() {
-  for bin in docker openssl realpath stat sha256sum python3 tar git; do
+  for bin in docker openssl realpath stat sha256sum python3 tar git flock; do
     if ! command -v "$bin" >/dev/null 2>&1; then
       echo "ERROR: outil requis introuvable : $bin" >&2
       exit 1
@@ -511,7 +511,7 @@ cmd_backup() {
   mkdir -m 700 -p "$BACKUPS_ROOT"
   chmod 700 "$BACKUPS_ROOT"
 
-  local ts bdir was_running="0"
+  local ts bdir was_running="0" stage_sec="" backend_cid edge_cid served_sha edge_sha
   ts="$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 3)"
   bdir="$BACKUPS_ROOT/collective-backup-$ts"
   if [ -e "$bdir" ] || [ -L "$bdir" ]; then
@@ -521,6 +521,14 @@ cmd_backup() {
   mkdir -m 700 -p "$bdir"
   chmod 700 "$bdir"
 
+  backend_cid="$(dc ps -aq backend)"
+  edge_cid="$(dc ps -aq edge)"
+  served_sha="$(docker inspect --format '{{index .Config.Labels "com.ergon.collective_uat.git_sha"}}' "$backend_cid")"
+  edge_sha="$(docker inspect --format '{{index .Config.Labels "com.ergon.collective_uat.git_sha"}}' "$edge_cid")"
+  if ! [[ "$served_sha" =~ ^[0-9a-f]{40}$ ]] || [ "$served_sha" != "$edge_sha" ]; then
+    echo "ERROR: impossible d’attribuer la sauvegarde au même SHA backend et edge." >&2
+    exit 1
+  fi
   if [ -n "$(dc ps -q --status running backend 2>/dev/null || true)" ]; then
     was_running="1"
   fi
@@ -528,10 +536,16 @@ cmd_backup() {
   resume_writers() {
     if [ "$was_running" = "1" ]; then
       echo "[quiesce] Redémarrage garanti des services applicatifs (backend, edge)..."
-      dc up -d --no-build --no-recreate --wait backend edge >/dev/null 2>&1 || dc start backend edge >/dev/null 2>&1 || true
+      dc up -d --no-build --no-recreate --wait backend edge
     fi
   }
-  trap resume_writers EXIT
+  cleanup_backup() {
+    local status=$?
+    if [ -n "$stage_sec" ]; then rm -rf -- "$stage_sec"; fi
+    resume_writers || status=1
+    exit "$status"
+  }
+  trap cleanup_backup EXIT
 
   local quiesced_at resumed_at
   quiesced_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -591,7 +605,6 @@ SELECT k, v FROM counts ORDER BY k;
   fi
 
   echo "[4/5] Chiffrement protégé des secrets, clés versionnées, références tenant et certificats de test..."
-  local stage_sec
   stage_sec="$(mktemp -d "$CONFIG_DIR/.backup-sec-XXXXXX")"
   chmod 700 "$stage_sec"
   cp -p "$ENV_FILE" "$stage_sec/collective.env"
@@ -605,14 +618,18 @@ SELECT k, v FROM counts ORDER BY k;
   if [ -d "$CERTS_DIR" ] && [ ! -L "$CERTS_DIR" ]; then
     cp -a "$CERTS_DIR" "$stage_sec/certs"
   fi
+  docker cp "$edge_cid:/data/caddy/pki/authorities/local" "$stage_sec/caddy-local-ca"
+  test -s "$stage_sec/caddy-local-ca/root.crt"
+  test -s "$stage_sec/caddy-local-ca/root.key"
+  openssl verify -CAfile "$stage_sec/caddy-local-ca/root.crt" "$stage_sec/caddy-local-ca/intermediate.crt" >/dev/null
   local secrets_sha
   secrets_sha="$(sha256sum "$stage_sec/collective.env" | awk '{print $1}')"
   tar -C "$stage_sec" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass "file:$BACKUP_KEY_FILE" -out "$bdir/secrets.tar.enc"
   chmod 600 "$bdir/secrets.tar.enc"
   rm -rf "$stage_sec"
+  stage_sec=""
 
-  local served_sha media_count
-  served_sha="$(dc run -T --rm --no-deps --entrypoint cat backend /app/BUILD_SHA 2>/dev/null || git -C "$REPO_ROOT_REAL" rev-parse HEAD 2>/dev/null || echo unknown)"
+  local media_count
   media_count="$(wc -l <"$bdir/media.sha256" | tr -d ' ')"
 
   resume_writers
@@ -629,6 +646,7 @@ SERVED_GIT_SHA=$served_sha
 SECRETS_SHA256=$secrets_sha
 SECRETS_ENCRYPTION=openssl-aes-256-cbc-pbkdf2-200000
 COUNT_MEDIA_FILES=$media_count
+CADDY_LOCAL_CA=present
 $db_counts
 EOF
   chmod 600 "$bdir/MANIFEST.env"
@@ -703,6 +721,11 @@ cmd_restore_verify() {
   if [ "$act_sec_sha" != "$exp_sec_sha" ]; then
     echo "ERROR: empreinte collective.env déchiffré divergente ($act_sec_sha != $exp_sec_sha)." >&2
     exit 1
+  fi
+
+  if grep -qx 'CADDY_LOCAL_CA=present' "$bdir/MANIFEST.env"; then
+    test -s "$verify_sec/caddy-local-ca/root.key"
+    openssl verify -CAfile "$verify_sec/caddy-local-ca/root.crt" "$verify_sec/caddy-local-ca/intermediate.crt" >/dev/null
   fi
 
   echo "[2/4] Validation anti-tar-slip, extraction isolée et contrôle SHA-256 des médias..."
@@ -911,10 +934,10 @@ cmd_status() {
   be_sha="$(dc exec -T backend cat /app/BUILD_SHA 2>/dev/null | tr -d '\r\n' || echo STOPPED)"
   fe_sha="$(dc exec -T edge cat /srv/frontend/build-meta.json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("git_sha","?"))' 2>/dev/null || echo STOPPED)"
   if [ "$be_sha" != "STOPPED" ] && [ "$fe_sha" != "STOPPED" ]; then
-    if [ "$be_sha" = "$fe_sha" ]; then
+    if [[ "$be_sha" =~ ^[0-9a-f]{40}$ ]] && [ "$be_sha" = "$fe_sha" ] && [ "$be_sha" = "${ERGON_COLLECTIVE_GIT_SHA:-}" ]; then
       sha_match="ALIGNÉ ($be_sha)"
     else
-      sha_match="DIVERGENCE CRITIQUE (backend=$be_sha != frontend=$fe_sha)"
+      sha_match="DIVERGENCE CRITIQUE (attendu=${ERGON_COLLECTIVE_GIT_SHA:-inconnu})"
     fi
   fi
 
@@ -929,10 +952,21 @@ cmd_status() {
   echo "TitanSign flags  : ENABLED=${TITANSIGN_ENABLED} CAPTURE=${TITANSIGN_EMPLOYEE_CAPTURE_ENABLED} SCAN=${TITANSIGN_PAPER_SCAN_ENABLED} FREEZE=${TITANSIGN_OPERATIONAL_FREEZE_ENABLED}"
   echo "Verrous sécurité : Wacom=false Externes=false Biométrie=false SaaS=false DEBUG=false"
   dc ps
+  [[ "$sha_match" == "ALIGNÉ ("* ]]
 }
 
 SUBCMD="${1:-help}"
 shift || true
+case "$SUBCMD" in
+  deploy-off|enable-titansign-internal|disable-titansign|update-from-main|add-tester|backup|restore-verify|stop)
+    require_tools
+    validate_external_dir "$CONFIG_DIR" "ERGON_COLLECTIVE_CONFIG_DIR"
+    [ -d "$CONFIG_DIR" ] || { echo "ERROR: désigner une configuration collective initialisée." >&2; exit 2; }
+    check_no_symlinks_on_path "$CONFIG_DIR/.operation.lock"
+    exec 9>>"$CONFIG_DIR/.operation.lock"
+    flock -n 9 || { echo "ERROR: une opération collective est déjà en cours." >&2; exit 2; }
+    ;;
+esac
 case "$SUBCMD" in
   init-config) cmd_init_config ;;
   deploy-off) cmd_deploy_off "$@" ;;

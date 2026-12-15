@@ -332,7 +332,7 @@ def _verify_restore(restored_media_dir: Path) -> None:
     django.setup()
 
     from django.contrib.auth import get_user_model
-    from django.db import connection
+    from django.db import connection, transaction
 
     from apps.identity.models import UserRoleAssignment
     from apps.signatures.challenge import ChallengeScope
@@ -342,7 +342,9 @@ def _verify_restore(restored_media_dir: Path) -> None:
         EvidenceBinding,
         decrypt_evidence,
     )
+    from apps.signatures.evidence_storage import read_staged_evidence
     from apps.signatures.local_keyring import build_runtime_evidence_key_provider
+    from apps.signatures.models import SignatureEvidenceEnvelope
 
     schema = _validate_sql_identifier(
         os.environ.get("TITANSIGN_SCHEMA", "titansign"), "TITANSIGN_SCHEMA"
@@ -385,8 +387,8 @@ def _verify_restore(restored_media_dir: Path) -> None:
                 missing_media.append(str(rel_path))
 
         cur.execute(
-            "SELECT storage_path FROM documents_uploadedattachment "
-            "WHERE storage_path IS NOT NULL AND storage_path <> ''"
+            "SELECT file FROM documents_uploadedattachment "
+            "WHERE file IS NOT NULL AND file <> ''"
         )
         for (rel_path,) in cur.fetchall():
             checked_refs += 1
@@ -408,81 +410,38 @@ def _verify_restore(restored_media_dir: Path) -> None:
         )
         outbox_states = {str(st): int(cnt) for st, cnt in cur.fetchall()}
 
-        # 3. Historical TitanSign DB evidence envelopes decryption check
-        provider = build_runtime_evidence_key_provider()
-        active_key = provider.active_key(tenant_id)
-        cur.execute(
-            f'SELECT e.id, e.key_ref, e.nonce, e.wrapped_key, e.ciphertext, '
-            f'e.manifest_sha256, e.artifact_sha256, e.artifact_size, '
-            f'e.receipt_fingerprint, e.consent_sha256, '
-            f's.id, r.tenant_id, r.id, r.revision_id, p.id, s.provider, '
-            f's.capabilities_sha256, r.document_sha256 '
-            f'FROM "{schema}"."signatures_signatureevidenceenvelope" e '
-            f'JOIN "{schema}"."signatures_signaturesession" s ON s.id = e.session_id '
-            f'JOIN "{schema}"."signatures_signatureparticipant" p ON p.id = s.participant_id '
-            f'JOIN "{schema}"."signatures_signaturerequest" r ON r.id = p.request_id'
+    provider = build_runtime_evidence_key_provider()
+    active_key = provider.active_key(tenant_id)
+    decrypted_db_envelopes = 0
+    with transaction.atomic(), connection.cursor() as cur:
+        cur.execute(f'SET LOCAL search_path TO "{schema}", public')
+        envelopes = SignatureEvidenceEnvelope.objects.select_related(
+            "record__receipt__session__participant__request"
         )
-        db_envelopes = cur.fetchall()
-        decrypted_db_envelopes = 0
-        for row in db_envelopes:
-            (
-                ev_id,
-                key_ref,
-                nonce,
-                wrapped_key,
-                ciphertext,
-                manifest_sha,
-                art_sha,
-                art_size,
-                receipt_fp,
-                consent_sha,
-                sess_id,
-                req_tid,
-                req_id,
-                rev_id,
-                part_id,
-                prov_name,
-                cap_sha,
-                doc_sha,
-            ) = row
-            sk = provider.historical_key(str(req_tid), str(key_ref))
+        for stored in envelopes.iterator(chunk_size=128):
+            record = stored.record
+            session = record.receipt.session
+            participant = session.participant
+            request = participant.request
+            if str(request.tenant_id) != tenant_id:
+                raise SystemExit("ERROR: evidence belongs to another tenant.")
             scope = ChallengeScope(
-                session_id=uuid.UUID(str(sess_id)),
-                tenant_id=str(req_tid),
-                request_id=str(req_id),
-                revision_id=str(rev_id),
-                participant_id=str(part_id),
-                provider=str(prov_name),
-                capabilities_sha256=str(cap_sha),
-                document_sha256=str(doc_sha),
+                session_id=session.pk,
+                tenant_id=str(request.tenant_id),
+                request_id=str(request.pk),
+                revision_id=str(request.revision_id),
+                participant_id=str(participant.pk),
+                provider=session.provider,
+                capabilities_sha256=session.capabilities_sha256,
+                document_sha256=request.document_sha256,
             )
-            ref = EvidenceReference(
-                evidence_id=uuid.UUID(str(ev_id)),
-                artifact_sha256=str(art_sha),
-                artifact_size=int(art_size),
+            read_staged_evidence(
+                expected_scope=scope,
+                expected_evidence_id=record.evidence_id,
+                expected_policy_sha256=request.policy_sha256,
+                expected_key_ref=stored.key_ref,
+                key_provider=provider,
             )
-            binding = EvidenceBinding(
-                scope=scope,
-                reference=ref,
-                receipt_fingerprint=str(receipt_fp),
-                consent_sha256=str(consent_sha),
-                manifest_sha256=str(manifest_sha),
-            )
-            env = EncryptedEvidence(
-                version="titansign-envelope-v1",
-                key_ref=str(key_ref),
-                nonce=bytes(nonce),
-                wrapped_key=bytes(wrapped_key),
-                ciphertext=bytes(ciphertext),
-            )
-            plain = decrypt_evidence(
-                binding=binding,
-                envelope=env,
-                expected_key_ref=str(key_ref),
-                wrapping_key=sk.material,
-            )
-            if hashlib.sha256(plain).hexdigest() != str(art_sha):
-                raise SystemExit(f"ERROR: decrypted DB evidence digest mismatch for {ev_id}")
             decrypted_db_envelopes += 1
 
     # Also decrypt any restored media `.titansign-envelope.json` proof files if present
@@ -538,31 +497,22 @@ def _verify_restore(restored_media_dir: Path) -> None:
         "COUNT_TITANSIGN_ROWS": c_ts,
     }
     for k, actual in expected_map.items():
-        if k in manifest and actual < int(manifest[k]):
-            raise SystemExit(f"ERROR: restored {k}={actual} < manifest {manifest[k]}")
+        if k not in manifest or actual != int(manifest[k]):
+            raise SystemExit(f"ERROR: restored {k}={actual} differs from backup manifest.")
 
     # 4. Verify baseline accounts & RBAC permission preservation
     User = get_user_model()
-    dir_user = User.objects.filter(username="recette_direction", is_active=True).first()
-    log_user = User.objects.filter(username="recette_logistique", is_active=True).first()
-    sr_user = User.objects.filter(username="recette_sans_role", is_active=True).first()
-    if dir_user is not None:
-        has_owner = UserRoleAssignment.objects.filter(
-            user=dir_user, role__slug="owner_manager", is_active=True, revoked_at__isnull=True
-        ).exists()
-        if not has_owner:
-            raise SystemExit("ERROR: recette_direction lost owner_manager role on restore.")
-    if log_user is not None:
-        has_sk = UserRoleAssignment.objects.filter(
-            user=log_user, role__slug="storekeeper", is_active=True, revoked_at__isnull=True
-        ).exists()
-        if not has_sk:
-            raise SystemExit("ERROR: recette_logistique lost storekeeper role on restore.")
-    if sr_user is not None:
-        sr_roles = UserRoleAssignment.objects.filter(
-            user=sr_user, is_active=True, revoked_at__isnull=True
-        ).count()
-        if sr_roles != 0 or sr_user.groups.count() != 0:
+    for preset_key, preset in ROLE_PRESETS.items():
+        user = User.objects.filter(username=f"recette_{preset_key}", is_active=True).first()
+        if user is None or user.is_superuser or user.is_staff:
+            raise SystemExit(f"ERROR: invalid or missing restored tester for {preset_key}.")
+        roles = set(UserRoleAssignment.objects.filter(
+            user=user, is_active=True, revoked_at__isnull=True
+        ).values_list("role__slug", flat=True))
+        groups = set(user.groups.values_list("name", flat=True))
+        if not set(preset["company_roles"]).issubset(roles) or not set(preset["group_roles"]).issubset(groups):
+            raise SystemExit(f"ERROR: restored tester permissions incomplete for {preset_key}.")
+        if preset_key == "sans_role" and (roles or groups or user.user_permissions.exists()):
             raise SystemExit("ERROR: recette_sans_role gained unexpected permissions on restore.")
 
     print(
