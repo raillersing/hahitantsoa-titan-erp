@@ -363,7 +363,7 @@ def _verify_restore(restored_media_dir: Path) -> None:
         c_doc = cur.fetchone()[0]
         cur.execute(
             "SELECT COALESCE(sum((xpath('/row/cnt/text()', query_to_xml("
-            "format('SELECT count(*) AS cnt FROM %I.%I', table_schema, table_name), "
+            "format('SELECT count(*) AS cnt FROM %%I.%%I', table_schema, table_name), "
             "false, true, '')))[1]::text::bigint), 0) "
             "FROM information_schema.tables WHERE table_schema = %s AND table_type = 'BASE TABLE'",
             [schema],
