@@ -119,7 +119,10 @@ export function summarizeActivity(days: Map<string, Activity>, start: string, en
   }), { ...blank });
 }
 
+const dayLabel = new Intl.DateTimeFormat("fr-FR", { dateStyle: "full", timeZone: "UTC" });
+
 export default function CommercialActivityCalendar() {
+  const [view, setView] = useState<"summary" | "calendar">("summary");
   const [month, setMonth] = useState(() => activityDate(new Date().toISOString())!.slice(0, 7));
   const [domain, setDomain] = useState<Domain>("all");
   const [rangeMode, setRangeMode] = useState<"week" | "month" | "custom">("week");
@@ -191,8 +194,35 @@ export default function CommercialActivityCalendar() {
   const reportDocs = docs !== null && validRange;
   const reportPayments = payments !== null && validRange;
 
+  const selectedDate = selected && visibleDates.includes(selected) ? selected : (visibleDates.includes(today) ? today : visibleDates[0]);
+  const selectedActivity = days.get(selectedDate) ?? blank;
+  const dailyMetrics = [
+    ["Demandes enregistrées", requestsAvailable ? requestDays.get(selectedDate) ?? 0 : "—"],
+    ["Proformas émis", docs ? selectedActivity.proformas : "—"],
+    ["Proformas à validité dépassée", expiredAvailable ? expiredDays.get(selectedDate) ?? 0 : "—"],
+    ["Contrats signés", signedAvailable ? signedDays.get(selectedDate) ?? 0 : "—"],
+    ["Réservations confirmées", confirmedAvailable ? confirmedDays.get(selectedDate) ?? 0 : "—"],
+    ["Factures finales PDF émises", invoiceDocs ? invoiceDays.get(selectedDate) ?? 0 : "—"],
+    ["Transactions validées", payments ? selectedActivity.transactions : "—"],
+    ["Encaissements bruts", payments ? money(selectedActivity.received) : "—"],
+    ["Remboursements", payments ? money(selectedActivity.refunds) : "—"],
+  ];
+
   return <section aria-labelledby="dashboard-commercial-statistics" className="mb-6 rounded-2xl border border-slate-200 border-t-4 border-t-emerald-600 bg-white p-5 shadow-sm">
-    <h3 id="dashboard-commercial-statistics" className="text-xl font-bold tracking-tight text-slate-950"><i aria-hidden="true" className="fas fa-chart-column mr-2 text-emerald-700" />Statistiques commerciales et financières</h3>
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <h3 id="dashboard-commercial-statistics" className="text-xl font-bold tracking-tight text-slate-950"><i aria-hidden="true" className="fas fa-chart-column mr-2 text-emerald-700" />Statistiques commerciales et financières</h3>
+      <div role="group" aria-label="Affichage des statistiques" className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-1">
+        {([
+          ["summary", "Synthèse", "fa-chart-column"],
+          ["calendar", "Calendrier", "fa-calendar-days"],
+        ] as const).map(([mode, label, icon]) => (
+          <button key={mode} type="button" aria-pressed={view === mode} onClick={() => setView(mode)}
+            className={`rounded-lg px-3 py-2 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 ${view === mode ? "bg-white text-emerald-800 shadow-sm" : "text-slate-600 hover:text-slate-900"}`}>
+            <i aria-hidden="true" className={`fas mr-1.5 ${icon}`} />{label}
+          </button>
+        ))}
+      </div>
+    </div>
     <div className="mt-4 space-y-4">
       <div className="flex flex-wrap gap-3">
         <label className="text-sm">Période <select aria-label="Période statistique" value={rangeMode} onChange={(e) => { setRangeMode(e.target.value as typeof rangeMode); setSelected(null); }} className="rounded border p-2"><option value="week">7 derniers jours</option><option value="month">Mois</option><option value="custom">Personnalisée</option></select></label>
@@ -200,15 +230,15 @@ export default function CommercialActivityCalendar() {
           <label className="text-sm">Du <input aria-label="Début de période" type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} className="rounded border p-2" /></label>
           <label className="text-sm">Au <input aria-label="Fin de période" type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} className="rounded border p-2" /></label>
         </>}
-        {!isWeek && <label className="text-sm">Mois affiché <input aria-label="Mois du calendrier" type="month" value={month} onChange={(e) => { if (e.target.value) { setMonth(e.target.value); setSelected(null); } }} className="rounded border p-2" /></label>}
+        {(rangeMode === "month" || (rangeMode === "custom" && view === "calendar")) && <label className="text-sm">Mois affiché <input aria-label="Mois du calendrier" type="month" value={month} onChange={(e) => { if (e.target.value) { setMonth(e.target.value); setSelected(null); } }} className="rounded border p-2" /></label>}
         <label className="text-sm">Volet <select value={domain} onChange={(e) => setDomain(e.target.value as Domain)} className="rounded border p-2"><option value="all">Tous</option><option value="titan">Titan</option><option value="hahitantsoa">Hahitantsoa</option></select></label>
         <button type="button" className="text-sm text-indigo-700 underline" onClick={() => setRetry((n) => n + 1)}>Actualiser</button>
       </div>
       {loading ? <p className="text-sm">Chargement des statistiques…</p> : <>
         {(!docs || !payments || !invoiceDocs || !requestsAvailable || !signedAvailable || !confirmedAvailable || !expiredAvailable) && <p className="text-sm text-amber-700" role="alert">Certaines données sont indisponibles. Les indicateurs concernés ne sont pas calculés.</p>}
         {!validRange && <p role="alert" className="text-sm text-rose-700">Choisissez une période valide : la date de début doit précéder ou égaler la date de fin.</p>}
-        {validRange && <p className="text-sm font-medium">Statistiques du {rangeStart} au {rangeEnd} inclus.</p>}
-        <div className="grid gap-3 xl:grid-cols-2">
+        {validRange && (view === "summary" || rangeMode !== "custom") && <p className="text-sm font-medium">Statistiques du {rangeStart} au {rangeEnd} inclus.</p>}
+        {view === "summary" ? <div className="grid gap-3 xl:grid-cols-2">
           {[
             {
               heading: "Activité commerciale",
@@ -248,24 +278,51 @@ export default function CommercialActivityCalendar() {
               </dl>
             </section>
           ))}
-        </div>
-        <details className="rounded-lg border border-slate-200 p-3">
-          <summary className="cursor-pointer font-medium text-slate-700">Détail par jour</summary>
-          <div className="mt-3 space-y-3">
-            {rangeMode === "custom" && <p className="text-xs text-slate-500">Détail journalier du mois affiché (indépendant de la période statistique personnalisée).</p>}
-            <div className="grid grid-cols-7 gap-1">
-              {!isWeek && ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"].map((label) => <span key={label} className="text-center text-xs text-slate-500">{label}</span>)}
+        </div> : <div className="space-y-4">
+          {rangeMode === "custom" && <p className="text-xs text-slate-600">Le calendrier suit le mois affiché. La synthèse suit la période personnalisée.</p>}
+          <ul aria-label="Légende du calendrier statistique" className="flex flex-wrap gap-2 text-xs font-semibold">
+            <li className="rounded-full bg-indigo-100 px-2.5 py-1 text-indigo-900"><i aria-hidden="true" className="fas fa-file-lines mr-1.5" />Proformas émis</li>
+            <li className="rounded-full bg-emerald-100 px-2.5 py-1 text-emerald-900"><i aria-hidden="true" className="fas fa-wallet mr-1.5" />Transactions validées</li>
+          </ul>
+          <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(16rem,0.46fr)]">
+            <div className="grid grid-cols-7 gap-1 sm:gap-2">
+              {!isWeek && ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"].map(label => <span key={label} className="py-1 text-center text-xs font-semibold text-slate-600">{label}</span>)}
               {!isWeek && Array.from({ length: offset }, (_, i) => <span key={`offset-${i}`} />)}
-              {visibleDates.map((key) => {
+              {visibleDates.map(key => {
                 const row = days.get(key) ?? blank;
-                return <button type="button" key={key} aria-pressed={selected === key} aria-label={`Activité du ${key}`} onClick={() => setSelected(key)} className={`min-h-16 rounded border p-1 text-left text-xs ${selected === key ? "border-indigo-600 bg-indigo-50" : "border-slate-100"}`}>
-                  <strong>{isWeek ? key.slice(8) + "/" + key.slice(5, 7) : Number(key.slice(8))}</strong><span className="block text-slate-700">D {requestsAvailable ? requestDays.get(key) ?? 0 : "—"}</span><span className="block text-indigo-700">P {docs ? row.proformas : "—"}</span><span className="block text-emerald-700">T {payments ? row.transactions : "—"}</span><span className="block text-slate-700">F {invoiceDocs ? invoiceDays.get(key) ?? 0 : "—"}</span><span className="block text-slate-700">E {expiredAvailable ? expiredDays.get(key) ?? 0 : "—"}</span><span className="block text-slate-700">S {signedAvailable ? signedDays.get(key) ?? 0 : "—"}</span><span className="block text-slate-700">C {confirmedAvailable ? confirmedDays.get(key) ?? 0 : "—"}</span>
-                </button>;
+                const active = key === selectedDate;
+                const proformas = docs ? row.proformas : "—";
+                const transactions = payments ? row.transactions : "—";
+                return (
+                  <button key={key} type="button" aria-current={key === today ? "date" : undefined} aria-pressed={active}
+                    aria-label={`${dayLabel.format(new Date(key + "T00:00:00Z"))}, proformas émis ${proformas}, transactions validées ${transactions}`}
+                    onClick={() => setSelected(key)}
+                    className={`flex min-h-20 min-w-0 flex-col gap-1 rounded-xl border p-1 text-left text-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 sm:min-h-24 sm:p-2 ${active ? "border-emerald-700 bg-emerald-50 ring-1 ring-emerald-700" : "border-slate-200 bg-slate-50 hover:border-emerald-500 hover:bg-white"}`}>
+                    <span className={`self-start rounded-md px-0.5 text-[0.625rem] font-bold tabular-nums sm:px-1 sm:text-xs ${key === today ? "bg-emerald-700 text-white" : "text-slate-800"}`}>
+                      {isWeek ? `${key.slice(8)}/${key.slice(5, 7)}` : Number(key.slice(8))}
+                    </span>
+                    <span className={`flex w-full flex-wrap items-center justify-center gap-0.5 rounded-md py-0.5 font-semibold tabular-nums sm:justify-start sm:gap-1.5 sm:px-1.5 ${typeof proformas === "number" && proformas > 0 ? "bg-indigo-100 text-indigo-900" : "text-slate-600"}`}><i aria-hidden="true" className="fas fa-file-lines text-[0.625rem]" />{proformas}</span>
+                    <span className={`flex w-full flex-wrap items-center justify-center gap-0.5 rounded-md py-0.5 font-semibold tabular-nums sm:justify-start sm:gap-1.5 sm:px-1.5 ${typeof transactions === "number" && transactions > 0 ? "bg-emerald-100 text-emerald-900" : "text-slate-600"}`}><i aria-hidden="true" className="fas fa-wallet text-[0.625rem]" />{transactions}</span>
+                  </button>
+                );
               })}
             </div>
-            {selected && <p className="text-sm">Le {selected} : {requestsAvailable ? requestDays.get(selected) ?? 0 : "—"} demande(s), {docs ? (days.get(selected) ?? blank).proformas : "—"} proforma(s), {payments ? (days.get(selected) ?? blank).transactions : "—"} transaction(s), {invoiceDocs ? invoiceDays.get(selected) ?? 0 : "—"} facture(s) PDF, {expiredAvailable ? expiredDays.get(selected) ?? 0 : "—"} proforma(s) à validité dépassée, {signedAvailable ? signedDays.get(selected) ?? 0 : "—"} contrat(s) signé(s), {confirmedAvailable ? confirmedDays.get(selected) ?? 0 : "—"} réservation(s) confirmée(s), {payments ? money((days.get(selected) ?? blank).received) : "—"} encaissés, {payments ? money((days.get(selected) ?? blank).refunds) : "—"} remboursés.</p>}
-            <p className="text-xs text-slate-500">D : première demande explicitement enregistrée par dossier non supprimé, sans estimation des anciennes demandes. P : documents proforma émis non annulés (révisions incluses). T : paiements confirmés ou rapprochés, datés du paiement. E : proformas actuellement émises non annulées dont la date de validité est dépassée à la dernière actualisation (révisions incluses, ne mesure pas les dossiers perdus). S et C : dates de signature et de confirmation enregistrées sur les dossiers non supprimés, un dossier par volet, sans reconstitution de l’historique effacé. F : documents de facture finale avec date de génération PDF, non annulés (révisions incluses), indépendamment de leur comptabilisation. Fuseau Madagascar. Les encaissements bruts incluent les cautions et autres entrées de fonds ; ils ne constituent pas le chiffre d’affaires.</p>
+            <section aria-label="Statistiques de la journée sélectionnée" className="rounded-xl border border-slate-200 bg-slate-50 p-3 sm:p-4">
+              <h4 aria-live="polite" className="mb-3 font-bold capitalize text-slate-900">{dayLabel.format(new Date(selectedDate + "T00:00:00Z"))}</h4>
+              <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-2">
+                {dailyMetrics.map(([label, value]) => (
+                  <div key={label} className="min-w-0 rounded-lg bg-white p-2.5">
+                    <dt className="text-xs font-medium text-slate-700">{label}</dt>
+                    <dd className="mt-1 break-words font-bold tabular-nums text-slate-900">{value}</dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
           </div>
+        </div>}
+        <details className="text-xs text-slate-600">
+          <summary className="cursor-pointer font-semibold text-slate-700">Définition des indicateurs</summary>
+          <p className="mt-2">Les demandes comptent la première demande enregistrée par dossier non supprimé. Les proformas émis et expirés incluent les révisions non annulées. Les signatures et confirmations suivent les dates enregistrées sur les dossiers. Les transactions sont datées du paiement confirmé ou rapproché. Les factures suivent la génération du PDF final non annulé, indépendamment de sa comptabilisation. Les encaissements bruts incluent les cautions et autres entrées de fonds. Le chiffre d’affaires suit des règles distinctes. Fuseau Madagascar.</p>
         </details>
       </>}
     </div>

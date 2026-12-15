@@ -134,6 +134,33 @@ describe("DashboardPage", () => {
     expect(screen.getByRole("region", { name: /planning des 7 prochains jours/i })).toBeInTheDocument();
   });
 
+  it("alterne entre synthèse et calendrier et affiche les statistiques du jour sélectionné", async () => {
+    vi.setSystemTime(new Date("2026-09-02T10:00:00Z"));
+    mockDashboardSources();
+    vi.mocked(api.getReservationDrafts).mockResolvedValue([
+      { ...reservationDraft(), proforma_requested_at: "2026-08-31T10:00:00Z" },
+    ]);
+    render(<DashboardPage onNavigate={vi.fn()} />);
+
+    const statistics = within(await screen.findByRole("region", { name: "Statistiques commerciales et financières" }));
+    await statistics.findByText("Encaissements bruts");
+    expect(statistics.getByRole("button", { name: "Synthèse" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(statistics.getByRole("button", { name: "Calendrier" }));
+    expect(statistics.getAllByRole("button", { name: /transactions validées/ })).toHaveLength(7);
+    const date = statistics.getByRole("button", { name: /lundi 31 août 2026/ });
+    fireEvent.click(date);
+    expect(date).toHaveAttribute("aria-pressed", "true");
+    const detail = within(statistics.getByRole("region", { name: "Statistiques de la journée sélectionnée" }));
+    expect(detail.getByRole("heading", { name: /lundi 31 août 2026/ })).toBeInTheDocument();
+    expect(detail.getByText("Demandes enregistrées").nextElementSibling).toHaveTextContent("1");
+
+    fireEvent.change(statistics.getByLabelText("Période statistique"), { target: { value: "month" } });
+    expect(statistics.getAllByRole("button", { name: /transactions validées/ })).toHaveLength(30);
+    fireEvent.click(statistics.getByRole("button", { name: "Synthèse" }));
+    expect(statistics.getByLabelText("Période statistique")).toHaveValue("month");
+    expect(statistics.getByText("Flux financiers")).toBeInTheDocument();
+  });
+
   it("keeps real data visible when one secondary source is unavailable", async () => {
     mockDashboardSources();
     vi.mocked(api.getInventoryItems).mockRejectedValueOnce(new Error("Inventaire indisponible"));
