@@ -281,7 +281,7 @@ export default function DashboardPage({ onNavigate, canSensitiveWrite = false }:
       {/* KPI Cards */}
       <div data-tutorial="dashboard-kpi-summary" className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
         {/* Card 1: Reservations count */}
-        <div className="bg-white rounded-2xl p-6 card-hover border border-slate-100">
+        <div className="rounded-2xl border border-slate-200 border-t-4 border-t-violet-500 bg-white p-5 shadow-sm card-hover">
           <div className="flex items-center justify-between mb-4">
             <div className="w-12 h-12 rounded-xl bg-hah-50 flex items-center justify-center text-hah-600">
               <i className="fas fa-building text-xl"></i>
@@ -290,7 +290,7 @@ export default function DashboardPage({ onNavigate, canSensitiveWrite = false }:
               {activeEventDrafts} événement(s) Hah
             </span>
           </div>
-          <p className="text-2xl font-bold text-slate-800">{activeReservations}</p>
+          <p className="text-2xl font-bold tabular-nums tracking-tight text-slate-950">{activeReservations}</p>
           <p className="text-sm text-slate-500">Réservations Titan en cours</p>
           <div className="mt-3 flex items-center justify-between gap-2 text-xs font-semibold">
             <button className="text-hah-600 hover:text-hah-700" onClick={() => onNavigate("reservations")}>
@@ -303,7 +303,7 @@ export default function DashboardPage({ onNavigate, canSensitiveWrite = false }:
         </div>
 
         {/* Card 2: Inventory items count & Returns */}
-        <div className="bg-white rounded-2xl p-6 card-hover border border-slate-100">
+        <div className="rounded-2xl border border-slate-200 border-t-4 border-t-blue-500 bg-white p-5 shadow-sm card-hover">
           <div className="flex items-center justify-between mb-4">
             <div className="w-12 h-12 rounded-xl bg-tit-50 flex items-center justify-center text-tit-600">
               <i className="fas fa-box text-xl"></i>
@@ -318,7 +318,7 @@ export default function DashboardPage({ onNavigate, canSensitiveWrite = false }:
               </span>
             )}
           </div>
-          <p className="text-2xl font-bold text-slate-800">{totalItems}</p>
+          <p className="text-2xl font-bold tabular-nums tracking-tight text-slate-950">{totalItems}</p>
           <p className="text-sm text-slate-500">Articles d'inventaire</p>
           <div className="mt-3 flex items-center justify-between gap-2 text-xs font-semibold">
             <button className="text-tit-600 hover:text-tit-700" onClick={() => onNavigate("titan")}>
@@ -333,7 +333,7 @@ export default function DashboardPage({ onNavigate, canSensitiveWrite = false }:
         </div>
 
         {/* Card 3: Stock alerts from real notifications */}
-        <div className="bg-white rounded-2xl p-6 card-hover border border-slate-100">
+        <div className="rounded-2xl border border-slate-200 border-t-4 border-t-amber-500 bg-white p-5 shadow-sm card-hover">
           <div className="flex items-center justify-between mb-4">
             <div className="w-12 h-12 rounded-xl bg-amber-50 flex items-center justify-center text-amber-600">
               <i className="fas fa-exclamation-triangle text-xl"></i>
@@ -348,7 +348,7 @@ export default function DashboardPage({ onNavigate, canSensitiveWrite = false }:
               </span>
             )}
           </div>
-          <p className="text-2xl font-bold text-slate-800">{stockAlerts}</p>
+          <p className="text-2xl font-bold tabular-nums tracking-tight text-slate-950">{stockAlerts}</p>
           <p className="text-sm text-slate-500">Alertes de stock</p>
           <button className="mt-3 text-xs text-amber-600 font-semibold hover:text-amber-700" onClick={() => onNavigate("stock-movements")}>
             Mouvements de stock →
@@ -356,7 +356,7 @@ export default function DashboardPage({ onNavigate, canSensitiveWrite = false }:
         </div>
 
         {/* Card 4: Remaining balance (invoices) */}
-        <div className="bg-white rounded-2xl p-6 card-hover border border-slate-100">
+        <div className="rounded-2xl border border-slate-200 border-t-4 border-t-emerald-500 bg-white p-5 shadow-sm card-hover">
           <div className="flex items-center justify-between mb-4">
             <div className="w-12 h-12 rounded-xl bg-blue-50 flex items-center justify-center text-blue-600">
               <i className="fas fa-coins text-xl" aria-hidden="true"></i>
@@ -379,7 +379,7 @@ export default function DashboardPage({ onNavigate, canSensitiveWrite = false }:
               </span>
             )}
           </div>
-          <p className="text-2xl font-bold text-slate-800">{invoicesUnavailable ? "—" : formatAr(remainingBalance)}</p>
+          <p className="text-2xl font-bold tabular-nums tracking-tight text-slate-950">{invoicesUnavailable ? "—" : formatAr(remainingBalance)}</p>
           <p className="text-sm text-slate-600">Reste à payer (factures émises)</p>
           <p className="text-xs text-slate-500 mt-0.5">
             {invoicesUnavailable
@@ -400,7 +400,7 @@ export default function DashboardPage({ onNavigate, canSensitiveWrite = false }:
 
       <div className="mb-6">
         <div className="bg-white rounded-2xl border border-slate-100 p-6">
-          <h3 className="font-bold text-slate-800 mb-4">Alertes & Notifications</h3>
+          <h3 className="mb-4 font-bold text-slate-900"><i aria-hidden="true" className="fas fa-bell mr-2 text-amber-700" />Alertes & Notifications</h3>
           <div className="space-y-3">
             {notifications.length === 0 && (
               <div className="flex gap-3 p-3 rounded-xl bg-green-50 border border-green-100">

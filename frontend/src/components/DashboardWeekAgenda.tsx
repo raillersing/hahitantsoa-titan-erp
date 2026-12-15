@@ -16,6 +16,7 @@ type Entry = {
 };
 
 const captions = { titan: "Titan", hahitantsoa: "Hahitantsoa", visit: "Visites" };
+const scopeDots = { titan: "bg-blue-600", hahitantsoa: "bg-violet-600", visit: "bg-teal-600" };
 const colors = {
   titan: "border-blue-300 bg-blue-50 text-blue-950",
   hahitantsoa: "border-violet-300 bg-violet-50 text-violet-950",
@@ -118,16 +119,16 @@ export default function DashboardWeekAgenda({ drafts, eventDrafts, onNavigate }:
   }
 
   const labelDay = (day: string) => dateLabel.format(new Date(day + "T00:00:00Z"));
-  const buttonClass = "rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50";
+  const buttonClass = "rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-blue-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700";
 
   return (
-    <section aria-labelledby="dashboard-agenda" className="min-w-0 rounded-2xl border border-slate-200 bg-white p-4 sm:p-6">
+    <section aria-labelledby="dashboard-agenda" className="min-w-0 rounded-2xl border border-slate-200 border-t-4 border-t-blue-600 bg-white p-4 shadow-sm sm:p-6">
       <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h3 id="dashboard-agenda" className="text-lg font-bold text-slate-900">Planning des 7 prochains jours</h3>
+          <h3 id="dashboard-agenda" className="text-xl font-bold tracking-tight text-slate-950"><i aria-hidden="true" className="fas fa-calendar-week mr-2 text-blue-700" />Planning des 7 prochains jours</h3>
           <p className="text-sm text-slate-600">{labelDay(start)} – {labelDay(week[6])} · Heure de Madagascar</p>
         </div>
-        <button type="button" className={buttonClass} onClick={() => onNavigate("planning")}>Ouvrir le planning</button>
+        <button type="button" className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700" onClick={() => onNavigate("planning")}>Ouvrir le planning</button>
       </div>
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <button type="button" className={buttonClass} aria-label="Semaine précédente" onClick={() => goTo(shiftDate(start, -7))}>‹</button>
@@ -142,6 +143,14 @@ export default function DashboardWeekAgenda({ drafts, eventDrafts, onNavigate }:
           </select>
         </label>
       </div>
+      <ul aria-label="Légende du planning" className="mb-3 flex flex-wrap gap-2 text-xs font-semibold text-slate-700">
+        {(Object.keys(captions) as Scope[]).map(item => (
+          <li key={item} className="flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1">
+            <span aria-hidden="true" className={`size-2 rounded-full ${scopeDots[item]}`} />
+            {captions[item]}
+          </li>
+        ))}
+      </ul>
       {loading && <p role="status" className="mb-3 text-sm text-slate-600">Chargement des visites et des opérations logistiques…</p>}
       {!loading && (operations === null || visits === null) && (
         <p role="status" className="mb-3 text-sm text-amber-800">
@@ -153,11 +162,12 @@ export default function DashboardWeekAgenda({ drafts, eventDrafts, onNavigate }:
         {week.map(day => {
           const events = visible.filter(entry => occursOn(entry, day));
           return (
-            <div key={day} className="min-w-0 rounded-lg bg-slate-50 p-1 sm:p-2">
-              <button type="button" aria-label={`Agenda du ${day}`} aria-pressed={day === selected} onClick={() => setSelected(day)}
-                className={`w-full rounded-md px-0.5 py-2 text-xs font-semibold ${day === selected ? "bg-slate-800 text-white" : "text-slate-700 hover:bg-slate-200"}`}>
+            <div key={day} className={`min-w-0 rounded-xl border p-1 sm:p-2 ${day === selected ? "border-blue-300 bg-blue-50" : "border-slate-200 bg-slate-50"}`}>
+              <button type="button" aria-label={`Agenda du ${day}`} aria-pressed={day === selected} aria-current={day === today ? "date" : undefined} onClick={() => setSelected(day)}
+                className={`w-full rounded-md px-0.5 py-2 text-xs font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 ${day === selected ? "bg-blue-700 text-white" : "text-slate-800 hover:bg-slate-200"}`}>
                 <span className="hidden sm:inline">{labelDay(day)}</span><span className="sm:hidden">{Number(day.slice(8))}</span>
-                <span className="block font-normal">{events.length}</span>
+                <span className="mt-1 block tabular-nums">{events.length}</span>
+                <span aria-hidden="true" className={`mt-0.5 block text-[0.625rem] ${day === today ? "" : "invisible"}`}>Auj.</span>
               </button>
               <div className="hidden space-y-1 pt-1 lg:block">
                 {events.slice(0, 2).map(entry => (
@@ -175,10 +185,10 @@ export default function DashboardWeekAgenda({ drafts, eventDrafts, onNavigate }:
           );
         })}
       </div>
-      <div className="mt-4 border-t border-slate-200 pt-3">
+      <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3">
         <h4 className="font-semibold text-slate-900">Agenda · {labelDay(selected)}</h4>
         {selectedEntries.length === 0 ? <p className="mt-2 text-sm text-slate-600">Aucun événement disponible pour cette journée.</p> : (
-          <ul className="mt-2 grid gap-2 sm:grid-cols-2">
+          <ul aria-label="Programme de la journée sélectionnée" className="mt-2 grid gap-2 sm:grid-cols-2">
             {selectedEntries.map(entry => (
               <li key={`${entry.destination}:${entry.id}`}>
                 <button type="button" onClick={() => onNavigate(entry.destination, entry.param)}
