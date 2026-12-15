@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { render, screen, fireEvent, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import * as api from "../api";
@@ -95,25 +95,30 @@ function mockDashboardSources() {
   vi.spyOn(api, "getBillingInvoices").mockResolvedValue([]);
   vi.spyOn(api, "getNotifications").mockResolvedValue([]);
   vi.spyOn(api, "getReturnOperations").mockResolvedValue([]);
+  vi.spyOn(api, "getLogisticsEvents").mockResolvedValue([]);
+  vi.spyOn(api, "getVisitAppointments").mockResolvedValue([]);
 }
 
 describe("DashboardPage", () => {
-  it("affiche sept jours commerciaux par défaut, même à cheval sur deux mois", async () => {
-    vi.setSystemTime(new Date("2026-09-01T22:00:00Z"));
+  it("affiche les sept prochains jours et réserve l’agenda aux dossiers confirmés", async () => {
+    vi.setSystemTime(new Date("2026-08-29T22:00:00Z"));
     mockDashboardSources();
-    vi.spyOn(api, "getDocumentInstances").mockResolvedValue([]);
-    vi.spyOn(api, "getPayments").mockResolvedValue([]);
     vi.mocked(api.getReservationDrafts).mockResolvedValue([
-      { ...reservationDraft(), proforma_requested_at: "2026-08-26T22:00:00Z" },
-      { ...reservationDraft(), id: "older", proforma_requested_at: "2026-08-26T20:00:00Z" },
+      { ...reservationDraft(), status: "confirmed" },
+      { ...reservationDraft(), id: "proforma", customer_display_name: "Demande non confirmée" },
     ]);
+    const onNavigate = vi.fn();
 
-    render(<DashboardPage onNavigate={vi.fn()} />);
+    render(<DashboardPage onNavigate={onNavigate} />);
 
-    expect(await screen.findAllByRole("button", { name: /^Activité du / })).toHaveLength(7);
-    await waitFor(() => expect(screen.getByRole("button", { name: "Activité du 2026-08-27" })).toHaveTextContent("D 1"));
-    expect(screen.getByRole("button", { name: "Activité du 2026-09-02" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Activité du 2026-08-26" })).not.toBeInTheDocument();
+    const agenda = await screen.findByRole("region", { name: /planning des 7 prochains jours/i });
+    expect(within(agenda).getAllByRole("button", { name: /^Agenda du / })).toHaveLength(7);
+    expect(within(agenda).getByRole("button", { name: "Agenda du 2026-08-30" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(within(agenda).getByRole("button", { name: "Agenda du 2026-09-05" }));
+    expect(within(agenda).queryByText("Demande non confirmée")).not.toBeInTheDocument();
+    const entry = within(within(agenda).getByRole("list")).getByRole("button", { name: /Rakoto/ });
+    fireEvent.click(entry);
+    expect(onNavigate).toHaveBeenCalledWith("reservation-detail", "titan:draft-1");
   });
 
   it("keeps real data visible when one secondary source is unavailable", async () => {
@@ -122,7 +127,7 @@ describe("DashboardPage", () => {
 
     render(<DashboardPage onNavigate={vi.fn()} />);
 
-    expect(await screen.findByRole("status")).toHaveTextContent("l’inventaire");
+    expect(await screen.findByRole("status", { name: "" })).toHaveTextContent("l’inventaire");
     expect(screen.getByText("Réservations Titan en cours").previousElementSibling).toHaveTextContent("1");
     expect(screen.queryByText("Erreur de chargement")).not.toBeInTheDocument();
   });
