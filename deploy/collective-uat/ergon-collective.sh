@@ -427,10 +427,12 @@ cmd_deploy_off() {
 
     seed_json="$(printf '{"passwords":{"recette_direction":"%s","recette_commercial":"%s","recette_comptable":"%s","recette_logistique":"%s","recette_sans_role":"%s"}}\n' \
       "$pw_dir" "$pw_com" "$pw_cpt" "$pw_log" "$pw_sr")"
-    printf '%s\n' "$seed_json" | dc run -T --rm --no-deps \
+    local backend_cid
+    backend_cid="$(dc ps -q backend)"
+    printf '%s\n' "$seed_json" | docker exec -i \
       -e POSTGRES_USER="$ERGON_COLLECTIVE_PG_ADMIN_USER" \
       -e POSTGRES_PASSWORD="$ERGON_COLLECTIVE_PG_ADMIN_PASSWORD" \
-      migrate python /app/deploy/collective-uat/seed_collective.py --mode seed-initial
+      "$backend_cid" python /app/deploy/collective-uat/seed_collective.py --mode seed-initial
 
     cat >"$CREDS_FILE" <<EOF
 # Identifiants synthétiques privés — Recette collective ERP Ergon (HORS PRODUCTION)
@@ -861,10 +863,16 @@ cmd_add_tester() {
   local pwd payload
   pwd="$(gen_tester_password)"
   payload="$(printf '{"password":"%s"}\n' "$pwd")"
-  printf '%s\n' "$payload" | dc run -T --rm --no-deps \
+  local backend_cid
+  backend_cid="$(dc ps -q backend)"
+  if [ -z "$backend_cid" ]; then
+    echo "ERROR: service backend arrêté ; démarrez la pile avant d'ajouter un testeur." >&2
+    exit 2
+  fi
+  printf '%s\n' "$payload" | docker exec -i \
     -e POSTGRES_USER="$ERGON_COLLECTIVE_PG_ADMIN_USER" \
     -e POSTGRES_PASSWORD="$ERGON_COLLECTIVE_PG_ADMIN_PASSWORD" \
-    migrate python /app/deploy/collective-uat/seed_collective.py \
+    "$backend_cid" python /app/deploy/collective-uat/seed_collective.py \
       --mode add-tester \
       --username "$username" \
       --email "$email" \
