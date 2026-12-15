@@ -1852,6 +1852,15 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
     );
   }
 
+  const invoiceBlockReason = remainingTotalAmount > 0
+    ? "Paiement intégral requis"
+    : (draft.commercial_status ?? draft.status) !== "confirmed" ? "Réservation confirmée requise" : null;
+  const deliveryBlockReason = invoiceBlockReason ?? (hasIssuedInvoice ? null : "Facture émise requise");
+  const hasIssuedDeliveryNote = Boolean(deliveryNoteDoc && (
+    deliveryNoteDoc.status === "issued" ||
+    (deliveryNoteDoc.status === "generated" && deliveryNoteDoc.pdf_generated_at && deliveryNoteDoc.pdf_storage_path)
+  ));
+
   const isUnpaidInvoicePreview =
     Boolean(previewModal) &&
     (previewModal?.type === "facture" || previewModal?.templateKey === "hahitantsoa.invoice.v1") &&
@@ -3340,7 +3349,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                 </div>
 
                 {/* Facture finale */}
-                <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 flex flex-col justify-between">
+                <div className={`rounded-xl border border-slate-200 bg-slate-50/50 p-4 flex flex-col justify-between ${invoiceBlockReason && !hasIssuedInvoice ? "grayscale" : ""}`}>
                   <div>
                     <div className="flex items-center justify-between mb-2">
                       <div className="w-9 h-9 rounded-lg bg-blue-100 text-blue-700 flex items-center justify-center text-base">
@@ -3352,29 +3361,30 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                     </div>
                     <p className="font-bold text-slate-900 text-sm">Facture Officielle</p>
                     <p className="text-xs text-slate-500 mt-1">
-                      {invoiceDoc ? `Émise le ${formatDateFr(invoiceDoc.prepared_at || invoiceDoc.created_at)}` : "Disponible à l'aperçu"}
+                      {invoiceDoc ? `Émise le ${formatDateFr(invoiceDoc.prepared_at || invoiceDoc.created_at)}` : (invoiceBlockReason ?? "Disponible à l'aperçu")}
                     </p>
                   </div>
                   <div className="mt-4 pt-3 border-t border-slate-200 flex items-center gap-2">
                     <button
                       type="button"
-                      disabled={remainingTotalAmount > 0 && !hasIssuedInvoice}
+                      disabled={Boolean(invoiceBlockReason) && !hasIssuedInvoice}
+                      title={(!hasIssuedInvoice && invoiceBlockReason) || undefined}
                       onClick={() => setPreviewModal({
                         title: "Facture Officielle Hahitantsoa",
                         documentInstanceId: invoiceDoc?.id,
                         templateKey: "hahitantsoa.invoice.v1",
                         type: "facture",
                       })}
-                      className="flex-1 rounded-lg bg-white border border-slate-200 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 transition-colors flex items-center justify-center gap-1"
+                      className="disabled:grayscale disabled:opacity-50 disabled:cursor-not-allowed flex-1 rounded-lg bg-white border border-slate-200 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 transition-colors flex items-center justify-center gap-1"
                     >
                       <i className="fa-solid fa-eye text-blue-600"></i> Aperçu
                     </button>
                     <button
                       type="button"
                       onClick={() => void generateDocument("hahitantsoa.invoice.v1", "Facture officielle")}
-                      disabled={busy !== null || remainingTotalAmount > 0}
-                      title={remainingTotalAmount > 0 ? "La facture définitive ne peut être émise tant que le dossier n'est pas intégralement soldé." : "Régénérer / actualiser la facture avec les dernières modifications"}
-                      className="rounded-lg bg-slate-100 border border-slate-200 px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-200 disabled:opacity-50 disabled:cursor-not-allowed"
+                      disabled={busy !== null || Boolean(invoiceBlockReason)}
+                      title={invoiceBlockReason ?? "Régénérer / actualiser la facture avec les dernières modifications"}
+                      className="disabled:grayscale disabled:opacity-50 disabled:cursor-not-allowed rounded-lg bg-slate-100 border border-slate-200 px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-200"
                     >
                       <i className="fa-solid fa-arrows-rotate text-blue-600"></i>
                     </button>
@@ -3490,7 +3500,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                 </div>
 
                 {/* Bon de livraison */}
-                <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 flex flex-col justify-between">
+                <div className={`rounded-xl border border-slate-200 bg-slate-50/50 p-4 flex flex-col justify-between ${deliveryBlockReason && !hasIssuedDeliveryNote ? "grayscale" : ""}`}>
                   <div>
                     <div className="flex items-center justify-between mb-2">
                       <div className="w-9 h-9 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center text-base">
@@ -3502,20 +3512,21 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                     </div>
                     <p className="font-bold text-slate-900 text-sm">Bon de Livraison / Sortie</p>
                     <p className="text-xs text-slate-500 mt-1">
-                      {deliveryNoteDoc ? `Généré le ${formatDateFr(deliveryNoteDoc.prepared_at || deliveryNoteDoc.created_at)}` : "Mise à disposition"}
+                      {deliveryNoteDoc ? `Généré le ${formatDateFr(deliveryNoteDoc.prepared_at || deliveryNoteDoc.created_at)}` : (deliveryBlockReason ?? "Mise à disposition")}
                     </p>
                   </div>
                   <div className="mt-4 pt-3 border-t border-slate-200 flex items-center gap-2">
                     <button
                       type="button"
-                      disabled={!hasIssuedInvoice && !deliveryNoteDoc}
+                      disabled={Boolean(deliveryBlockReason) && !hasIssuedDeliveryNote}
+                      title={(!hasIssuedDeliveryNote && deliveryBlockReason) || undefined}
                       onClick={() => setPreviewModal({
                         title: "Bon de Livraison Hahitantsoa",
                         documentInstanceId: deliveryNoteDoc?.id,
                         templateKey: "hahitantsoa.delivery_note.v1",
                         type: "bon_livraison",
                       })}
-                      className="flex-1 rounded-lg bg-white border border-slate-200 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 transition-colors flex items-center justify-center gap-1"
+                      className="disabled:grayscale disabled:opacity-50 disabled:cursor-not-allowed flex-1 rounded-lg bg-white border border-slate-200 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 transition-colors flex items-center justify-center gap-1"
                     >
                       <i className="fa-solid fa-eye text-emerald-600"></i> Aperçu
                     </button>
@@ -3523,8 +3534,8 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                       <button
                         type="button"
                         onClick={() => void generateDocument("hahitantsoa.delivery_note.v1", "Bon de livraison")}
-                        disabled={busy !== null || !hasIssuedInvoice || remainingTotalAmount > 0}
-                        className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                        disabled={busy !== null || Boolean(deliveryBlockReason)}
+                        className="disabled:grayscale disabled:opacity-50 disabled:cursor-not-allowed rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
                       >
                         Générer
                       </button>
@@ -3745,27 +3756,31 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                   <p className="text-xs text-slate-500 mt-0.5">
                     Émission du bon de livraison / passation et suivi de la remise des clés, des articles et de l'espace
                   </p>
+                  {deliveryBlockReason && !hasIssuedDeliveryNote && (
+                    <p className="mt-1 text-xs text-slate-700">{deliveryBlockReason}</p>
+                  )}
                 </div>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    disabled={!hasIssuedInvoice && !deliveryNoteDoc}
+                    disabled={Boolean(deliveryBlockReason) && !hasIssuedDeliveryNote}
+                    title={(!hasIssuedDeliveryNote && deliveryBlockReason) || undefined}
                     onClick={() => setPreviewModal({
                       title: "Bon de Livraison / Sortie Hahitantsoa",
                       documentInstanceId: deliveryNoteDoc?.id,
                       templateKey: "hahitantsoa.delivery_note.v1",
                       type: "bon_livraison",
                     })}
-                    className="flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-white px-3.5 py-2 font-bold text-emerald-700 hover:bg-emerald-50 text-xs shadow-2xs transition-colors"
+                    className="disabled:grayscale disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-white px-3.5 py-2 font-bold text-emerald-700 hover:bg-emerald-50 text-xs shadow-2xs transition-colors"
                   >
                     <i className="fa-solid fa-eye text-emerald-600"></i> Aperçu Bon de Sortie / Livraison
                   </button>
                   {!deliveryNoteDoc && (
                     <button
                       type="button"
-                      disabled={busy !== null || !hasIssuedInvoice || remainingTotalAmount > 0}
+                      disabled={busy !== null || Boolean(deliveryBlockReason)}
                       onClick={() => void generateDocument("hahitantsoa.delivery_note.v1", "Bon de livraison")}
-                      className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 font-bold text-white hover:bg-emerald-700 disabled:opacity-50 text-xs shadow-sm transition-colors"
+                      className="disabled:grayscale disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 font-bold text-white hover:bg-emerald-700 text-xs shadow-sm transition-colors"
                     >
                       <i className="fa-solid fa-truck"></i> Émettre le Bon
                     </button>
