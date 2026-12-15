@@ -1,7 +1,7 @@
 # Runbook — Keyring local versionné TitanSign, rotation forward-only et gestion de compromission
 
-Date : 2026-12-15  
-Périmètre : Coffre de preuves TitanSign (`backend/apps/signatures/local_keyring.py`, `evidence_keys.py`, `evidence_crypto.py`).  
+Date : 2026-12-15
+Périmètre : Coffre de preuves TitanSign (`backend/apps/signatures/local_keyring.py`, `evidence_keys.py`, `evidence_crypto.py`).
 Statut : **Qualifié sur clés synthétiques en PostgreSQL isolé — zéro appel KMS externe, zéro clé de production dans le dépôt.**
 
 ---
