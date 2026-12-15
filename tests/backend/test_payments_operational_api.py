@@ -213,7 +213,7 @@ def test_reconcile_payment_does_not_disclose_unknown_payment(sensitive_client):
     assert response.json()["code"] == "reconciliation_evidence_required"
 
 
-def test_payment_list_filter_by_status(authenticated_client, authenticated_user):
+def test_payment_list_filter_by_status(sensitive_client, authenticated_user):
     Payment.objects.create(
         payment_kind=PaymentKind.DEPOSIT,
         payment_method=PaymentMethod.CASH,
@@ -233,14 +233,14 @@ def test_payment_list_filter_by_status(authenticated_client, authenticated_user)
         updated_by=authenticated_user,
     )
 
-    response = authenticated_client.get(PAYMENT_LIST_URL + "?status=pending")
+    response = sensitive_client.get(PAYMENT_LIST_URL + "?status=pending")
     assert response.status_code == 200
     results = response.json()
     assert len(results) == 1
     assert results[0]["payment_status"] == PaymentStatus.PENDING
 
 
-def test_payment_list_filter_by_kind(authenticated_client, authenticated_user):
+def test_payment_list_filter_by_kind(sensitive_client, authenticated_user):
     Payment.objects.create(
         payment_kind=PaymentKind.DEPOSIT,
         payment_method=PaymentMethod.CASH,
@@ -260,14 +260,14 @@ def test_payment_list_filter_by_kind(authenticated_client, authenticated_user):
         updated_by=authenticated_user,
     )
 
-    response = authenticated_client.get(PAYMENT_LIST_URL + "?kind=deposit")
+    response = sensitive_client.get(PAYMENT_LIST_URL + "?kind=deposit")
     assert response.status_code == 200
     results = response.json()
     assert len(results) == 1
     assert results[0]["payment_kind"] == PaymentKind.DEPOSIT
 
 
-def test_payment_list_filter_by_method(authenticated_client, authenticated_user):
+def test_payment_list_filter_by_method(sensitive_client, authenticated_user):
     Payment.objects.create(
         payment_kind=PaymentKind.DEPOSIT,
         payment_method=PaymentMethod.CASH,
@@ -287,14 +287,14 @@ def test_payment_list_filter_by_method(authenticated_client, authenticated_user)
         updated_by=authenticated_user,
     )
 
-    response = authenticated_client.get(PAYMENT_LIST_URL + "?method=bank_transfer")
+    response = sensitive_client.get(PAYMENT_LIST_URL + "?method=bank_transfer")
     assert response.status_code == 200
     results = response.json()
     assert len(results) == 1
     assert results[0]["payment_method"] == PaymentMethod.BANK_TRANSFER
 
 
-def test_payment_list_filter_by_reservation_draft_id(authenticated_client, authenticated_user):
+def test_payment_list_filter_by_reservation_draft_id(sensitive_client, authenticated_user):
 
     customer = Customer.objects.create(
         display_name="Filter customer",
@@ -331,7 +331,7 @@ def test_payment_list_filter_by_reservation_draft_id(authenticated_client, authe
         updated_by=authenticated_user,
     )
 
-    response = authenticated_client.get(
+    response = sensitive_client.get(
         PAYMENT_LIST_URL + "?reservation_draft_id=" + str(reservation.id)
     )
     assert response.status_code == 200

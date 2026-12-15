@@ -99,12 +99,15 @@ def test_sensitive_user_can_settle_and_authenticated_user_can_list_retrieve_bill
 
     confirmed_payment = confirm_payment(payment=payment, actor=actor).payment
 
-    list_response = authenticated_client.get(BILLING_INVOICE_LIST_URL)
+    assert authenticated_client.get(BILLING_INVOICE_LIST_URL).status_code == 403
+    assert authenticated_client.get(f"{BILLING_INVOICE_LIST_URL}{invoice.id}/").status_code == 403
+
+    list_response = sensitive_client.get(BILLING_INVOICE_LIST_URL)
     assert list_response.status_code == 200
     assert len(list_response.json()) == 1
     assert list_response.json()[0]["invoice_status"] == "open"
 
-    detail_response = authenticated_client.get(f"{BILLING_INVOICE_LIST_URL}{invoice.id}/")
+    detail_response = sensitive_client.get(f"{BILLING_INVOICE_LIST_URL}{invoice.id}/")
     assert detail_response.status_code == 200
     assert detail_response.json()["id"] == str(invoice.id)
 
@@ -352,7 +355,7 @@ def test_billing_invoice_list_filter_by_status(
         content_type="application/json",
     )
 
-    response = authenticated_client.get(f"{BILLING_INVOICE_LIST_URL}?status=open")
+    response = sensitive_client.get(f"{BILLING_INVOICE_LIST_URL}?status=open")
     assert response.status_code == 200
     results = response.json()
     assert len(results) == 1
@@ -360,10 +363,10 @@ def test_billing_invoice_list_filter_by_status(
     assert results[0]["invoice_status"] == "open"
 
 
-def test_billing_invoice_list_filter_by_source_kind(authenticated_client, django_user_model):
+def test_billing_invoice_list_filter_by_source_kind(sensitive_client, django_user_model):
     actor, _, invoice = _issued_invoice(django_user_model)
 
-    response = authenticated_client.get(
+    response = sensitive_client.get(
         f"{BILLING_INVOICE_LIST_URL}?source_kind=inventory_damage_loss_excess_receivable"
     )
     assert response.status_code == 200
@@ -372,20 +375,18 @@ def test_billing_invoice_list_filter_by_source_kind(authenticated_client, django
     assert results[0]["id"] == str(invoice.id)
 
 
-def test_billing_invoice_list_filter_by_reservation_draft_id(
-    authenticated_client, django_user_model
-):
+def test_billing_invoice_list_filter_by_reservation_draft_id(sensitive_client, django_user_model):
     actor1, rd1, invoice1 = _issued_invoice(django_user_model, quantity=1)
     actor2, rd2, invoice2 = _issued_invoice(django_user_model, quantity=2)
 
-    response = authenticated_client.get(f"{BILLING_INVOICE_LIST_URL}?reservation_draft_id={rd1.id}")
+    response = sensitive_client.get(f"{BILLING_INVOICE_LIST_URL}?reservation_draft_id={rd1.id}")
     assert response.status_code == 200
     results = response.json()
     assert len(results) == 1
     assert results[0]["id"] == str(invoice1.id)
 
 
-def test_billing_invoice_list_filter_by_amount_range(authenticated_client, django_user_model):
+def test_billing_invoice_list_filter_by_amount_range(sensitive_client, django_user_model):
     actor1, _, low_invoice = _issued_invoice(
         django_user_model,
         caution_amount=Decimal("5000.00"),
@@ -401,7 +402,7 @@ def test_billing_invoice_list_filter_by_amount_range(authenticated_client, djang
 
     mid_amount = (low_invoice.amount + high_invoice.amount) / 2
 
-    response = authenticated_client.get(
+    response = sensitive_client.get(
         f"{BILLING_INVOICE_LIST_URL}?min_amount={low_invoice.amount}&max_amount={mid_amount}"
     )
     assert response.status_code == 200
@@ -410,13 +411,13 @@ def test_billing_invoice_list_filter_by_amount_range(authenticated_client, djang
     assert Decimal(results[0]["amount"]) == low_invoice.amount
 
 
-def test_billing_invoice_list_filter_by_issued_date_range(authenticated_client, django_user_model):
+def test_billing_invoice_list_filter_by_issued_date_range(sensitive_client, django_user_model):
     actor, _, invoice = _issued_invoice(django_user_model)
 
     past = (invoice.issued_at - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%S")
     future = (invoice.issued_at + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%S")
 
-    response = authenticated_client.get(
+    response = sensitive_client.get(
         f"{BILLING_INVOICE_LIST_URL}?issued_after={past}&issued_before={future}"
     )
     assert response.status_code == 200
@@ -425,31 +426,31 @@ def test_billing_invoice_list_filter_by_issued_date_range(authenticated_client, 
     assert results[0]["id"] == str(invoice.id)
 
     too_past = (invoice.issued_at + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%S")
-    response = authenticated_client.get(f"{BILLING_INVOICE_LIST_URL}?issued_after={too_past}")
+    response = sensitive_client.get(f"{BILLING_INVOICE_LIST_URL}?issued_after={too_past}")
     assert response.status_code == 200
     assert len(response.json()) == 0
 
 
-def test_billing_invoice_list_search_by_customer_name(authenticated_client, django_user_model):
+def test_billing_invoice_list_search_by_customer_name(sensitive_client, django_user_model):
     actor, _, invoice = _issued_invoice(django_user_model)
 
-    response = authenticated_client.get(f"{BILLING_INVOICE_LIST_URL}?search=Settlement+model")
+    response = sensitive_client.get(f"{BILLING_INVOICE_LIST_URL}?search=Settlement+model")
     assert response.status_code == 200
     results = response.json()
     assert len(results) == 1
     assert results[0]["id"] == str(invoice.id)
 
-    response = authenticated_client.get(f"{BILLING_INVOICE_LIST_URL}?search=NonExistentCustomer")
+    response = sensitive_client.get(f"{BILLING_INVOICE_LIST_URL}?search=NonExistentCustomer")
     assert response.status_code == 200
     assert len(response.json()) == 0
 
 
 def test_billing_invoice_detail_exposes_outstanding_closeout_summary(
-    authenticated_client, django_user_model
+    sensitive_client, django_user_model
 ) -> None:
     actor, _, invoice = _issued_invoice(django_user_model)
 
-    response = authenticated_client.get(f"{BILLING_INVOICE_LIST_URL}{invoice.id}/")
+    response = sensitive_client.get(f"{BILLING_INVOICE_LIST_URL}{invoice.id}/")
 
     assert response.status_code == 200
     payload = response.json()
@@ -480,7 +481,7 @@ def test_billing_invoice_detail_exposes_settled_closeout_summary(
     )
     assert settle_response.status_code == 200
 
-    response = authenticated_client.get(f"{BILLING_INVOICE_LIST_URL}{invoice.id}/")
+    response = sensitive_client.get(f"{BILLING_INVOICE_LIST_URL}{invoice.id}/")
 
     assert response.status_code == 200
     payload = response.json()
@@ -491,7 +492,7 @@ def test_billing_invoice_detail_exposes_settled_closeout_summary(
 
 
 def test_billing_invoice_list_filter_by_closeout_status_outstanding(
-    authenticated_client, django_user_model
+    sensitive_client, django_user_model
 ) -> None:
     actor_open, _, open_invoice = _issued_invoice(django_user_model, quantity=1)
     actor_paid, rd_paid, paid_invoice = _issued_invoice(django_user_model, quantity=2)
@@ -507,7 +508,7 @@ def test_billing_invoice_list_filter_by_closeout_status_outstanding(
     confirmed_payment = confirm_payment(payment=payment, actor=actor_paid).payment
     settle_billing_invoice(invoice=paid_invoice, payment=confirmed_payment, actor=actor_paid)
 
-    response = authenticated_client.get(f"{BILLING_INVOICE_LIST_URL}?closeout_status=outstanding")
+    response = sensitive_client.get(f"{BILLING_INVOICE_LIST_URL}?closeout_status=outstanding")
 
     assert response.status_code == 200
     results = response.json()
@@ -516,7 +517,7 @@ def test_billing_invoice_list_filter_by_closeout_status_outstanding(
 
 
 def test_billing_invoice_list_filter_by_closeout_status_settled(
-    authenticated_client, django_user_model
+    sensitive_client, django_user_model
 ) -> None:
     actor_open, _, open_invoice = _issued_invoice(django_user_model, quantity=1)
     actor_paid, rd_paid, paid_invoice = _issued_invoice(django_user_model, quantity=2)
@@ -532,7 +533,7 @@ def test_billing_invoice_list_filter_by_closeout_status_settled(
     confirmed_payment = confirm_payment(payment=payment, actor=actor_paid).payment
     settle_billing_invoice(invoice=paid_invoice, payment=confirmed_payment, actor=actor_paid)
 
-    response = authenticated_client.get(f"{BILLING_INVOICE_LIST_URL}?closeout_status=settled")
+    response = sensitive_client.get(f"{BILLING_INVOICE_LIST_URL}?closeout_status=settled")
 
     assert response.status_code == 200
     results = response.json()
@@ -541,7 +542,7 @@ def test_billing_invoice_list_filter_by_closeout_status_settled(
 
 
 def test_billing_invoice_list_filter_by_has_remaining_balance(
-    authenticated_client, django_user_model
+    sensitive_client, django_user_model
 ) -> None:
     actor_open, _, open_invoice = _issued_invoice(django_user_model, quantity=1)
     actor_paid, rd_paid, paid_invoice = _issued_invoice(django_user_model, quantity=2)
@@ -557,12 +558,8 @@ def test_billing_invoice_list_filter_by_has_remaining_balance(
     confirmed_payment = confirm_payment(payment=payment, actor=actor_paid).payment
     settle_billing_invoice(invoice=paid_invoice, payment=confirmed_payment, actor=actor_paid)
 
-    true_response = authenticated_client.get(
-        f"{BILLING_INVOICE_LIST_URL}?has_remaining_balance=true"
-    )
-    false_response = authenticated_client.get(
-        f"{BILLING_INVOICE_LIST_URL}?has_remaining_balance=false"
-    )
+    true_response = sensitive_client.get(f"{BILLING_INVOICE_LIST_URL}?has_remaining_balance=true")
+    false_response = sensitive_client.get(f"{BILLING_INVOICE_LIST_URL}?has_remaining_balance=false")
 
     assert true_response.status_code == 200
     assert [item["id"] for item in true_response.json()] == [str(open_invoice.id)]

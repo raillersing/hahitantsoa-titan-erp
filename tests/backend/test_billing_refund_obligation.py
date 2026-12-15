@@ -278,7 +278,7 @@ def test_sensitive_user_can_correct_partially_paid_invoice(
     assert payload["refund_amount"] == "7000.00"
     assert payload["status"] == "pending"
 
-    detail = authenticated_client.get(f"{BILLING_INVOICE_LIST_URL}{invoice.id}/")
+    detail = sensitive_client.get(f"{BILLING_INVOICE_LIST_URL}{invoice.id}/")
     assert detail.status_code == 200
     invoice_payload = detail.json()
     assert invoice_payload["invoice_status"] == "cancelled"
@@ -339,7 +339,7 @@ def test_invoice_detail_shows_refunded_closeout_summary(
     )
     assert execute_response.status_code == 200
 
-    detail = authenticated_client.get(f"{BILLING_INVOICE_LIST_URL}{invoice.id}/")
+    detail = sensitive_client.get(f"{BILLING_INVOICE_LIST_URL}{invoice.id}/")
 
     assert detail.status_code == 200
     payload = detail.json()

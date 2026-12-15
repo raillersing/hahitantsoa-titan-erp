@@ -497,7 +497,8 @@ def test_sensitive_user_can_create_confirm_and_authenticated_user_can_list_payme
     assert create_payload["payment_status"] == PaymentStatus.PENDING
     assert create_payload["receipt_document"] is None
 
-    list_response = authenticated_client.get(PAYMENT_LIST_URL)
+    assert authenticated_client.get(PAYMENT_LIST_URL).status_code == 403
+    list_response = sensitive_client.get(PAYMENT_LIST_URL)
     assert list_response.status_code == 200
     assert len(list_response.json()) == 1
 
@@ -625,7 +626,13 @@ def test_sensitive_user_can_create_and_filter_hahitantsoa_event_draft_payment(
     assert payload["reservation_draft"] is None
     assert payload["hahitantsoa_event_draft"] == str(event_draft.id)
 
-    list_response = authenticated_client.get(
+    assert (
+        authenticated_client.get(
+            f"{PAYMENT_LIST_URL}?hahitantsoa_event_draft_id={event_draft.id}"
+        ).status_code
+        == 403
+    )
+    list_response = sensitive_client.get(
         f"{PAYMENT_LIST_URL}?hahitantsoa_event_draft_id={event_draft.id}"
     )
     assert list_response.status_code == 200

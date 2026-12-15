@@ -399,7 +399,7 @@ def test_invoice_serializer_exposes_overdue_lifecycle_and_due_presets(
         installments=[_item("15000.00", due_at=_past(5))],
         actor=actor,
     )
-    detail = authenticated_client.get(f"{BILLING_INVOICE_LIST_URL}{invoice.id}/")
+    detail = sensitive_client.get(f"{BILLING_INVOICE_LIST_URL}{invoice.id}/")
     assert detail.status_code == 200
     payload = detail.json()
     assert payload["installment_lifecycle"] == "overdue"
@@ -426,7 +426,7 @@ def test_invoice_serializer_lifecycle_paid_after_full_allocation(
     )
     assert allocate_response.status_code == 200
 
-    detail = authenticated_client.get(f"{BILLING_INVOICE_LIST_URL}{invoice.id}/")
+    detail = sensitive_client.get(f"{BILLING_INVOICE_LIST_URL}{invoice.id}/")
     assert detail.status_code == 200
     payload = detail.json()
     assert payload["invoice_status"] == "settled"
