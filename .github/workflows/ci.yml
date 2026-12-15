@@ -275,6 +275,94 @@ jobs:
             backend-runtime.log
           if-no-files-found: ignore
 
+  titansign-bridge:
+    name: TitanSign Bridge synthetic qualification
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        if: hashFiles('packages/titansign_bridge/bridge_pairing.py') != ''
+        with:
+          python-version: '3.14'
+      - name: Install Bridge test dependencies
+        if: hashFiles('packages/titansign_bridge/bridge_pairing.py') != ''
+        run: python -m pip install 'pytest>=9,<10' 'cryptography==51.0.1'
+      - name: Test Bridge package
+        if: hashFiles('packages/titansign_bridge/bridge_pairing.py') != ''
+        working-directory: packages/titansign_bridge
+        run: python -m pytest -c /dev/null --rootdir=. -ra tests
+
+  titansign-pg-qualification:
+    name: TitanSign PostgreSQL & PDF qualification
+    needs: classify-changes
+    if: needs.classify-changes.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: titansign_ci_schema
+          POSTGRES_USER: titansign_ci
+          POSTGRES_PASSWORD: titansign_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U titansign_ci -d titansign_ci_schema"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      POSTGRES_DB: titansign_ci_schema
+      POSTGRES_USER: titansign_ci
+      POSTGRES_PASSWORD: titansign_ci
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: "5432"
+      TITANSIGN_TEST_POSTGRES_PORT: "5432"
+      DJANGO_DEBUG: "false"
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,testserver
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+          cache: "pip"
+          cache-dependency-path: "pyproject.toml"
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: Run TitanSign PostgreSQL, pypdf, pyHanko & unified Ergon acceptance tests
+        run: python -m pytest -ra tests/backend/test_titansign_*.py
+
+  titansign-playwright:
+    name: TitanSign Playwright Chromium qualification
+    needs: classify-changes
+    if: needs.classify-changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies & Chromium
+        run: |
+          npm ci
+          npm exec playwright -- install --with-deps chromium
+      - name: Run TitanSign Chromium fixture & commercial screens E2E
+        run: >-
+          npm exec playwright -- test
+          e2e/titansign-visual-fixture.spec.ts
+          e2e/titansign-erp-commercial-screens.spec.ts
+          --project='Desktop Chrome' --retries=0
+
   ci-policy-gate:
     name: CI policy gate
     runs-on: ubuntu-latest
@@ -284,9 +372,33 @@ jobs:
       - backend-quality
       - frontend-quality
       - tooling-quality
+      - titansign-bridge
+      - titansign-pg-qualification
+      - titansign-playwright
     steps:
       - name: Check out repository
         uses: actions/checkout@v5
+
+      - name: Verify Bridge qualification completed
+        env:
+          BRIDGE_RESULT: ${{ needs.titansign-bridge.result }}
+        run: test "$BRIDGE_RESULT" = success
+
+      - name: Verify TitanSign PG & Playwright qualifications completed when required
+        env:
+          BACKEND_REQUIRED: ${{ needs.classify-changes.outputs.backend }}
+          TS_PG_RESULT: ${{ needs.titansign-pg-qualification.result }}
+          FRONTEND_REQUIRED: ${{ needs.classify-changes.outputs.frontend }}
+          TS_PW_RESULT: ${{ needs.titansign-playwright.result }}
+        run: |
+          if [ "$BACKEND_REQUIRED" = true ] && [ "$TS_PG_RESULT" != success ]; then
+            echo "ERROR: titansign-pg-qualification required but result is '$TS_PG_RESULT'" >&2
+            exit 1
+          fi
+          if [ "$FRONTEND_REQUIRED" = true ] && [ "$TS_PW_RESULT" != success ]; then
+            echo "ERROR: titansign-playwright required but result is '$TS_PW_RESULT'" >&2
+            exit 1
+          fi
 
       - name: Verify required checks completed
         env:

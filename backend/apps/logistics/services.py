@@ -10,6 +10,7 @@ from apps.audit.services import record_audit_event_on_commit
 from apps.documents.services import create_document_instance_from_reservation_draft
 from apps.identity.authorization import is_logistics_operator_actor
 from apps.logistics.models import (
+    HandoverSignatureStatus,
     LogisticsEvent,
     LogisticsEventItemLine,
     LogisticsEventStatus,
@@ -510,6 +511,7 @@ def update_logistics_event_signature(
         )
 
     event.signature_status = signature_status
+    event.signature_received = signature_status == HandoverSignatureStatus.RECEIVED
     event.signed_by_client_name = signed_by_client_name
     event.signature_exception_reason = signature_exception_reason
     if signed_document_file:
@@ -520,6 +522,7 @@ def update_logistics_event_signature(
     event.save(
         update_fields=[
             "signature_status",
+            "signature_received",
             "signed_by_client_name",
             "signature_exception_reason",
             "signed_document_file",

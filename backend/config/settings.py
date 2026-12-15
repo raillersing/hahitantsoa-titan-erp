@@ -60,6 +60,7 @@ INSTALLED_APPS = [
     "apps.material_package.apps.MaterialPackageConfig",
     "apps.hr_payroll.apps.HrPayrollConfig",
     "apps.procurement.apps.ProcurementConfig",
+    "apps.signatures.apps.SignaturesConfig",
     "rest_framework",
     "drf_spectacular",
 ]
@@ -104,6 +105,23 @@ DATABASES = {
         "PORT": get_env("POSTGRES_PORT", "5432"),
     }
 }
+
+DATABASE_ROUTERS = ["apps.signatures.db_router.TitanSignSchemaRouter"]
+
+# TitanSign dedicated schema and runtime feature flags (strictly OFF by default).
+TITANSIGN_SCHEMA = get_env("TITANSIGN_SCHEMA", "titansign")
+TITANSIGN_ENABLED = get_bool_env("TITANSIGN_ENABLED", default=False)
+TITANSIGN_EMPLOYEE_CAPTURE_ENABLED = get_bool_env(
+    "TITANSIGN_EMPLOYEE_CAPTURE_ENABLED", default=False
+)
+TITANSIGN_PAPER_SCAN_ENABLED = get_bool_env("TITANSIGN_PAPER_SCAN_ENABLED", default=False)
+TITANSIGN_OPERATIONAL_FREEZE_ENABLED = get_bool_env(
+    "TITANSIGN_OPERATIONAL_FREEZE_ENABLED", default=False
+)
+TITANSIGN_SINGLE_TENANT_ID = get_env(
+    "TITANSIGN_SINGLE_TENANT_ID", "11111111-1111-4111-8111-111111111111"
+)
+TITANSIGN_EVIDENCE_WRAPPING_KEY = get_env("TITANSIGN_EVIDENCE_WRAPPING_KEY", "")
 
 REDIS_HOST = get_env("REDIS_HOST", "redis")
 REDIS_PORT = int(get_env("REDIS_PORT", "6379"))

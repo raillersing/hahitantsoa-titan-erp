@@ -56,6 +56,7 @@ import { capabilitiesForUser } from "../capabilities";
 import { ProformaVersionHistoryModal } from "../components/ProformaVersionHistoryModal";
 import { buildProformaVersionHistory } from "../proformaVersionHistory";
 import { hasContractSignature } from "../syncContractEvidence";
+import { DossierCommercialSignatureSection } from "../features/signatures/components/DossierCommercialSignatureSection";
 import { formatOperationalRevision, listFiscalDocuments, selectFiscalArtifact } from "../syncFiscalDocuments";
 import {
   DraftConflictResolutionModal,
@@ -3531,6 +3532,8 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                   </div>
                 </div>
               </div>
+
+              <DossierCommercialSignatureSection activity="hahitantsoa" dossierId={draft.id} />
 
               {/* Historique des versements avec bouton reçu de paiement officiel */}
               <div className="mt-6 rounded-xl border border-slate-200 bg-white p-5">

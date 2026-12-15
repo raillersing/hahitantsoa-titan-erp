@@ -2,6 +2,7 @@ from django.contrib import admin
 from django.urls import include, path
 from drf_spectacular.views import SpectacularAPIView, SpectacularRedocView, SpectacularSwaggerView
 
+from apps.signatures.urls import build_erp_runtime_urlpatterns
 from config.health import healthz, readyz
 from config.metrics import metrics
 
@@ -30,6 +31,7 @@ urlpatterns = [
     path("api/v1/hr/", include("apps.hr_payroll.urls")),
     path("api/v1/reports/", include("apps.common.urls")),
     path("api/v1/numbering/", include("apps.common.numbering_urls")),
+    path("api/v1/signatures/", include(build_erp_runtime_urlpatterns())),
     path("readyz/", readyz, name="readyz"),
     path("metrics/", metrics, name="metrics"),
     path("api-auth/", include("rest_framework.urls", namespace="rest_framework")),
