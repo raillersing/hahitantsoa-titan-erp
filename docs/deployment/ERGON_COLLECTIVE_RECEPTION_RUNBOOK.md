@@ -115,11 +115,10 @@ ERGON_COLLECTIVE_CONFIG_DIR=/etc/ergon-collective-uat \
   bash deploy/collective-uat/ergon-collective.sh update-from-main
 ```
 
-`update-from-main` exécute systématiquement :
-1. Une sauvegarde horodatée et vérifiée par `SHA256SUMS` avant toute modification.
-2. La reconstruction des images Gunicorn et SPA statique sur le nouveau SHA de `main`.
-3. Les migrations Django et TitanSign idempotentes (le marqueur `seeded.marker` empêche tout ré-ensemencement destructif).
-4. La vérification du rôle runtime `NOSUPERUSER`.
+- `init-config` génère aussi une clé dédiée de chiffrement des sauvegardes (`backup.key`, `chmod 0600`) afin qu'aucun secret (`collective.env`, keyring versionné, certificats de test) ne soit stocké en clair dans les archives de sauvegarde (`secrets.tar.enc`, AES-256-CBC + PBKDF2-SHA256).
+- `deploy-off` et `update-from-main` vérifient strictement un checkout propre sur `main` aligné sur `origin/main` (ou un `--approved-sha <40-hex>` explicite), refusent tout arbre sale ou branche inattendue, construisent les images `backend` et `frontend` avec le même `ERGON_GIT_SHA`, et `status` contrôle en direct le SHA réellement servi par les deux conteneurs.
+- `backup` applique une **fenêtre de quiescence explicite** (arrêt temporaire des écrivains applicatifs `caddy`/`frontend`/`backend` avec redémarrage garanti par `trap`) afin de garantir un point cohérent entre PostgreSQL (avec `pg_current_wal_lsn()`), les médias privés, le keyring versionné et les certificats de test ; `SHA256SUMS` contrôle l'intégrité du stockage en complément de la quiescence, jamais en remplacement.
+- `restore-verify` déchiffre `secrets.tar.enc`, restaure la base dans une base temporaire isolée (`ergon_collective_verify_*`, jamais la base active ni la production), extrait les médias dans un répertoire isolé, vérifie les références documentaires DB ↔ médias, les permissions RBAC des comptes, le déchiffrement des preuves historiques TitanSign et l'état de reprise de l'Outbox.
 
 ---
 

@@ -4,8 +4,13 @@
 
 FROM python:3.14-slim
 
+ARG ERGON_GIT_SHA=unknown
+LABEL com.ergon.collective_uat.role="backend" \
+      com.ergon.collective_uat.git_sha="${ERGON_GIT_SHA}"
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    ERGON_BUILD_GIT_SHA="${ERGON_GIT_SHA}"
 
 WORKDIR /app
 
@@ -33,9 +38,11 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 COPY backend/ /app/backend/
 COPY deploy/collective-uat/seed_collective.py /app/deploy/collective-uat/seed_collective.py
 
-RUN mkdir -p /var/lib/ergon/media /var/lib/ergon/staticfiles \
+RUN printf '%s\n' "${ERGON_GIT_SHA}" >/app/BUILD_SHA \
+    && mkdir -p /var/lib/ergon/media /var/lib/ergon/staticfiles \
     && chown -R ergon:ergon /app /var/lib/ergon \
-    && chmod 700 /var/lib/ergon/media
+    && chmod 700 /var/lib/ergon/media \
+    && chmod 644 /app/BUILD_SHA
 
 USER ergon
 

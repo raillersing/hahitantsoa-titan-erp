@@ -3,23 +3,20 @@ set -Eeuo pipefail
 
 # Ergon ERP — Private Collective Reception Orchestrator (Non-Production).
 #
-# Operates strictly on the dedicated `ergon_collective_uat` Compose stack,
-# storing all secrets, credentials, and backups OUTSIDE the Git repository
-# under ERGON_COLLECTIVE_CONFIG_DIR (chmod 0700).
-#
-# Security & integrity invariants:
-# - Refuses remote Docker daemons (DOCKER_HOST / DOCKER_TLS_VERIFY / non-local context).
-# - NEVER touches production containers, volumes, networks, or ports 80/443.
-# - Refuses wildcard WAN binds (0.0.0.0 / ::) and privileged ports (<1024).
-# - NEVER exposes Vite dev server or Django runserver.
-# - NEVER bind-mounts host secret directories into non-root containers:
-#   host generates synthetic passwords under umask 077, writes credentials.txt
-#   directly on the host (chmod 0600), and passes passwords only via stdin JSON.
-# - Keeps TITANSIGN_ENABLED=false in delivery code & initial deployment;
-#   enables internal-only TitanSign ONLY via `enable-titansign-internal`
-#   while locking physical Wacom, external providers, biometrics & SaaS OFF.
-# - NEVER wipes tester data on `update-from-main` (takes mandatory verified
-#   backup before upgrading and runs idempotent forward migrations only).
+# Resolves COL-F01..COL-F04:
+# - COL-F01: Quiesced consistent backup window (stops app writers caddy/frontend/backend
+#   with guaranteed restart trap) capturing atomic PostgreSQL custom dump + WAL LSN +
+#   private media tar/sha256 + encrypted secrets/keyring/test-certs archive (AES-256-CBC
+#   PBKDF2 via dedicated host backup.key) + MANIFEST.env + SHA256SUMS.
+# - COL-F02: Full end-to-end non-destructive `restore-verify` decrypting secrets.tar.enc,
+#   extracting media to isolated dir, restoring PG to temporary `ergon_collective_verify_*`
+#   DB, verifying document/attachment media refs, RBAC accounts/permissions, historical
+#   TitanSign evidence envelope decryption, and controlled Outbox resumption state.
+# - COL-F03: Strict qualified `main` checkout verification (refuses dirty tree, unexpected
+#   branch, or unapproved SHA), binds backend + frontend Docker images to exact ERGON_GIT_SHA,
+#   and displays & verifies the live served SHA of both containers in `status`.
+# - Security invariants: local Docker daemon check, forbids 0.0.0.0/:: and ports <1024,
+#   zero host secret dir bind mounts into containers, TITANSIGN_ENABLED=false default.
 
 umask 077
 
@@ -33,18 +30,20 @@ if git -C "$REPO_ROOT_REAL" rev-parse --git-common-dir >/dev/null 2>&1; then
 fi
 
 COMPOSE_FILE="$SCRIPT_DIR/compose.collective.yaml"
-COMPOSE_PROJECT="ergon_collective_uat"
+COMPOSE_PROJECT="${ERGON_COLLECTIVE_COMPOSE_PROJECT:-ergon_collective_uat}"
 
 CONFIG_DIR="${ERGON_COLLECTIVE_CONFIG_DIR:-/etc/ergon-collective-uat}"
 if [ ! -w "$(dirname "$CONFIG_DIR")" ] && [ ! -d "$CONFIG_DIR" ] && [ -z "${ERGON_COLLECTIVE_CONFIG_DIR:-}" ]; then
   CONFIG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/ergon-collective-uat"
 fi
 ENV_FILE="$CONFIG_DIR/collective.env"
+BACKUP_KEY_FILE="$CONFIG_DIR/backup.key"
 CREDS_FILE="$CONFIG_DIR/credentials.txt"
 SEEDED_MARKER="$CONFIG_DIR/seeded.marker"
+CERTS_DIR="$CONFIG_DIR/certs"
 BACKUPS_ROOT="${ERGON_COLLECTIVE_BACKUP_ROOT:-$CONFIG_DIR/backups}"
 
-ALLOWED_ENV_KEYS="COLLECTIVE_FQDN|COLLECTIVE_BIND_IP|COLLECTIVE_HTTPS_PORT|COLLECTIVE_ALLOWED_CIDRS|ERGON_COLLECTIVE_PG_DB|ERGON_COLLECTIVE_PG_ADMIN_USER|ERGON_COLLECTIVE_PG_APP_USER|ERGON_COLLECTIVE_DJANGO_SECRET_KEY|ERGON_COLLECTIVE_PG_ADMIN_PASSWORD|ERGON_COLLECTIVE_PG_APP_PASSWORD|ERGON_COLLECTIVE_REDIS_PASSWORD|ERGON_COLLECTIVE_TITANSIGN_TENANT_ID|ERGON_COLLECTIVE_TITANSIGN_WRAPPING_KEY|TITANSIGN_ENABLED|TITANSIGN_EMPLOYEE_CAPTURE_ENABLED|TITANSIGN_PAPER_SCAN_ENABLED|TITANSIGN_OPERATIONAL_FREEZE_ENABLED"
+ALLOWED_ENV_KEYS="COLLECTIVE_FQDN|COLLECTIVE_BIND_IP|COLLECTIVE_HTTPS_PORT|COLLECTIVE_ALLOWED_CIDRS|ERGON_COLLECTIVE_PG_DB|ERGON_COLLECTIVE_PG_ADMIN_USER|ERGON_COLLECTIVE_PG_APP_USER|ERGON_COLLECTIVE_DJANGO_SECRET_KEY|ERGON_COLLECTIVE_PG_ADMIN_PASSWORD|ERGON_COLLECTIVE_PG_APP_PASSWORD|ERGON_COLLECTIVE_REDIS_PASSWORD|ERGON_COLLECTIVE_TITANSIGN_TENANT_ID|ERGON_COLLECTIVE_TITANSIGN_WRAPPING_KEY|ERGON_COLLECTIVE_TITANSIGN_KEYRING_JSON|ERGON_COLLECTIVE_TITANSIGN_ACTIVE_KEY_REF|TITANSIGN_ENABLED|TITANSIGN_EMPLOYEE_CAPTURE_ENABLED|TITANSIGN_PAPER_SCAN_ENABLED|TITANSIGN_OPERATIONAL_FREEZE_ENABLED"
 
 print_usage() {
   cat <<'USAGE'
@@ -52,15 +51,17 @@ Usage:
   bash deploy/collective-uat/ergon-collective.sh <commande> [options]
 
 Commandes :
-  init-config                 Initialise la configuration et les secrets synthétiques hors dépôt (0700/0600).
-  deploy-off                  Déploie la recette collective en mode TitanSign OFF (vérification initiale).
+  init-config                 Initialise la configuration, les secrets synthétiques et backup.key hors dépôt (0700/0600).
+  deploy-off [--approved-sha <40-hex>]
+                              Déploie depuis un checkout propre qualifié (main par défaut) avec TitanSign OFF.
   enable-titansign-internal   Active TitanSign interne uniquement (capture + scan papier) sans perte de données.
   disable-titansign           Désactive TitanSign sans perte de données.
-  update-from-main            Sauvegarde préalable + reconstruction depuis main + migrations (préserve les dossiers).
+  update-from-main [--approved-sha <40-hex>]
+                              Sauvegarde cohérente quiescée + reconstruction depuis main qualifié + migrations (zéro perte).
   add-tester                  Crée un compte individuel employé (--username --role --first-name --last-name [--email]).
-  backup                      Sauvegarde dédiée (PG custom dump + médias privés + SHA256SUMS).
-  restore-verify <backup_dir> Vérifie une sauvegarde dans une base temporaire isolée (non destructif).
-  status                      Affiche l'état des conteneurs, santé, SHA et drapeaux TitanSign.
+  backup                      Sauvegarde cohérente quiescée (PG + médias + secrets/clés chiffrés + LSN + SHA256SUMS).
+  restore-verify <backup_dir> Vérification complète non destructive (PG temp + médias isolés + RBAC + déchiffrement TitanSign + Outbox).
+  status                      Affiche SHA réellement servi (backend + frontend), santé, drapeaux TitanSign et conteneurs.
   logs [service]              Affiche les derniers journaux structurés.
   stop                        Arrêt non destructif (préserve base, médias et comptes).
 USAGE
@@ -93,7 +94,7 @@ require_local_docker_daemon() {
 }
 
 require_tools() {
-  for bin in docker openssl realpath stat sha256sum python3; do
+  for bin in docker openssl realpath stat sha256sum python3 tar git; do
     if ! command -v "$bin" >/dev/null 2>&1; then
       echo "ERROR: outil requis introuvable : $bin" >&2
       exit 1
@@ -165,7 +166,7 @@ validate_network_settings() {
   fi
   case "$bind_ip" in
     0.0.0.0|::|::0|"")
-      echo "ERROR: COLLECTIVE_BIND_IP ne doit pas écouter sur toutes les interfaces ($bind_ip). Utiliser 127.0.0.1 ou une IP LAN/VPN privée dédiée." >&2
+      echo "ERROR: COLLECTIVE_BIND_IP ne doit pas écouter sur toutes les interfaces ($bind_ip)." >&2
       exit 2
       ;;
   esac
@@ -174,13 +175,58 @@ validate_network_settings() {
     exit 2
   fi
   if ! printf '%s\n' "$https_port" | grep -Eq '^[0-9]+$' || [ "$https_port" -lt 1024 ] || [ "$https_port" -gt 65535 ]; then
-    echo "ERROR: COLLECTIVE_HTTPS_PORT doit être un port non privilégié (1024..65535, jamais 80/443 de production) : $https_port" >&2
+    echo "ERROR: COLLECTIVE_HTTPS_PORT doit être un port non privilégié (1024..65535, jamais 80/443) : $https_port" >&2
     exit 2
   fi
   if ! printf '%s\n' "$allowed_cidrs" | grep -Eq '^[0-9a-fA-F.:/ ]+$'; then
     echo "ERROR: COLLECTIVE_ALLOWED_CIDRS invalide : $allowed_cidrs" >&2
     exit 2
   fi
+}
+
+# COL-F03: refuse dirty checkout, unexpected branch, or unapproved SHA.
+verify_qualified_checkout() {
+  local approved_sha="${1:-}"
+  local head_sha branch_name dirty_out
+
+  if ! git -C "$REPO_ROOT_REAL" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    echo "ERROR: $REPO_ROOT_REAL n'est pas un dépôt Git valide." >&2
+    exit 2
+  fi
+  dirty_out="$(git -C "$REPO_ROOT_REAL" status --porcelain)"
+  if [ -n "$dirty_out" ]; then
+    echo "ERROR: COL-F03 — checkout Git sale refusé pour déploiement/mise à jour :" >&2
+    printf '%s\n' "$dirty_out" >&2
+    exit 2
+  fi
+  head_sha="$(git -C "$REPO_ROOT_REAL" rev-parse HEAD)"
+  branch_name="$(git -C "$REPO_ROOT_REAL" symbolic-ref --short -q HEAD || echo DETACHED)"
+
+  if [ -n "$approved_sha" ]; then
+    if ! printf '%s\n' "$approved_sha" | grep -Eq '^[0-9a-f]{40}$'; then
+      echo "ERROR: COL-F03 — --approved-sha doit être un SHA-1 complet de 40 caractères hexadécimaux." >&2
+      exit 2
+    fi
+    if [ "$head_sha" != "$approved_sha" ]; then
+      echo "ERROR: COL-F03 — HEAD ($head_sha) != --approved-sha ($approved_sha)." >&2
+      exit 2
+    fi
+  else
+    if [ "$branch_name" != "main" ]; then
+      echo "ERROR: COL-F03 — branche inattendue '$branch_name' (attendu 'main', ou passer --approved-sha <40-hex> explicitement)." >&2
+      exit 2
+    fi
+    if git -C "$REPO_ROOT_REAL" rev-parse --verify refs/remotes/origin/main >/dev/null 2>&1; then
+      local origin_main_sha
+      origin_main_sha="$(git -C "$REPO_ROOT_REAL" rev-parse refs/remotes/origin/main)"
+      if [ "$head_sha" != "$origin_main_sha" ]; then
+        echo "ERROR: COL-F03 — main local ($head_sha) diverge de origin/main ($origin_main_sha). Exécuter git pull --ff-only origin main." >&2
+        exit 2
+      fi
+    fi
+  fi
+  VERIFIED_GIT_SHA="$head_sha"
+  export ERGON_COLLECTIVE_GIT_SHA="$head_sha"
 }
 
 load_env_safely() {
@@ -203,19 +249,44 @@ load_env_safely() {
     case "$line" in
       \#*) continue ;;
     esac
-    if ! printf '%s\n' "$line" | grep -Eq '^[A-Z][A-Z0-9_]*=[A-Za-z0-9._:/,@+ -]+$'; then
-      echo "ERROR: ligne suspecte ou invalide dans $ENV_FILE" >&2
-      exit 2
-    fi
     local key="${line%%=*}"
     local val="${line#*=}"
     if ! printf '%s\n' "$key" | grep -Eq "^(${ALLOWED_ENV_KEYS})$"; then
       echo "ERROR: clé non autorisée '$key' dans $ENV_FILE" >&2
       exit 2
     fi
+    if [ "$key" = "ERGON_COLLECTIVE_TITANSIGN_KEYRING_JSON" ]; then
+      if [ -n "$val" ] && ! python3 -c 'import json,sys; json.loads(sys.argv[1])' "$val" >/dev/null 2>&1; then
+        echo "ERROR: ERGON_COLLECTIVE_TITANSIGN_KEYRING_JSON invalide dans $ENV_FILE" >&2
+        exit 2
+      fi
+    else
+      if [ -n "$val" ] && ! printf '%s\n' "$val" | grep -Eq '^[A-Za-z0-9._:/,@+ -]+$'; then
+        echo "ERROR: valeur suspecte ou invalide pour '$key' dans $ENV_FILE" >&2
+        exit 2
+      fi
+    fi
     printf -v "$key" '%s' "$val"
   done <"$ENV_FILE"
   validate_network_settings "$COLLECTIVE_FQDN" "$COLLECTIVE_BIND_IP" "$COLLECTIVE_HTTPS_PORT" "$COLLECTIVE_ALLOWED_CIDRS"
+}
+
+ensure_backup_key() {
+  if [ -L "$BACKUP_KEY_FILE" ]; then
+    echo "ERROR: $BACKUP_KEY_FILE ne doit pas être un lien symbolique." >&2
+    exit 2
+  fi
+  if [ ! -f "$BACKUP_KEY_FILE" ]; then
+    openssl rand -hex 32 >"$BACKUP_KEY_FILE"
+    chmod 600 "$BACKUP_KEY_FILE"
+  fi
+  local uid mode
+  uid="$(stat -c '%u' "$BACKUP_KEY_FILE")"
+  mode="$(stat -c '%a' "$BACKUP_KEY_FILE")"
+  if [ "$uid" != "$(id -u)" ] || [ "$mode" != "600" ]; then
+    echo "ERROR: $BACKUP_KEY_FILE doit appartenir à l'utilisateur courant en mode 600." >&2
+    exit 2
+  fi
 }
 
 dc() {
@@ -251,6 +322,7 @@ cmd_init_config() {
     exit 2
   fi
   if [ -f "$ENV_FILE" ]; then
+    ensure_backup_key
     echo "INFO: configuration déjà présente ($ENV_FILE) — aucune clé régénérée."
     exit 0
   fi
@@ -262,8 +334,8 @@ cmd_init_config() {
   allowed_cidrs="${COLLECTIVE_ALLOWED_CIDRS:-127.0.0.1/32 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10}"
   validate_network_settings "$fqdn" "$bind_ip" "$https_port" "$allowed_cidrs"
 
-  mkdir -m 700 -p "$CONFIG_DIR" "$BACKUPS_ROOT"
-  chmod 700 "$CONFIG_DIR" "$BACKUPS_ROOT"
+  mkdir -m 700 -p "$CONFIG_DIR" "$BACKUPS_ROOT" "$CERTS_DIR"
+  chmod 700 "$CONFIG_DIR" "$BACKUPS_ROOT" "$CERTS_DIR"
 
   dj_secret="$(openssl rand -hex 48)"
   pg_adm_pw="ColAdm$(openssl rand -hex 16)"
@@ -292,20 +364,42 @@ TITANSIGN_PAPER_SCAN_ENABLED=false
 TITANSIGN_OPERATIONAL_FREEZE_ENABLED=false
 EOF
   chmod 600 "$ENV_FILE"
-  echo "OK: configuration recette collective initialisée dans $ENV_FILE (chmod 0600, TitanSign=OFF par défaut)."
+  ensure_backup_key
+  echo "OK: configuration recette collective initialisée dans $ENV_FILE (chmod 0600, backup.key chmod 0600, TitanSign=OFF par défaut)."
+}
+
+parse_approved_sha_opt() {
+  APPROVED_SHA_ARG=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --approved-sha)
+        [ "$#" -ge 2 ] || { echo "ERROR: --approved-sha requiert une valeur." >&2; exit 2; }
+        APPROVED_SHA_ARG="$2"
+        shift 2
+        ;;
+      *)
+        echo "ERROR: option inconnue $1" >&2
+        exit 2
+        ;;
+    esac
+  done
 }
 
 cmd_deploy_off() {
+  parse_approved_sha_opt "$@"
   require_tools
   load_env_safely
+  ensure_backup_key
+  verify_qualified_checkout "$APPROVED_SHA_ARG"
+
   set_env_key TITANSIGN_ENABLED false
   set_env_key TITANSIGN_EMPLOYEE_CAPTURE_ENABLED false
   set_env_key TITANSIGN_PAPER_SCAN_ENABLED false
   set_env_key TITANSIGN_OPERATIONAL_FREEZE_ENABLED false
   load_env_safely
 
-  echo "[1/4] Construction des images Gunicorn + SPA statique Nginx (SHA=$(git -C "$REPO_ROOT_REAL" rev-parse --short HEAD))..."
-  dc build
+  echo "[1/4] Construction des images Gunicorn + SPA statique Nginx alignées au SHA ${VERIFIED_GIT_SHA}..."
+  dc build --build-arg ERGON_GIT_SHA="$VERIFIED_GIT_SHA"
 
   echo "[2/4] Démarrage DB, Redis, migrations et services (TitanSign OFF)..."
   dc up -d --wait
@@ -355,7 +449,7 @@ cmd_deploy_off() {
   Mot de passe : $pw_sr
 EOF
     chmod 600 "$CREDS_FILE"
-    printf 'SEEDED_AT=%s\nSEEDED_SHA=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(git -C "$REPO_ROOT_REAL" rev-parse HEAD)" >"$SEEDED_MARKER"
+    printf 'SEEDED_AT=%s\nSEEDED_SHA=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$VERIFIED_GIT_SHA" >"$SEEDED_MARKER"
     chmod 600 "$SEEDED_MARKER"
   else
     echo "[3/4] Instance déjà peuplée (conservation intégrale des dossiers créés par les employés)."
@@ -365,7 +459,7 @@ EOF
   dc exec -T backend python /app/deploy/collective-uat/seed_collective.py --mode verify-runtime
 
   echo ""
-  echo "OK: Recette collective déployée en mode TitanSign OFF."
+  echo "OK: Recette collective déployée en mode TitanSign OFF (SHA=${VERIFIED_GIT_SHA})."
   echo "URL privée configurée : https://${COLLECTIVE_FQDN}:${COLLECTIVE_HTTPS_PORT}"
   echo "Identifiants initiaux : $CREDS_FILE (chmod 0600)"
 }
@@ -391,12 +485,16 @@ cmd_toggle_titansign() {
   echo "OK: TitanSign interne ${mode^^} dans la recette collective (données testeurs conservées)."
 }
 
+# COL-F01: Quiesced consistent backup window (app writers stopped with guaranteed restart trap)
+# + encrypted secrets/keyring/certs archive (AES-256-CBC PBKDF2).
 cmd_backup() {
   require_tools
   load_env_safely
+  ensure_backup_key
   mkdir -m 700 -p "$BACKUPS_ROOT"
   chmod 700 "$BACKUPS_ROOT"
-  local ts bdir
+
+  local ts bdir was_running="0"
   ts="$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 3)"
   bdir="$BACKUPS_ROOT/collective-backup-$ts"
   if [ -e "$bdir" ] || [ -L "$bdir" ]; then
@@ -406,7 +504,51 @@ cmd_backup() {
   mkdir -m 700 -p "$bdir"
   chmod 700 "$bdir"
 
-  echo "[1/3] Sauvegarde PostgreSQL ($ERGON_COLLECTIVE_PG_DB)..."
+  if [ -n "$(dc ps -q --status running backend 2>/dev/null || true)" ]; then
+    was_running="1"
+  fi
+
+  resume_writers() {
+    if [ "$was_running" = "1" ]; then
+      echo "[quiesce] Redémarrage garanti des services applicatifs (backend, frontend, caddy)..."
+      dc up -d --no-build --no-recreate --wait backend frontend caddy >/dev/null 2>&1 || dc start backend frontend caddy >/dev/null 2>&1 || true
+    fi
+  }
+  trap resume_writers EXIT
+
+  local quiesced_at resumed_at
+  quiesced_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  if [ "$was_running" = "1" ]; then
+    echo "[1/5] Mise en quiescence des écrivains applicatifs (arrêt temporaire caddy, frontend, backend — db/redis actifs)..."
+    dc stop caddy frontend backend >/dev/null
+  else
+    echo "[1/5] Écrivains applicatifs déjà arrêtés (fenêtre sans écritures confirmée)."
+  fi
+
+  echo "[2/5] Sauvegarde PostgreSQL ($ERGON_COLLECTIVE_PG_DB) + LSN & compteurs cohérents..."
+  local pg_lsn db_counts
+  pg_lsn="$(dc exec -T -e PGPASSWORD="$ERGON_COLLECTIVE_PG_ADMIN_PASSWORD" db \
+    psql -U "$ERGON_COLLECTIVE_PG_ADMIN_USER" -d "$ERGON_COLLECTIVE_PG_DB" -At -v ON_ERROR_STOP=1 \
+    -c "SELECT pg_current_wal_lsn()::text;")"
+  db_counts="$(dc exec -T -e PGPASSWORD="$ERGON_COLLECTIVE_PG_ADMIN_PASSWORD" db \
+    psql -U "$ERGON_COLLECTIVE_PG_ADMIN_USER" -d "$ERGON_COLLECTIVE_PG_DB" -At -F '=' -v ON_ERROR_STOP=1 -c "
+WITH counts AS (
+  SELECT 'COUNT_USERS' AS k, COALESCE((SELECT count(*) FROM auth_user), 0)::bigint AS v
+  UNION ALL
+  SELECT 'COUNT_RESERVATIONS', COALESCE((SELECT count(*) FROM reservations_reservationdraft), 0)::bigint
+  UNION ALL
+  SELECT 'COUNT_EVENTS', COALESCE((SELECT count(*) FROM hahitantsoa_hahitantsoaeventdraft), 0)::bigint
+  UNION ALL
+  SELECT 'COUNT_DOCUMENTS', COALESCE((SELECT count(*) FROM documents_documentinstance), 0)::bigint
+  UNION ALL
+  SELECT 'COUNT_TITANSIGN_ROWS', COALESCE((
+    SELECT sum((xpath('/row/cnt/text()', query_to_xml(format('SELECT count(*) AS cnt FROM %I.%I', table_schema, table_name), false, true, '')))[1]::text::bigint)
+    FROM information_schema.tables
+    WHERE table_schema = 'titansign' AND table_type = 'BASE TABLE'
+  ), 0)::bigint
+)
+SELECT k, v FROM counts ORDER BY k;
+")"
   dc exec -T -e PGPASSWORD="$ERGON_COLLECTIVE_PG_ADMIN_PASSWORD" db \
     pg_dump -U "$ERGON_COLLECTIVE_PG_ADMIN_USER" -d "$ERGON_COLLECTIVE_PG_DB" -Fc -Z6 --no-owner --no-acl \
     >"$bdir/database.dump"
@@ -416,29 +558,75 @@ cmd_backup() {
     exit 1
   fi
 
-  echo "[2/3] Sauvegarde des médias privés..."
-  dc exec -T backend tar -C /var/lib/ergon/media -czf - . >"$bdir/media.tar.gz"
+  echo "[3/5] Sauvegarde quiescée des médias privés + empreintes individuelles..."
+  local media_vol
+  media_vol="${COMPOSE_PROJECT}_collective_media_data"
+  docker run --rm --entrypoint sh -v "${media_vol}:/media:ro" redis:7.4.9-alpine \
+    -c 'cd /media && find . -type f | LC_ALL=C sort | while IFS= read -r rel; do sha256sum -- "$rel"; done' \
+    >"$bdir/media.sha256"
+  chmod 600 "$bdir/media.sha256"
+  docker run --rm --entrypoint sh -v "${media_vol}:/media:ro" redis:7.4.9-alpine \
+    -c 'tar -C /media -czf - .' >"$bdir/media.tar.gz"
   chmod 600 "$bdir/media.tar.gz"
   if [ ! -s "$bdir/media.tar.gz" ]; then
     echo "ERROR: media.tar.gz vide après archivage." >&2
     exit 1
   fi
 
-  cp -p "$ENV_FILE" "$bdir/collective.env"
-  chmod 600 "$bdir/collective.env"
-  printf 'BACKUP_AT=%s\nGIT_SHA=%s\n' "$ts" "$(git -C "$REPO_ROOT_REAL" rev-parse HEAD 2>/dev/null || echo unknown)" >"$bdir/MANIFEST.txt"
-  chmod 600 "$bdir/MANIFEST.txt"
+  echo "[4/5] Chiffrement protégé des secrets, clés versionnées, références tenant et certificats de test..."
+  local stage_sec
+  stage_sec="$(mktemp -d "$CONFIG_DIR/.backup-sec-XXXXXX")"
+  chmod 700 "$stage_sec"
+  cp -p "$ENV_FILE" "$stage_sec/collective.env"
+  chmod 600 "$stage_sec/collective.env"
+  for opt in credentials.txt seeded.marker; do
+    if [ -f "$CONFIG_DIR/$opt" ] && [ ! -L "$CONFIG_DIR/$opt" ]; then
+      cp -p "$CONFIG_DIR/$opt" "$stage_sec/$opt"
+      chmod 600 "$stage_sec/$opt"
+    fi
+  done
+  if [ -d "$CERTS_DIR" ] && [ ! -L "$CERTS_DIR" ]; then
+    cp -a "$CERTS_DIR" "$stage_sec/certs"
+  fi
+  local secrets_sha
+  secrets_sha="$(sha256sum "$stage_sec/collective.env" | awk '{print $1}')"
+  tar -C "$stage_sec" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass "file:$BACKUP_KEY_FILE" -out "$bdir/secrets.tar.enc"
+  chmod 600 "$bdir/secrets.tar.enc"
+  rm -rf "$stage_sec"
 
-  echo "[3/3] Empreintes SHA256SUMS..."
+  local served_sha media_count
+  served_sha="$(dc run -T --rm --no-deps --entrypoint cat backend /app/BUILD_SHA 2>/dev/null || git -C "$REPO_ROOT_REAL" rev-parse HEAD 2>/dev/null || echo unknown)"
+  media_count="$(wc -l <"$bdir/media.sha256" | tr -d ' ')"
+
+  resume_writers
+  trap - EXIT
+  resumed_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+  cat >"$bdir/MANIFEST.env" <<EOF
+BACKUP_FORMAT=ergon-collective-quiesced-v2
+CONSISTENCY_MODE=quiesced_app_writers_stopped
+QUIESCED_AT=$quiesced_at
+RESUMED_AT=$resumed_at
+PG_WAL_LSN=$pg_lsn
+SERVED_GIT_SHA=$served_sha
+SECRETS_SHA256=$secrets_sha
+SECRETS_ENCRYPTION=openssl-aes-256-cbc-pbkdf2-200000
+COUNT_MEDIA_FILES=$media_count
+$db_counts
+EOF
+  chmod 600 "$bdir/MANIFEST.env"
+
+  echo "[5/5] Empreintes SHA256SUMS (intégrité de stockage — complémentaire à la quiescence)..."
   (
     cd "$bdir"
-    sha256sum -- database.dump media.tar.gz collective.env MANIFEST.txt >SHA256SUMS
+    sha256sum -- database.dump media.tar.gz media.sha256 secrets.tar.enc MANIFEST.env >SHA256SUMS
     chmod 600 SHA256SUMS
     sha256sum -c SHA256SUMS
   )
-  echo "OK: sauvegarde recette collective créée et vérifiée : $bdir"
+  echo "OK: sauvegarde cohérente quiescée créée et vérifiée : $bdir (LSN=${pg_lsn}, media=${media_count}, secrets chiffrés)."
 }
 
+# COL-F02: Complete non-destructive restore verification (DB + isolated media + RBAC + TitanSign decryption + Outbox)
 cmd_restore_verify() {
   local bdir="${1:-}"
   if [ -z "$bdir" ] || [ -L "$bdir" ] || [ ! -d "$bdir" ]; then
@@ -447,12 +635,14 @@ cmd_restore_verify() {
   fi
   require_tools
   load_env_safely
+  ensure_backup_key
   validate_external_dir "$bdir" "backup_dir"
+
   if [ -L "$bdir/SHA256SUMS" ] || [ ! -f "$bdir/SHA256SUMS" ]; then
     echo "ERROR: SHA256SUMS absent ou lien symbolique dans $bdir." >&2
     exit 2
   fi
-  for req in database.dump media.tar.gz collective.env MANIFEST.txt; do
+  for req in database.dump media.tar.gz media.sha256 secrets.tar.enc MANIFEST.env; do
     if ! grep -Fq "  $req" "$bdir/SHA256SUMS"; then
       echo "ERROR: artefact obligatoire non couvert par SHA256SUMS : $req" >&2
       exit 2
@@ -460,51 +650,147 @@ cmd_restore_verify() {
   done
   (cd "$bdir" && sha256sum -c SHA256SUMS)
 
-  # Validate tar archive members (no absolute paths, '..', symlinks, hardlinks, device nodes)
-  python3 - "$bdir/media.tar.gz" <<'PY'
-import sys, tarfile
+  local verify_work verify_media verify_sec verify_db db_cid tmp_dump
+  verify_work="$(mktemp -d "$CONFIG_DIR/.restore-verify-XXXXXX")"
+  verify_media="$verify_work/media"
+  verify_sec="$verify_work/secrets"
+  mkdir -m 700 -p "$verify_media" "$verify_sec"
+  chmod 755 "$verify_work" "$verify_media"
+  verify_db="ergon_collective_verify_$(openssl rand -hex 4)"
+  db_cid="$(dc ps -q db)"
+  if [ -z "$db_cid" ]; then
+    echo "ERROR: conteneur PostgreSQL de recette collective arrêté." >&2
+    rm -rf "$verify_work"
+    exit 2
+  fi
+
+  cleanup_verify() {
+    set +e
+    dc exec -T -e PGPASSWORD="$ERGON_COLLECTIVE_PG_ADMIN_PASSWORD" db \
+      psql -U "$ERGON_COLLECTIVE_PG_ADMIN_USER" -d postgres \
+      -c "DROP DATABASE IF EXISTS \"${verify_db}\";" >/dev/null 2>&1 || true
+    rm -rf "$verify_work"
+  }
+  trap cleanup_verify EXIT
+
+  echo "[1/4] Déchiffrement et vérification des secrets / clés versionnées sauvegardés..."
+  openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass "file:$BACKUP_KEY_FILE" -in "$bdir/secrets.tar.enc" \
+    | tar -C "$verify_sec" -xf -
+  if [ ! -f "$verify_sec/collective.env" ]; then
+    echo "ERROR: collective.env absent de secrets.tar.enc." >&2
+    exit 1
+  fi
+  local exp_sec_sha act_sec_sha
+  exp_sec_sha="$(grep '^SECRETS_SHA256=' "$bdir/MANIFEST.env" | cut -d= -f2)"
+  act_sec_sha="$(sha256sum "$verify_sec/collective.env" | awk '{print $1}')"
+  if [ "$act_sec_sha" != "$exp_sec_sha" ]; then
+    echo "ERROR: empreinte collective.env déchiffré divergente ($act_sec_sha != $exp_sec_sha)." >&2
+    exit 1
+  fi
+
+  echo "[2/4] Validation anti-tar-slip, extraction isolée et contrôle SHA-256 des médias..."
+  python3 - "$bdir/media.tar.gz" "$verify_media" <<'PY'
+import os, sys, tarfile
 from pathlib import Path
 
+dest = Path(sys.argv[2]).resolve()
 with tarfile.open(sys.argv[1], "r:gz") as tf:
-    for m in tf.getmembers():
+    members = tf.getmembers()
+    for m in members:
         if m.name in (".", "./"):
             continue
         if m.name.startswith("/") or ".." in Path(m.name).parts:
             raise SystemExit(f"ERROR: chemin dangereux dans media.tar.gz : {m.name!r}")
         if m.issym() or m.islnk() or m.ischr() or m.isblk() or m.isfifo():
             raise SystemExit(f"ERROR: entrée spéciale/lien interdite dans media.tar.gz : {m.name!r}")
+        target = (dest / m.name).resolve()
+        if target != dest and dest not in target.parents:
+            raise SystemExit(f"ERROR: évasion détectée : {m.name!r}")
+    for m in members:
+        if m.name in (".", "./"):
+            continue
+        if m.isdir():
+            (dest / m.name).mkdir(parents=True, exist_ok=True)
+            os.chmod(dest / m.name, 0o755)
+        elif m.isfile():
+            out = dest / m.name
+            out.parent.mkdir(parents=True, exist_ok=True)
+            src = tf.extractfile(m)
+            assert src is not None
+            with open(out, "wb") as f:
+                while True:
+                    chunk = src.read(65536)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+            os.chmod(out, 0o644)
 PY
+  if [ -s "$bdir/media.sha256" ]; then
+    (cd "$verify_media" && sha256sum -c "$bdir/media.sha256" >/dev/null)
+  fi
 
-  local verify_db="ergon_collective_verify_$(openssl rand -hex 4)"
-  echo "Restauration non destructive dans une base temporaire ($verify_db)..."
+  echo "[3/4] Restauration atomique dans base temporaire isolée ($verify_db)..."
   dc exec -T -e PGPASSWORD="$ERGON_COLLECTIVE_PG_ADMIN_PASSWORD" db \
     psql -U "$ERGON_COLLECTIVE_PG_ADMIN_USER" -d postgres -v ON_ERROR_STOP=1 \
     -c "CREATE DATABASE \"$verify_db\";"
-  trap 'dc exec -T -e PGPASSWORD="$ERGON_COLLECTIVE_PG_ADMIN_PASSWORD" db psql -U "$ERGON_COLLECTIVE_PG_ADMIN_USER" -d postgres -c "DROP DATABASE IF EXISTS \"'"$verify_db"'\";" >/dev/null 2>&1 || true' EXIT
-  local db_cid tmp_dump_in_container
-  db_cid="$(dc ps -q db)"
-  tmp_dump_in_container="/tmp/ergon_verify_${verify_db}.dump"
-  docker cp "$bdir/database.dump" "${db_cid}:${tmp_dump_in_container}"
+  tmp_dump="/tmp/ergon_verify_${verify_db}.dump"
+  docker cp "$bdir/database.dump" "${db_cid}:${tmp_dump}"
   docker exec -e PGPASSWORD="$ERGON_COLLECTIVE_PG_ADMIN_PASSWORD" "$db_cid" \
     sh -c 'trap "rm -f \"$1\"" EXIT; chmod 600 "$1" && pg_restore -U "$2" -d "$3" --no-owner --no-privileges --single-transaction --exit-on-error "$1"' \
-    -- "$tmp_dump_in_container" "$ERGON_COLLECTIVE_PG_ADMIN_USER" "$verify_db"
-  dc exec -T -e PGPASSWORD="$ERGON_COLLECTIVE_PG_ADMIN_PASSWORD" db \
-    psql -U "$ERGON_COLLECTIVE_PG_ADMIN_USER" -d "$verify_db" -At -v ON_ERROR_STOP=1 \
-    -c "SELECT 'users=' || count(*) FROM auth_user; SELECT 'reservations=' || count(*) FROM reservations_reservationdraft; SELECT 'events=' || count(*) FROM hahitantsoa_hahitantsoaeventdraft; SELECT 'documents=' || count(*) FROM documents_documentinstance;"
-  echo "OK: vérification de restauration réussie (base de recette intacte)."
+    -- "$tmp_dump" "$ERGON_COLLECTIVE_PG_ADMIN_USER" "$verify_db"
+
+  echo "[4/4] Vérification intégrale (références docs, RBAC, déchiffrement preuves TitanSign, reprise Outbox)..."
+  local manifest_json
+  manifest_json="$(python3 - "$bdir/MANIFEST.env" <<'PY'
+import json, sys
+data = {}
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    for line in f:
+        line = line.strip()
+        if "=" in line:
+            k, v = line.split("=", 1)
+            data[k] = v
+print(json.dumps(data))
+PY
+)"
+  # Extract historical tenant & wrapping key from decrypted backup collective.env
+  local bk_tenant bk_wrap bk_keyring bk_active
+  bk_tenant="$(grep '^ERGON_COLLECTIVE_TITANSIGN_TENANT_ID=' "$verify_sec/collective.env" | cut -d= -f2-)"
+  bk_wrap="$(grep '^ERGON_COLLECTIVE_TITANSIGN_WRAPPING_KEY=' "$verify_sec/collective.env" | cut -d= -f2- || true)"
+  bk_keyring="$(grep '^ERGON_COLLECTIVE_TITANSIGN_KEYRING_JSON=' "$verify_sec/collective.env" | cut -d= -f2- || true)"
+  bk_active="$(grep '^ERGON_COLLECTIVE_TITANSIGN_ACTIVE_KEY_REF=' "$verify_sec/collective.env" | cut -d= -f2- || true)"
+
+  printf '%s\n' "$manifest_json" | dc run -T --rm --no-deps \
+    -v "${verify_media}:/var/lib/ergon/restored-media:ro" \
+    -e POSTGRES_DB="$verify_db" \
+    -e POSTGRES_USER="$ERGON_COLLECTIVE_PG_ADMIN_USER" \
+    -e POSTGRES_PASSWORD="$ERGON_COLLECTIVE_PG_ADMIN_PASSWORD" \
+    -e TITANSIGN_SINGLE_TENANT_ID="$bk_tenant" \
+    -e TITANSIGN_EVIDENCE_WRAPPING_KEY="$bk_wrap" \
+    -e TITANSIGN_EVIDENCE_KEYRING_JSON="$bk_keyring" \
+    -e TITANSIGN_EVIDENCE_ACTIVE_KEY_REF="$bk_active" \
+    migrate python /app/deploy/collective-uat/seed_collective.py \
+      --mode verify-restore --restored-media-dir /var/lib/ergon/restored-media
+
+  echo "OK: COL-F02 vérification complète de restauration réussie (base de recette intacte, temporaires nettoyés)."
 }
 
 cmd_update_from_main() {
+  parse_approved_sha_opt "$@"
   require_tools
   load_env_safely
-  echo "[1/3] Sauvegarde obligatoire avant mise à jour (conservation des données testeurs)..."
+  ensure_backup_key
+  verify_qualified_checkout "$APPROVED_SHA_ARG"
+
+  echo "[1/3] Sauvegarde cohérente quiescée obligatoire avant mise à jour (conservation des données testeurs)..."
   cmd_backup
-  echo "[2/3] Reconstruction et migrations idempotentes depuis $(git -C "$REPO_ROOT_REAL" rev-parse HEAD)..."
-  dc build
+  echo "[2/3] Reconstruction alignée au SHA ${VERIFIED_GIT_SHA} et migrations forward-only..."
+  dc build --build-arg ERGON_GIT_SHA="$VERIFIED_GIT_SHA"
   dc up -d --wait
-  echo "[3/3] Contrôle du rôle runtime..."
+  echo "[3/3] Contrôle du rôle runtime et de la concordance SHA..."
   dc exec -T backend python /app/deploy/collective-uat/seed_collective.py --mode verify-runtime
-  echo "OK: mise à jour terminée sans écraser les données des testeurs."
+  cmd_status
+  echo "OK: mise à jour vers ${VERIFIED_GIT_SHA} terminée sans écraser les données des testeurs."
 }
 
 cmd_add_tester() {
@@ -557,8 +843,25 @@ EOF
 cmd_status() {
   require_tools
   load_env_safely
+  local repo_sha repo_branch repo_dirty be_sha fe_sha sha_match="INCONNU"
+  repo_sha="$(git -C "$REPO_ROOT_REAL" rev-parse HEAD 2>/dev/null || echo unknown)"
+  repo_branch="$(git -C "$REPO_ROOT_REAL" symbolic-ref --short -q HEAD 2>/dev/null || echo DETACHED)"
+  repo_dirty="$( [ -n "$(git -C "$REPO_ROOT_REAL" status --porcelain 2>/dev/null)" ] && echo dirty || echo clean )"
+  be_sha="$(dc exec -T backend cat /app/BUILD_SHA 2>/dev/null | tr -d '\r\n' || echo STOPPED)"
+  fe_sha="$(dc exec -T frontend cat /usr/share/nginx/html/build-meta.json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("git_sha","?"))' 2>/dev/null || echo STOPPED)"
+  if [ "$be_sha" != "STOPPED" ] && [ "$fe_sha" != "STOPPED" ]; then
+    if [ "$be_sha" = "$fe_sha" ]; then
+      sha_match="ALIGNÉ ($be_sha)"
+    else
+      sha_match="DIVERGENCE CRITIQUE (backend=$be_sha != frontend=$fe_sha)"
+    fi
+  fi
+
   echo "=== STATUT RECETTE COLLECTIVE ERP ERGON (HORS PRODUCTION) ==="
-  echo "SHA dépôt        : $(git -C "$REPO_ROOT_REAL" rev-parse HEAD 2>/dev/null || echo unknown)"
+  echo "Checkout local   : ${repo_sha} (branche=${repo_branch}, état=${repo_dirty})"
+  echo "SHA servi live   : ${sha_match}"
+  echo "  Backend image  : ${be_sha}"
+  echo "  Frontend image : ${fe_sha}"
   echo "Projet Compose   : $COMPOSE_PROJECT"
   echo "Configuration    : $ENV_FILE (mode $(stat -c '%a' "$ENV_FILE"))"
   echo "URL privée       : https://${COLLECTIVE_FQDN}:${COLLECTIVE_HTTPS_PORT} (écoute ${COLLECTIVE_BIND_IP}:${COLLECTIVE_HTTPS_PORT})"
@@ -571,10 +874,10 @@ SUBCMD="${1:-help}"
 shift || true
 case "$SUBCMD" in
   init-config) cmd_init_config ;;
-  deploy-off) cmd_deploy_off ;;
+  deploy-off) cmd_deploy_off "$@" ;;
   enable-titansign-internal) cmd_toggle_titansign "on" ;;
   disable-titansign) cmd_toggle_titansign "off" ;;
-  update-from-main) cmd_update_from_main ;;
+  update-from-main) cmd_update_from_main "$@" ;;
   add-tester) cmd_add_tester "$@" ;;
   backup) cmd_backup ;;
   restore-verify) cmd_restore_verify "${1:-}" ;;

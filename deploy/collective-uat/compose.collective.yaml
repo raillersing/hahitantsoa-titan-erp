@@ -64,6 +64,8 @@ services:
     build:
       context: ../..
       dockerfile: deploy/collective-uat/Dockerfile.backend
+      args:
+        ERGON_GIT_SHA: ${ERGON_COLLECTIVE_GIT_SHA:-unknown}
     environment:
       ERGON_COLLECTIVE_ISOLATED: "1"
       DJANGO_SETTINGS_MODULE: config.settings
@@ -84,7 +86,9 @@ services:
       DJANGO_STATIC_ROOT: /var/lib/ergon/staticfiles
       TITANSIGN_SCHEMA: titansign
       TITANSIGN_SINGLE_TENANT_ID: ${ERGON_COLLECTIVE_TITANSIGN_TENANT_ID:?tenant id required}
-      TITANSIGN_EVIDENCE_WRAPPING_KEY: ${ERGON_COLLECTIVE_TITANSIGN_WRAPPING_KEY:?wrapping key required}
+      TITANSIGN_EVIDENCE_WRAPPING_KEY: ${ERGON_COLLECTIVE_TITANSIGN_WRAPPING_KEY:-}
+      TITANSIGN_EVIDENCE_KEYRING_JSON: ${ERGON_COLLECTIVE_TITANSIGN_KEYRING_JSON:-}
+      TITANSIGN_EVIDENCE_ACTIVE_KEY_REF: ${ERGON_COLLECTIVE_TITANSIGN_ACTIVE_KEY_REF:-}
     command:
       - sh
       - -c
@@ -107,6 +111,8 @@ services:
     build:
       context: ../..
       dockerfile: deploy/collective-uat/Dockerfile.backend
+      args:
+        ERGON_GIT_SHA: ${ERGON_COLLECTIVE_GIT_SHA:-unknown}
     environment:
       ERGON_COLLECTIVE_ISOLATED: "1"
       DJANGO_SETTINGS_MODULE: config.settings
@@ -133,7 +139,9 @@ services:
       # Feature flags — delivery default remains FALSE; reception config may enable internal-only ON:
       TITANSIGN_SCHEMA: titansign
       TITANSIGN_SINGLE_TENANT_ID: ${ERGON_COLLECTIVE_TITANSIGN_TENANT_ID:?tenant id required}
-      TITANSIGN_EVIDENCE_WRAPPING_KEY: ${ERGON_COLLECTIVE_TITANSIGN_WRAPPING_KEY:?wrapping key required}
+      TITANSIGN_EVIDENCE_WRAPPING_KEY: ${ERGON_COLLECTIVE_TITANSIGN_WRAPPING_KEY:-}
+      TITANSIGN_EVIDENCE_KEYRING_JSON: ${ERGON_COLLECTIVE_TITANSIGN_KEYRING_JSON:-}
+      TITANSIGN_EVIDENCE_ACTIVE_KEY_REF: ${ERGON_COLLECTIVE_TITANSIGN_ACTIVE_KEY_REF:-}
       TITANSIGN_ENABLED: ${TITANSIGN_ENABLED:-false}
       TITANSIGN_EMPLOYEE_CAPTURE_ENABLED: ${TITANSIGN_EMPLOYEE_CAPTURE_ENABLED:-false}
       TITANSIGN_PAPER_SCAN_ENABLED: ${TITANSIGN_PAPER_SCAN_ENABLED:-false}
@@ -170,6 +178,8 @@ services:
     build:
       context: ../..
       dockerfile: deploy/collective-uat/Dockerfile.frontend
+      args:
+        ERGON_GIT_SHA: ${ERGON_COLLECTIVE_GIT_SHA:-unknown}
     depends_on:
       backend:
         condition: service_healthy
