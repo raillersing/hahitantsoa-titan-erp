@@ -17,7 +17,7 @@ from __future__ import annotations
 import io
 import json
 import math
-import re
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from hashlib import sha256
@@ -35,8 +35,6 @@ from apps.signatures.fields import PAGE_SCALE, SignatureField
 from apps.signatures.lifecycle import SignatureLifecycleError
 from apps.signatures.policies import SignaturePolicySnapshot
 
-_ASCII_CLEAN = re.compile(r"[^A-Za-z0-9 .,:;_/+@-]+")
-
 
 @dataclass(frozen=True, slots=True)
 class RoleVisualCapture:
@@ -46,12 +44,34 @@ class RoleVisualCapture:
     signer_label: str
     signed_at_iso: str
     visual_payload_bytes: bytes
+    caption_detail: str = ""
 
 
-def _pdf_escape_ascii(text: str, *, max_len: int = 84) -> str:
-    cleaned = _ASCII_CLEAN.sub(" ", text).strip()
+def _pdf_escape_winansi(text: str, *, max_len: int = 128) -> str:
+    """Encode a caption string for PDF Type1 WinAnsiEncoding, preserving French accents."""
+    normalized = unicodedata.normalize("NFC", text)
+    # Strip control characters and collapse whitespace
+    cleaned = "".join(ch if (ord(ch) >= 32 and ch != "\x7f") else " " for ch in normalized)
     cleaned = " ".join(cleaned.split())[:max_len]
-    return cleaned.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    out: list[str] = []
+    for ch in cleaned:
+        try:
+            encoded = ch.encode("cp1252")
+        except UnicodeEncodeError:
+            fallback = unicodedata.normalize("NFKD", ch).encode("ascii", "ignore")
+            encoded = fallback if fallback else b" "
+        for b in encoded:
+            if b == 0x5C:  # backslash
+                out.append("\\\\")
+            elif b == 0x28:  # (
+                out.append("\\(")
+            elif b == 0x29:  # )
+                out.append("\\)")
+            elif 0x20 <= b <= 0x7E:
+                out.append(chr(b))
+            else:
+                out.append(f"\\{b:03o}")
+    return "".join(out)
 
 
 def _parse_strokes(visual_payload_bytes: bytes) -> list[list[tuple[float, float]]]:
@@ -113,7 +133,8 @@ def _build_field_overlay_commands(
 ) -> bytes:
     x0, y0, w, h = _field_rect_points(field, page_width, page_height)
     pad_x = max(4.0, w * 0.04)
-    caption_h = min(14.0, max(9.0, h * 0.22))
+    has_detail = bool(capture.caption_detail.strip())
+    caption_h = min(20.0, max(12.0, h * 0.28)) if has_detail else min(14.0, max(9.0, h * 0.22))
     pad_top = max(4.0, h * 0.06)
     ink_x = x0 + pad_x
     ink_w = max(4.0, w - 2 * pad_x)
@@ -144,23 +165,45 @@ def _build_field_overlay_commands(
 
     # Neutral internal visual caption (explicitly NOT qualified/PAdES/biometric)
     ts = capture.signed_at_iso[:19]
-    label = _pdf_escape_ascii(
-        f"Signature visuelle interne ({capture.role}) - {capture.signer_label} - {ts}Z"
+    line1 = _pdf_escape_winansi(
+        f"Signature visuelle interne ({capture.role}) - {capture.signer_label}",
+        max_len=144,
     )
-    font_size = min(6.5, max(5.0, caption_h * 0.52))
     text_x = x0 + pad_x
-    text_y = y0 + 3.0
-    ops.extend(
-        [
-            "0.22 0.27 0.35 rg",
-            "BT",
-            f"/TSHelv {font_size:.2f} Tf",
-            f"{text_x:.2f} {text_y:.2f} Td",
-            f"({label}) Tj",
-            "ET",
-            "Q",
-        ]
-    )
+    if has_detail:
+        line2 = _pdf_escape_winansi(f"{capture.caption_detail} - {ts}Z", max_len=192)
+        font_size = min(5.8, max(4.6, caption_h * 0.30))
+        line_gap = font_size + 1.6
+        ops.extend(
+            [
+                "0.22 0.27 0.35 rg",
+                "BT",
+                f"/TSHelv {font_size:.2f} Tf",
+                f"{text_x:.2f} {y0 + 2.5 + line_gap:.2f} Td",
+                f"({line1}) Tj",
+                f"0 {-line_gap:.2f} Td",
+                f"({line2}) Tj",
+                "ET",
+                "Q",
+            ]
+        )
+    else:
+        line1_full = _pdf_escape_winansi(
+            f"Signature visuelle interne ({capture.role}) - {capture.signer_label} - {ts}Z",
+            max_len=128,
+        )
+        font_size = min(6.2, max(4.8, caption_h * 0.48))
+        ops.extend(
+            [
+                "0.22 0.27 0.35 rg",
+                "BT",
+                f"/TSHelv {font_size:.2f} Tf",
+                f"{text_x:.2f} {y0 + 3.0:.2f} Td",
+                f"({line1_full}) Tj",
+                "ET",
+                "Q",
+            ]
+        )
     return ("\n".join(ops) + "\n").encode("ascii")
 
 
@@ -183,6 +226,7 @@ def _ensure_helvetica_font(writer: PdfWriter, page) -> None:
                 NameObject("/Type"): NameObject("/Font"),
                 NameObject("/Subtype"): NameObject("/Type1"),
                 NameObject("/BaseFont"): NameObject("/Helvetica"),
+                NameObject("/Encoding"): NameObject("/WinAnsiEncoding"),
             }
         )
         fonts[NameObject("/TSHelv")] = writer._add_object(font_dict)

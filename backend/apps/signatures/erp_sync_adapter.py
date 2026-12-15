@@ -1280,22 +1280,20 @@ class DjangoCommercialSignatureGateway:
         from apps.signatures.models import SignatureRequest
 
         with transaction.atomic(using=self._using):
-            req = (
+            # F03 canonical global lock order:
+            # Draft -> DocumentInstance -> SignatureRequest -> [LogisticsEvent] -> PaperScan
+            req_meta = (
                 SignatureRequest.objects.using(self._using)
-                .select_for_update()
                 .filter(pk=request_id, tenant_id=self._tenant_id)
+                .values("revision_id")
                 .first()
             )
-            if req is None:
+            if req_meta is None:
                 raise SignatureLifecycleError("signature_operational_target_invalid")
-            now = timezone.now()
-            if req.state not in _OPEN_UPLOAD_STATES or req.expires_at <= now:
-                raise SignatureLifecycleError("signature_request_not_open")
-
             rev = _load_canonical_revision_by_id(
                 schema=self._schema,
                 tenant_id=self._tenant_id,
-                revision_id=req.revision_id,
+                revision_id=req_meta["revision_id"],
                 using=self._using,
             )
             draft = _lock_dossier_orm(
@@ -1307,6 +1305,17 @@ class DjangoCommercialSignatureGateway:
                 document_id=rev.document_id,
                 using=self._using,
             )
+            req = (
+                SignatureRequest.objects.using(self._using)
+                .select_for_update()
+                .filter(pk=request_id, tenant_id=self._tenant_id)
+                .first()
+            )
+            if req is None:
+                raise SignatureLifecycleError("signature_operational_target_invalid")
+            now = timezone.now()
+            if req.state not in _OPEN_UPLOAD_STATES or req.expires_at <= now:
+                raise SignatureLifecycleError("signature_request_not_open")
             if doc.document_type in _FORBIDDEN_SIGNATURE_TYPES:
                 raise SignatureLifecycleError("signature_operational_target_invalid")
             actor_pk = _require_dossier_write_actor(actor, document_type=doc.document_type)
@@ -1405,6 +1414,41 @@ class DjangoCommercialSignatureGateway:
 
         reviewer_pk = _require_paper_scan_reviewer_actor(actor)
         with transaction.atomic(using=self._using):
+            # F03 canonical global lock order (eliminates both AB-BA deadlock cycles):
+            # Draft -> DocumentInstance -> SignatureRequest -> [LogisticsEvent] -> PaperScan
+            req_meta = (
+                SignatureRequest.objects.using(self._using)
+                .filter(pk=request_id, tenant_id=self._tenant_id)
+                .values("revision_id")
+                .first()
+            )
+            if req_meta is None:
+                raise SignatureLifecycleError("signature_operational_target_invalid")
+            rev = _load_canonical_revision_by_id(
+                schema=self._schema,
+                tenant_id=self._tenant_id,
+                revision_id=req_meta["revision_id"],
+                using=self._using,
+            )
+            draft = _lock_dossier_orm(
+                activity=rev.activity,
+                dossier_id=rev.dossier_id,
+                using=self._using,
+            )
+            doc = _lock_document_orm(
+                activity=rev.activity,
+                dossier_id=rev.dossier_id,
+                document_id=rev.document_id,
+                using=self._using,
+            )
+            req = (
+                SignatureRequest.objects.using(self._using)
+                .select_for_update()
+                .filter(pk=request_id, tenant_id=self._tenant_id)
+                .first()
+            )
+            if req is None:
+                raise SignatureLifecycleError("signature_operational_target_invalid")
             locked_scan = lock_paper_scan_submission_pg(
                 schema=self._schema,
                 tenant_id=self._tenant_id,
@@ -1414,42 +1458,17 @@ class DjangoCommercialSignatureGateway:
             )
             if locked_scan.review_status != "pending_review":
                 raise SignatureLifecycleError("signature_paper_scan_already_reviewed")
-            req = (
-                SignatureRequest.objects.using(self._using)
-                .select_for_update()
-                .filter(pk=request_id, tenant_id=self._tenant_id)
-                .first()
-            )
-            if req is None or req.revision_id != locked_scan.revision_id:
+            if req.revision_id != locked_scan.revision_id:
                 raise SignatureLifecycleError("signature_operational_target_invalid")
             now = timezone.now()
             if req.state not in _OPEN_UPLOAD_STATES or req.expires_at <= now:
                 raise SignatureLifecycleError("signature_request_not_open")
-
-            rev = _load_canonical_revision_by_id(
-                schema=self._schema,
-                tenant_id=self._tenant_id,
-                revision_id=req.revision_id,
-                using=self._using,
-            )
             if (
                 rev.activity != locked_scan.activity
                 or rev.dossier_id != locked_scan.dossier_id
                 or rev.document_id != locked_scan.document_id
             ):
                 raise SignatureLifecycleError("signature_revision_scope_mismatch")
-
-            draft = _lock_dossier_orm(
-                activity=locked_scan.activity,
-                dossier_id=locked_scan.dossier_id,
-                using=self._using,
-            )
-            doc = _lock_document_orm(
-                activity=locked_scan.activity,
-                dossier_id=locked_scan.dossier_id,
-                document_id=locked_scan.document_id,
-                using=self._using,
-            )
             if doc.document_type in _FORBIDDEN_SIGNATURE_TYPES:
                 raise SignatureLifecycleError("signature_operational_target_invalid")
             if doc.valid_until is not None and doc.valid_until.astimezone(UTC) <= now.astimezone(

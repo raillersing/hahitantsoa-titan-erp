@@ -19,9 +19,11 @@ Strict invariants:
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import json
+import re
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC
+from datetime import UTC, datetime
 from hashlib import sha256
 from hmac import compare_digest
 from uuid import UUID, uuid5
@@ -31,6 +33,7 @@ from django.utils import timezone
 
 from apps.documents.revision_integrity import ArtifactFingerprint
 from apps.signatures.challenge import ChallengeScope
+from apps.signatures.consent import ConsentAcceptance, consent_fingerprint
 from apps.signatures.erp_sync_adapter import (
     PrivatePDFStore,
     _assert_provenance_matches,
@@ -55,6 +58,7 @@ from apps.signatures.finalization_manifest import (
     FinalizationBinding,
     finalization_manifest,
 )
+from apps.signatures.idempotency import completion_fingerprint
 from apps.signatures.lifecycle import (
     RequestState,
     SessionState,
@@ -70,12 +74,266 @@ from apps.signatures.pdf_visual_stamper import RoleVisualCapture, render_visual_
 from apps.signatures.policy_repository import load_request_policy
 
 _NATIVE_FINALIZATION_OUTBOX_NS = UUID("6f8d04ab-f5c9-4e1a-a2a5-549c2427d031")
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+CLIENT_IDENTIFICATION_LEVEL = "counter_operator_verified_reference"
+CLIENT_SIGNER_CAPACITY_LABELS: dict[str, str] = {
+    "client_signatory": "Signataire client",
+    "authorized_representative": "Représentant autorisé",
+    "legal_representative": "Représentant légal",
+}
 _OPEN_FINALIZE_STATES = frozenset(
     {
         RequestState.IN_PROGRESS.value,
         RequestState.PARTIALLY_SIGNED.value,
     }
 )
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedClientCounterIdentity:
+    """Server-verified counter-assisted client signer identity (never independent auth/QES)."""
+
+    request_id: UUID
+    revision_id: UUID
+    participant_id: UUID
+    session_id: UUID
+    customer_id: str
+    customer_display_name: str
+    signer_name: str
+    signer_capacity: str
+    assisted_by_actor_ref: str
+    identification_level: str
+    counter_identity_sha256: str
+
+
+def compute_counter_identity_sha256(
+    *,
+    request_id: str,
+    revision_id: str,
+    participant_id: str,
+    session_id: str,
+    customer_id: str,
+    customer_display_name: str,
+    signer_name: str,
+    signer_capacity: str,
+    assisted_by_actor_ref: str,
+    identification_level: str = CLIENT_IDENTIFICATION_LEVEL,
+) -> str:
+    payload = json.dumps(
+        [
+            "titansign-counter-identity-v1",
+            request_id,
+            revision_id,
+            participant_id,
+            session_id,
+            customer_id,
+            customer_display_name,
+            signer_name,
+            signer_capacity,
+            assisted_by_actor_ref,
+            identification_level,
+        ],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return sha256(payload).hexdigest()
+
+
+def load_and_verify_client_counter_identity(
+    *,
+    session_id: UUID,
+    request_id: UUID,
+    revision_id: UUID,
+    participant_id: UUID,
+    expected_signer_ref: str,
+    expected_customer_id: str,
+    using: str = "default",
+) -> VerifiedClientCounterIdentity:
+    """Load and cryptographically verify durable counter-assisted client identity for a session."""
+    from apps.audit.models import AuditEvent
+
+    event = (
+        AuditEvent.objects.using(using)
+        .filter(
+            action="titansign.client_counter_session_issued",
+            target_type="signature_session",
+            target_id=str(session_id),
+        )
+        .order_by("-created_at", "-id")
+        .first()
+    )
+    if event is None or not isinstance(event.metadata, dict):
+        raise SignatureLifecycleError("signature_employee_access_denied")
+    meta = event.metadata
+    signer_name = meta.get("client_signer_name")
+    signer_capacity = meta.get("client_signer_capacity")
+    assisted_by = meta.get("assisted_by_actor_ref")
+    ident_level = meta.get("identification_level")
+    stored_sha = meta.get("counter_identity_sha256")
+    recorded_cust_name = meta.get("client_customer_display_name")
+    if (
+        meta.get("request_id") != str(request_id)
+        or meta.get("revision_id") != str(revision_id)
+        or meta.get("participant_id") != str(participant_id)
+        or meta.get("client_signer_ref") != expected_signer_ref
+        or meta.get("client_customer_id") != expected_customer_id
+        or not isinstance(recorded_cust_name, str)
+        or not recorded_cust_name.strip()
+        or not isinstance(signer_name, str)
+        or not 2 <= len(signer_name.strip()) <= 160
+        or signer_capacity not in CLIENT_SIGNER_CAPACITY_LABELS
+        or not isinstance(assisted_by, str)
+        or not assisted_by.startswith("employee-")
+        or ident_level != CLIENT_IDENTIFICATION_LEVEL
+        or not isinstance(stored_sha, str)
+        or not _HEX64.fullmatch(stored_sha)
+    ):
+        raise SignatureLifecycleError("signature_employee_access_denied")
+
+    expected_sha = compute_counter_identity_sha256(
+        request_id=str(request_id),
+        revision_id=str(revision_id),
+        participant_id=str(participant_id),
+        session_id=str(session_id),
+        customer_id=expected_customer_id,
+        customer_display_name=recorded_cust_name,
+        signer_name=signer_name,
+        signer_capacity=signer_capacity,
+        assisted_by_actor_ref=assisted_by,
+        identification_level=ident_level,
+    )
+    if not compare_digest(expected_sha, stored_sha):
+        raise SignatureLifecycleError("signature_employee_access_denied")
+
+    return VerifiedClientCounterIdentity(
+        request_id=request_id,
+        revision_id=revision_id,
+        participant_id=participant_id,
+        session_id=session_id,
+        customer_id=expected_customer_id,
+        customer_display_name=recorded_cust_name,
+        signer_name=signer_name,
+        signer_capacity=signer_capacity,
+        assisted_by_actor_ref=assisted_by,
+        identification_level=ident_level,
+        counter_identity_sha256=stored_sha,
+    )
+
+
+def _verify_session_consent_evidence(
+    *,
+    req,
+    participant,
+    session,
+    receipt,
+    scope: ChallengeScope,
+    submission_sha256: str,
+    consent_version: str,
+    expected_consent_sha: str,
+    expected_counter_identity_sha256: str | None,
+    expected_assisted_by_actor_ref: str | None = None,
+    using: str,
+) -> dict[str, object]:
+    """Cryptographically recompute and verify immutable consent & consumption receipt digests."""
+    from apps.audit.models import AuditEvent
+
+    if not isinstance(expected_consent_sha, str) or not _HEX64.fullmatch(expected_consent_sha):
+        raise SignatureLifecycleError("signature_consent_required")
+    if (
+        not isinstance(receipt.consent_sha256, str)
+        or not _HEX64.fullmatch(receipt.consent_sha256)
+        or not isinstance(receipt.fingerprint, str)
+        or not _HEX64.fullmatch(receipt.fingerprint)
+    ):
+        raise SignatureLifecycleError("signature_consent_required")
+
+    consent_event = (
+        AuditEvent.objects.using(using)
+        .filter(
+            action="titansign.session_consent_recorded",
+            target_type="signature_session",
+            target_id=str(session.pk),
+        )
+        .order_by("-created_at", "-id")
+        .first()
+    )
+    if consent_event is None or not isinstance(consent_event.metadata, dict):
+        raise SignatureLifecycleError("signature_consent_required")
+    meta = consent_event.metadata
+    actor_ref = meta.get("actor_ref")
+    locale = meta.get("consent_locale")
+    recorded_text_sha = meta.get("consent_text_sha256")
+    recorded_receipt_consent = meta.get("receipt_consent_sha256")
+    accepted_at_raw = meta.get("accepted_at_iso")
+
+    if (
+        meta.get("request_id") != str(req.pk)
+        or meta.get("revision_id") != str(req.revision_id)
+        or meta.get("participant_id") != str(participant.pk)
+        or meta.get("role") != participant.role
+        or meta.get("signer_ref") != participant.signer_ref
+        or meta.get("consent_version") != consent_version
+        or not isinstance(locale, str)
+        or not locale
+        or not isinstance(actor_ref, str)
+        or not actor_ref
+        or not isinstance(recorded_text_sha, str)
+        or not compare_digest(recorded_text_sha, expected_consent_sha)
+        or not isinstance(recorded_receipt_consent, str)
+        or not compare_digest(recorded_receipt_consent, receipt.consent_sha256)
+        or not isinstance(accepted_at_raw, str)
+    ):
+        raise SignatureLifecycleError("signature_consent_required")
+
+    if expected_counter_identity_sha256 is not None:
+        recorded_ci_sha = meta.get("counter_identity_sha256")
+        if not isinstance(recorded_ci_sha, str) or not compare_digest(
+            recorded_ci_sha, expected_counter_identity_sha256
+        ):
+            raise SignatureLifecycleError("signature_employee_access_denied")
+    if expected_assisted_by_actor_ref is not None and not compare_digest(
+        actor_ref, expected_assisted_by_actor_ref
+    ):
+        raise SignatureLifecycleError("signature_employee_access_denied")
+
+    try:
+        accepted_at = datetime.fromisoformat(accepted_at_raw)
+    except ValueError:
+        raise SignatureLifecycleError("signature_consent_required") from None
+
+    acceptance = ConsentAcceptance(
+        scope=scope,
+        policy_sha256=req.policy_sha256,
+        version=consent_version,
+        text_sha256=expected_consent_sha,
+        locale=locale,
+        actor_ref=actor_ref,
+        signer_ref=participant.signer_ref,
+        accepted_at=accepted_at,
+        accepted=True,
+    )
+    recomputed_consent_digest = consent_fingerprint(
+        acceptance,
+        scope=scope,
+        policy_sha256=req.policy_sha256,
+        version=consent_version,
+        text_sha256=expected_consent_sha,
+        locale=locale,
+        signer_ref=participant.signer_ref,
+        starts_at=session.created_at,
+        ends_at=session.consumed_at,
+    )
+    if not compare_digest(recomputed_consent_digest, receipt.consent_sha256):
+        raise SignatureLifecycleError("signature_consent_required")
+
+    submission_fp = completion_fingerprint(scope, submission_sha256)
+    expected_receipt_fp = sha256(
+        f"titansign-consumption-v2:{submission_fp}:{recomputed_consent_digest}".encode("ascii")
+    ).hexdigest()
+    if not compare_digest(expected_receipt_fp, receipt.fingerprint):
+        raise SignatureLifecycleError("signature_consent_required")
+
+    return meta
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,7 +427,7 @@ def finalize_native_signature_request(
     key_provider: EvidenceKeyProvider,
     pdf_store: PrivatePDFStore,
     auto_project: bool = True,
-    expected_consent_sha_by_role: dict[str, str] | None = None,
+    expected_consent_sha_by_role: Mapping[str, str] | None = None,
     resolve_provenance: Callable[..., UUID | None] | None = None,
     apply_amendment_service: Callable[..., None] | None = None,
     using: str = "default",
@@ -286,9 +544,17 @@ def finalize_native_signature_request(
         if [p.role for p in participants] != required_roles:
             raise SignatureLifecycleError("signature_finalization_incomplete")
 
+        if not isinstance(expected_consent_sha_by_role, Mapping):
+            raise SignatureLifecycleError("signature_consent_required")
+        for req_role in required_roles:
+            expected_sha = expected_consent_sha_by_role.get(req_role)
+            if not isinstance(expected_sha, str) or not _HEX64.fullmatch(expected_sha):
+                raise SignatureLifecycleError("signature_consent_required")
+
         role_evidence_items: list[ExpectedRoleEvidence] = []
         visual_captures: list[RoleVisualCapture] = []
-        evidence_audit_entries: list[dict[str, str]] = []
+        evidence_audit_entries: list[dict[str, object]] = []
+        verified_client_signer_name = ""
 
         for participant in participants:
             envelope = (
@@ -307,15 +573,6 @@ def finalize_native_signature_request(
             record = envelope.record
             receipt = record.receipt
             session = receipt.session
-            if expected_consent_sha_by_role is not None:
-                expected_consent = expected_consent_sha_by_role.get(participant.role)
-                if (
-                    not isinstance(expected_consent, str)
-                    or len(expected_consent) != 64
-                    or not isinstance(receipt.consent_sha256, str)
-                    or len(receipt.consent_sha256) != 64
-                ):
-                    raise SignatureLifecycleError("signature_consent_required")
             scope = ChallengeScope(
                 session_id=session.pk,
                 tenant_id=str(tenant_id),
@@ -339,6 +596,46 @@ def finalize_native_signature_request(
             if not compare_digest(parsed_visual.submission_sha256, record.artifact_sha256):
                 raise SignatureLifecycleError("signature_evidence_integrity_failed")
 
+            # F02: Verify durable counter-assisted client identity BEFORE consent & PDF rendering
+            counter_identity: VerifiedClientCounterIdentity | None = None
+            if participant.role == "client":
+                customer = getattr(draft, "customer", None)
+                if customer is None:
+                    raise SignatureLifecycleError("signature_employee_access_denied")
+                counter_identity = load_and_verify_client_counter_identity(
+                    session_id=session.pk,
+                    request_id=req.pk,
+                    revision_id=req.revision_id,
+                    participant_id=participant.pk,
+                    expected_signer_ref=participant.signer_ref,
+                    expected_customer_id=str(customer.pk),
+                    using=using,
+                )
+                verified_client_signer_name = counter_identity.signer_name
+
+            # F01: Cryptographically re-verify role consent text SHA, frozen policy consent
+            # version, consent_fingerprint, and SignatureConsumptionReceipt.fingerprint.
+            expected_consent = expected_consent_sha_by_role[participant.role]
+            consent_meta = _verify_session_consent_evidence(
+                req=req,
+                participant=participant,
+                session=session,
+                receipt=receipt,
+                scope=scope,
+                submission_sha256=parsed_visual.submission_sha256,
+                consent_version=policy.consent_version,
+                expected_consent_sha=expected_consent,
+                expected_counter_identity_sha256=(
+                    counter_identity.counter_identity_sha256
+                    if counter_identity is not None
+                    else None
+                ),
+                expected_assisted_by_actor_ref=(
+                    counter_identity.assisted_by_actor_ref if counter_identity is not None else None
+                ),
+                using=using,
+            )
+
             role_evidence_items.append(
                 ExpectedRoleEvidence(
                     participant_id=participant.pk,
@@ -349,26 +646,61 @@ def finalize_native_signature_request(
                 )
             )
             signer_label = participant.signer_ref
-            if participant.role == "client" and getattr(draft, "customer", None) is not None:
-                signer_label = f"{draft.customer.display_name} ({participant.signer_ref})"
+            caption_detail = ""
+            if counter_identity is not None:
+                cap_label = CLIENT_SIGNER_CAPACITY_LABELS[counter_identity.signer_capacity]
+                signer_label = f"{counter_identity.signer_name} ({cap_label})"
+                bounded_company = counter_identity.customer_display_name.strip()
+                if len(bounded_company) > 48:
+                    bounded_company = bounded_company[:45].rstrip() + "..."
+                if (
+                    counter_identity.signer_name.strip().casefold()
+                    != counter_identity.customer_display_name.strip().casefold()
+                ):
+                    caption_detail = (
+                        f"Pour {bounded_company} "
+                        f"({participant.signer_ref}) - Assisté au comptoir "
+                        f"({counter_identity.assisted_by_actor_ref})"
+                    )
+                else:
+                    caption_detail = (
+                        f"Client {participant.signer_ref} - Assisté au comptoir "
+                        f"({counter_identity.assisted_by_actor_ref})"
+                    )
             visual_captures.append(
                 RoleVisualCapture(
                     role=participant.role,
                     signer_label=signer_label,
                     signed_at_iso=session.consumed_at.astimezone(UTC).isoformat(),
                     visual_payload_bytes=parsed_visual.canonical_bytes,
+                    caption_detail=caption_detail,
                 )
             )
-            evidence_audit_entries.append(
-                {
-                    "role": participant.role,
-                    "participant_id": str(participant.pk),
-                    "signer_ref": participant.signer_ref,
-                    "evidence_id": str(record.evidence_id),
-                    "consent_sha256": receipt.consent_sha256,
-                    "key_ref": envelope.key_ref,
-                }
-            )
+            audit_entry: dict[str, object] = {
+                "role": participant.role,
+                "participant_id": str(participant.pk),
+                "session_id": str(session.pk),
+                "actor_ref": consent_meta["actor_ref"],
+                "signer_ref": participant.signer_ref,
+                "evidence_id": str(record.evidence_id),
+                "consent_version": policy.consent_version,
+                "consent_text_sha256": expected_consent,
+                "consent_sha256": receipt.consent_sha256,
+                "key_ref": envelope.key_ref,
+            }
+            if counter_identity is not None:
+                audit_entry.update(
+                    {
+                        "client_customer_id": counter_identity.customer_id,
+                        "client_customer_display_name": counter_identity.customer_display_name,
+                        "client_signer_name": counter_identity.signer_name,
+                        "client_signer_capacity": counter_identity.signer_capacity,
+                        "assisted_by_actor_ref": counter_identity.assisted_by_actor_ref,
+                        "identification_level": counter_identity.identification_level,
+                        "counter_identity_sha256": counter_identity.counter_identity_sha256,
+                    }
+                )
+            evidence_audit_entries.append(audit_entry)
 
         # Render final visual PDF from frozen original bytes & verified decrypted strokes
         final_pdf_bytes = render_visual_signed_pdf(
@@ -445,6 +777,7 @@ def finalize_native_signature_request(
                     signed_document_storage_path=final_storage_path,
                     signed_pdf_bytes=final_pdf_bytes,
                     signature_provider="titansign_native_visual",
+                    signed_by_client_name=verified_client_signer_name,
                     using=alias,
                 )
                 _mark_outbox_delivered_in_tx(

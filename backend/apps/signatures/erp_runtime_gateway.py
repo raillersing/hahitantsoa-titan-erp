@@ -86,13 +86,31 @@ _CLIENT_CONSENT_TEXT_V1 = (
 _CLIENT_CONSENT_TEXT_SHA256 = sha256(_CLIENT_CONSENT_TEXT_V1.encode("utf-8")).hexdigest()
 
 
-def consent_for_role(role: str) -> tuple[str, str]:
-    """Return the server-owned immutable `(consent_text, sha256)` strictly per role."""
+def consent_for_role(role: str, *, consent_version: str = "v1") -> tuple[str, str]:
+    """Return the server-owned immutable `(consent_text, sha256)` strictly per role & version."""
+    if consent_version != "v1":
+        raise SignatureLifecycleError("signature_consent_required")
     if role == "operator":
         return _CONSENT_TEXT_V1, _CONSENT_TEXT_SHA256
     if role == "client":
         return _CLIENT_CONSENT_TEXT_V1, _CLIENT_CONSENT_TEXT_SHA256
     raise SignatureLifecycleError("signature_consent_required")
+
+
+def expected_consent_sha_by_role_for_policy(policy: SignaturePolicySnapshot) -> dict[str, str]:
+    """Build the authoritative role -> expected consent text SHA-256 map for a frozen policy."""
+    return {
+        rule.role: consent_for_role(rule.role, consent_version=policy.consent_version)[1]
+        for rule in policy.ordered_roles
+    }
+
+
+def expected_consent_sha_by_role_for_version(consent_version: str = "v1") -> dict[str, str]:
+    """Return the authoritative consent SHA-256 map for all supported internal signing roles."""
+    return {
+        "operator": consent_for_role("operator", consent_version=consent_version)[1],
+        "client": consent_for_role("client", consent_version=consent_version)[1],
+    }
 
 
 APPROVED_TEMPLATE_POLICIES: MappingProxyType[str, str] = MappingProxyType(
@@ -899,6 +917,7 @@ class LazyERPCommercialSignatureGateway:
 
     def finalize_request(self, *, actor: object, request_id: UUID) -> FinalizeRequestDTO:
         from apps.signatures.native_finalization import finalize_native_signature_request
+        from apps.signatures.policy_repository import load_request_policy
 
         schema = _runtime_schema()
         tenant_id = _runtime_tenant_id()
@@ -908,6 +927,14 @@ class LazyERPCommercialSignatureGateway:
         key_provider = _LocalDerivedEvidenceKeyProvider(secret_seed=key_seed)
         with transaction.atomic(using=self._using):
             with _titansign_search_path(schema=schema, using=self._using):
+                try:
+                    frozen_policy, _ = load_request_policy(
+                        tenant_id=tenant_id, request_id=request_id, using=self._using
+                    )
+                    expected_consents = expected_consent_sha_by_role_for_policy(frozen_policy)
+                except SignatureLifecycleError:
+                    # Preserve RBAC/target-error precedence inside finalize_native_signature_request
+                    expected_consents = expected_consent_sha_by_role_for_version("v1")
                 result = finalize_native_signature_request(
                     schema=schema,
                     tenant_id=tenant_id,
@@ -916,6 +943,7 @@ class LazyERPCommercialSignatureGateway:
                     key_provider=key_provider,
                     pdf_store=self._pdf_store,
                     auto_project=True,
+                    expected_consent_sha_by_role=expected_consents,
                     using=self._using,
                 )
         return FinalizeRequestDTO(
@@ -1024,6 +1052,9 @@ class LazyERPEmployeeCaptureGateway:
         actor: object,
         req,
         participant,
+        rev=None,
+        draft=None,
+        doc=None,
         client_confirmation: Mapping[str, str] | None = None,
         require_client_confirmation: bool = False,
     ) -> tuple[str, str, object, object]:
@@ -1033,21 +1064,24 @@ class LazyERPEmployeeCaptureGateway:
             _load_canonical_revision_by_id,
         )
 
-        rev = _load_canonical_revision_by_id(
-            schema=schema,
-            tenant_id=tenant_id,
-            revision_id=req.revision_id,
-            using=self._using,
-        )
-        draft = _lock_dossier_orm(
-            activity=rev.activity, dossier_id=rev.dossier_id, using=self._using
-        )
-        doc = _lock_document_orm(
-            activity=rev.activity,
-            dossier_id=rev.dossier_id,
-            document_id=rev.document_id,
-            using=self._using,
-        )
+        if rev is None:
+            rev = _load_canonical_revision_by_id(
+                schema=schema,
+                tenant_id=tenant_id,
+                revision_id=req.revision_id,
+                using=self._using,
+            )
+        if draft is None:
+            draft = _lock_dossier_orm(
+                activity=rev.activity, dossier_id=rev.dossier_id, using=self._using
+            )
+        if doc is None:
+            doc = _lock_document_orm(
+                activity=rev.activity,
+                dossier_id=rev.dossier_id,
+                document_id=rev.document_id,
+                using=self._using,
+            )
         now = timezone.now()
         if doc.valid_until is not None and doc.valid_until.astimezone(UTC) <= now.astimezone(UTC):
             raise SignatureLifecycleError("signature_revision_obsolete")
@@ -1113,12 +1147,46 @@ class LazyERPEmployeeCaptureGateway:
         client_confirmation: Mapping[str, str] | None = None,
     ) -> CaptureChallengeResponse:
         from apps.audit.models import AuditEvent
+        from apps.signatures.erp_sync_adapter import _load_canonical_revision_by_id
         from apps.signatures.models import SignatureParticipant, SignatureRequest
+        from apps.signatures.native_finalization import (
+            CLIENT_IDENTIFICATION_LEVEL,
+            compute_counter_identity_sha256,
+        )
 
         schema = _runtime_schema()
         tenant_id = _runtime_tenant_id()
         with transaction.atomic(using=self._using):
             with _titansign_search_path(schema=schema, using=self._using):
+                # F03 canonical global lock order:
+                # Draft -> DocumentInstance -> SignatureRequest -> SignatureParticipant
+                req_meta = (
+                    SignatureRequest.objects.using(self._using)
+                    .filter(
+                        pk=request_id,
+                        tenant_id=tenant_id,
+                        document_sha256=document_sha256,
+                    )
+                    .values("revision_id")
+                    .first()
+                )
+                if req_meta is None:
+                    raise SignatureLifecycleError("signature_employee_access_denied")
+                rev = _load_canonical_revision_by_id(
+                    schema=schema,
+                    tenant_id=tenant_id,
+                    revision_id=req_meta["revision_id"],
+                    using=self._using,
+                )
+                draft = _lock_dossier_orm(
+                    activity=rev.activity, dossier_id=rev.dossier_id, using=self._using
+                )
+                doc = _lock_document_orm(
+                    activity=rev.activity,
+                    dossier_id=rev.dossier_id,
+                    document_id=rev.document_id,
+                    using=self._using,
+                )
                 req = (
                     SignatureRequest.objects.using(self._using)
                     .select_for_update()
@@ -1145,13 +1213,18 @@ class LazyERPEmployeeCaptureGateway:
                     actor=actor,
                     req=req,
                     participant=participant,
+                    rev=rev,
+                    draft=draft,
+                    doc=doc,
                     client_confirmation=client_confirmation,
                     require_client_confirmation=(participant.role == "client"),
                 )
                 policy, page_count = self._resolve_request_policy_and_pages(
                     schema=schema, tenant_id=tenant_id, req=req
                 )
-                consent_text, consent_sha256 = consent_for_role(participant.role)
+                consent_text, consent_sha256 = consent_for_role(
+                    participant.role, consent_version=policy.consent_version
+                )
                 issued = issue_native_session(
                     tenant_id=tenant_id,
                     request_id=req.pk,
@@ -1164,6 +1237,20 @@ class LazyERPEmployeeCaptureGateway:
                     using=self._using,
                 )
                 if participant.role == "client" and client_confirmation is not None:
+                    normalized_signer_name = " ".join(client_confirmation["signer_name"].split())
+                    customer_display_name = getattr(draft.customer, "display_name", "")
+                    counter_identity_sha = compute_counter_identity_sha256(
+                        request_id=str(req.pk),
+                        revision_id=str(req.revision_id),
+                        participant_id=str(participant.pk),
+                        session_id=str(issued.scope.session_id),
+                        customer_id=client_confirmation["customer_id"],
+                        customer_display_name=customer_display_name,
+                        signer_name=normalized_signer_name,
+                        signer_capacity=client_confirmation["signer_capacity"],
+                        assisted_by_actor_ref=actor_ref,
+                        identification_level=CLIENT_IDENTIFICATION_LEVEL,
+                    )
                     AuditEvent.objects.using(self._using).create(
                         actor=actor,
                         action="titansign.client_counter_session_issued",
@@ -1173,14 +1260,17 @@ class LazyERPEmployeeCaptureGateway:
                             "request_id": str(req.pk),
                             "revision_id": str(req.revision_id),
                             "participant_id": str(participant.pk),
+                            "session_id": str(issued.scope.session_id),
                             "document_id": str(doc.pk),
                             "dossier_id": str(draft.pk),
                             "assisted_by_actor_ref": actor_ref,
                             "client_signer_ref": signer_ref,
                             "client_customer_id": client_confirmation["customer_id"],
-                            "client_signer_name": client_confirmation["signer_name"],
+                            "client_customer_display_name": customer_display_name,
+                            "client_signer_name": normalized_signer_name,
                             "client_signer_capacity": client_confirmation["signer_capacity"],
-                            "identification_level": "counter_operator_verified_reference",
+                            "identification_level": CLIENT_IDENTIFICATION_LEVEL,
+                            "counter_identity_sha256": counter_identity_sha,
                             "consent_version": policy.consent_version,
                             "consent_sha256": consent_sha256,
                         },
@@ -1206,6 +1296,8 @@ class LazyERPEmployeeCaptureGateway:
         idempotency_key: UUID,
         consent_sha256: str,
     ) -> VisualSubmissionOutcome:
+        from apps.audit.models import AuditEvent
+        from apps.signatures.erp_sync_adapter import _load_canonical_revision_by_id
         from apps.signatures.lifecycle import RequestState, require_request_transition
         from apps.signatures.models import (
             SignatureConsumptionReceipt,
@@ -1218,6 +1310,7 @@ class LazyERPEmployeeCaptureGateway:
             _load_existing_completed_result,
             all_required_participants_staged,
             finalize_native_signature_request,
+            load_and_verify_client_counter_identity,
         )
         from apps.signatures.native_visual_record import stage_native_visual_record
 
@@ -1229,17 +1322,36 @@ class LazyERPEmployeeCaptureGateway:
         key_provider = _LocalDerivedEvidenceKeyProvider(secret_seed=key_seed)
         with transaction.atomic(using=self._using):
             with _titansign_search_path(schema=schema, using=self._using):
-                # Unlocked ID lookup first, then lock in canonical Core order:
-                # SignatureRequest -> SignatureParticipant -> SignatureSession (no deadlock).
+                # F03 canonical global lock order (matches finalize & ERP-SYNC services):
+                # Draft -> DocumentInstance -> SignatureRequest -> SignatureParticipant -> Session
                 ids = (
                     SignatureSession.objects.using(self._using)
                     .filter(pk=session_id)
-                    .values_list("participant__request_id", "participant_id")
+                    .values_list(
+                        "participant__request_id",
+                        "participant_id",
+                        "participant__request__revision_id",
+                    )
                     .first()
                 )
                 if ids is None:
                     raise SignatureLifecycleError("signature_challenge_invalid")
-                req_id, participant_id = ids
+                req_id, participant_id, revision_id = ids
+                rev = _load_canonical_revision_by_id(
+                    schema=schema,
+                    tenant_id=tenant_id,
+                    revision_id=revision_id,
+                    using=self._using,
+                )
+                draft = _lock_dossier_orm(
+                    activity=rev.activity, dossier_id=rev.dossier_id, using=self._using
+                )
+                doc = _lock_document_orm(
+                    activity=rev.activity,
+                    dossier_id=rev.dossier_id,
+                    document_id=rev.document_id,
+                    using=self._using,
+                )
                 req = (
                     SignatureRequest.objects.using(self._using)
                     .select_for_update()
@@ -1265,23 +1377,44 @@ class LazyERPEmployeeCaptureGateway:
                 if session is None:
                     raise SignatureLifecycleError("signature_challenge_invalid")
 
-                _, expected_consent_sha = consent_for_role(participant.role)
-                if not isinstance(consent_sha256, str) or not hmac.compare_digest(
-                    consent_sha256, expected_consent_sha
-                ):
-                    raise SignatureLifecycleError("signature_consent_required")
-
-                actor_ref, signer_ref, _, _ = self._authorize_capture_participant(
+                actor_ref, signer_ref, draft, doc = self._authorize_capture_participant(
                     schema=schema,
                     tenant_id=tenant_id,
                     actor=actor,
                     req=req,
                     participant=participant,
+                    rev=rev,
+                    draft=draft,
+                    doc=doc,
                     require_client_confirmation=False,
                 )
                 policy, page_count = self._resolve_request_policy_and_pages(
                     schema=schema, tenant_id=tenant_id, req=req
                 )
+                _, expected_consent_sha = consent_for_role(
+                    participant.role, consent_version=policy.consent_version
+                )
+                if not isinstance(consent_sha256, str) or not hmac.compare_digest(
+                    consent_sha256, expected_consent_sha
+                ):
+                    raise SignatureLifecycleError("signature_consent_required")
+
+                verified_counter_identity = None
+                if participant.role == "client":
+                    verified_counter_identity = load_and_verify_client_counter_identity(
+                        session_id=session.pk,
+                        request_id=req.pk,
+                        revision_id=req.revision_id,
+                        participant_id=participant.pk,
+                        expected_signer_ref=signer_ref,
+                        expected_customer_id=str(draft.customer.pk),
+                        using=self._using,
+                    )
+                    if not hmac.compare_digest(
+                        actor_ref, verified_counter_identity.assisted_by_actor_ref
+                    ):
+                        raise SignatureLifecycleError("signature_employee_access_denied")
+
                 scope = ChallengeScope(
                     tenant_id=str(tenant_id),
                     request_id=str(req.pk),
@@ -1366,6 +1499,52 @@ class LazyERPEmployeeCaptureGateway:
                     using=self._using,
                 )
 
+                persisted_receipt = SignatureConsumptionReceipt.objects.using(self._using).get(
+                    pk=session.pk
+                )
+                consent_audit_meta: dict[str, object] = {
+                    "request_id": str(req.pk),
+                    "revision_id": str(req.revision_id),
+                    "participant_id": str(participant.pk),
+                    "session_id": str(session.pk),
+                    "role": participant.role,
+                    "actor_ref": actor_ref,
+                    "signer_ref": signer_ref,
+                    "evidence_id": str(ref.evidence_id),
+                    "consent_version": policy.consent_version,
+                    "consent_text_sha256": expected_consent_sha,
+                    "consent_locale": "fr-MG",
+                    "accepted_at_iso": accepted_at.astimezone(UTC).isoformat(
+                        timespec="microseconds"
+                    ),
+                    "receipt_consent_sha256": persisted_receipt.consent_sha256,
+                }
+                if verified_counter_identity is not None:
+                    consent_audit_meta.update(
+                        {
+                            "client_customer_id": verified_counter_identity.customer_id,
+                            "client_customer_display_name": (
+                                verified_counter_identity.customer_display_name
+                            ),
+                            "client_signer_name": verified_counter_identity.signer_name,
+                            "client_signer_capacity": verified_counter_identity.signer_capacity,
+                            "assisted_by_actor_ref": (
+                                verified_counter_identity.assisted_by_actor_ref
+                            ),
+                            "identification_level": verified_counter_identity.identification_level,
+                            "counter_identity_sha256": (
+                                verified_counter_identity.counter_identity_sha256
+                            ),
+                        }
+                    )
+                AuditEvent.objects.using(self._using).create(
+                    actor=actor,
+                    action="titansign.session_consent_recorded",
+                    target_type="signature_session",
+                    target_id=str(session.pk),
+                    metadata=consent_audit_meta,
+                )
+
                 # Autonomous finalization when ALL required participants have staged proofs;
                 # otherwise mark PARTIALLY_SIGNED and return `staged` (never claim finished early).
                 if all_required_participants_staged(
@@ -1379,6 +1558,9 @@ class LazyERPEmployeeCaptureGateway:
                         key_provider=key_provider,
                         pdf_store=self._pdf_store,
                         auto_project=True,
+                        expected_consent_sha_by_role=expected_consent_sha_by_role_for_policy(
+                            policy
+                        ),
                         using=self._using,
                     )
                     return VisualSubmissionOutcome(

@@ -42,7 +42,7 @@ import json
 import os
 import sys
 import tempfile
-from datetime import timedelta
+from datetime import UTC, timedelta
 from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
@@ -670,6 +670,10 @@ try:
                 document_sha256=req_obj.document_sha256,
                 capabilities_sha256=cl_sess.capabilities_sha256,
             )
+            from apps.signatures.models import SignatureConsumptionReceipt
+            from apps.signatures.native_finalization import load_and_verify_client_counter_identity
+
+            accepted_ts = timezone.now()
             acc = ConsentAcceptance(
                 scope=sc,
                 policy_sha256=req_obj.policy_sha256,
@@ -678,9 +682,10 @@ try:
                 locale="fr-MG",
                 actor_ref=f"employee-{op_user.pk}",
                 signer_ref=cl_part.signer_ref,
-                accepted_at=timezone.now(),
+                accepted_at=accepted_ts,
                 accepted=True,
             )
+            cl_ev_id = uuid4()
             stage_native_visual_record(
                 body=visual_body(str(cl_sess.pk), rec_sha, offset=0.1),
                 expected_scope=sc,
@@ -692,8 +697,41 @@ try:
                 acceptance=acc,
                 consent_text_sha256=_CLIENT_CONSENT_TEXT_SHA256,
                 consent_locale="fr-MG",
-                evidence_id=uuid4(),
+                evidence_id=cl_ev_id,
                 key_provider=kp,
+            )
+            cl_receipt = SignatureConsumptionReceipt.objects.get(pk=cl_sess.pk)
+            cl_ci = load_and_verify_client_counter_identity(
+                session_id=cl_sess.pk,
+                request_id=req_obj.pk,
+                revision_id=req_obj.revision_id,
+                participant_id=cl_part.pk,
+                expected_signer_ref=cl_part.signer_ref,
+                expected_customer_id=str(customer.pk),
+            )
+            AuditEvent.objects.create(
+                actor=op_user,
+                action="titansign.session_consent_recorded",
+                target_type="signature_session",
+                target_id=str(cl_sess.pk),
+                metadata={
+                    "request_id": str(req_obj.pk),
+                    "revision_id": str(req_obj.revision_id),
+                    "participant_id": str(cl_part.pk),
+                    "session_id": str(cl_sess.pk),
+                    "role": "client",
+                    "actor_ref": f"employee-{op_user.pk}",
+                    "signer_ref": cl_part.signer_ref,
+                    "evidence_id": str(cl_ev_id),
+                    "consent_version": pol.consent_version,
+                    "consent_text_sha256": _CLIENT_CONSENT_TEXT_SHA256,
+                    "consent_locale": "fr-MG",
+                    "accepted_at_iso": accepted_ts.astimezone(UTC).isoformat(
+                        timespec="microseconds"
+                    ),
+                    "receipt_consent_sha256": cl_receipt.consent_sha256,
+                    "counter_identity_sha256": cl_ci.counter_identity_sha256,
+                },
             )
             # Finalize with auto_project=False -> UNPROJECTED durable receipt + pending outbox
             unproj = finalize_native_signature_request(
@@ -704,6 +742,10 @@ try:
                 key_provider=kp,
                 pdf_store=DjangoDefaultStoragePDFStore(),
                 auto_project=False,
+                expected_consent_sha_by_role={
+                    "operator": _CONSENT_TEXT_SHA256,
+                    "client": _CLIENT_CONSENT_TEXT_SHA256,
+                },
             )
             assert unproj.projection_status == "unprojected"
 

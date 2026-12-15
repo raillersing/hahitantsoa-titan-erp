@@ -134,6 +134,12 @@ test.describe('TitanSign R01 Connected Chromium Acceptance (Real Django + PG)', 
 
       // 4. Bounded client counter signing mode -> autonomous finalization + real ERP projection!
       await expect(page.getByTestId('titansign-client-counter-setup')).toBeVisible();
+      if (activity === 'titan') {
+        const signerInput = page.getByLabel(/Nom du signataire client/i);
+        await signerInput.fill('');
+        await signerInput.fill('Élodie Rasoamanana-Andria');
+        await page.getByLabel(/Qualité du signataire/i).selectOption('authorized_representative');
+      }
       await page.getByRole('button', { name: /Ouvrir la signature client au poste/i }).click();
       const clientDialog = page.getByTestId('titansign-client-bounded-dialog');
       await expect(clientDialog).toBeVisible();

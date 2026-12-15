@@ -71,15 +71,24 @@ def test_render_visual_signed_pdf_preserves_pages_and_stamps_both_roles():
             ),
             RoleVisualCapture(
                 role="client",
-                signer_label="Client Ergon",
+                signer_label="Élodie Rasoamanana-Andria (Représentant autorisé)",
+                caption_detail=(
+                    "Pour Société Ergon SARL (customer-1) - Assisté au comptoir (employee-1)"
+                ),
                 signed_at_iso="2026-12-14T20:01:00+00:00",
                 visual_payload_bytes=_visual_payload(str(uuid4()), orig_sha),
             ),
         ),
     )
     assert sha256(final).hexdigest() != orig_sha
-    assert len(PdfReader(io.BytesIO(final)).pages) == 2
-    assert b"Signature visuelle interne" in final
+    reader = PdfReader(io.BytesIO(final))
+    assert len(reader.pages) == 2
+    extracted = reader.pages[0].extract_text()
+    assert "Signature visuelle interne" in extracted
+    assert "Élodie Rasoamanana-Andria (Représentant autorisé)" in extracted
+    assert "Société Ergon SARL" in extracted
+    assert "Assisté au comptoir" in extracted
+    assert "QES" not in extracted and "PAdES" not in extracted
 
 
 def test_render_visual_signed_pdf_refuses_incomplete_roles():

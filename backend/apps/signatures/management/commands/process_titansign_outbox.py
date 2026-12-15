@@ -27,6 +27,8 @@ from apps.signatures.erp_runtime_gateway import (
 from apps.signatures.erp_sync_adapter import (
     _PAPER_SCAN_OUTBOX_NS,
     _load_operational_revision_with_bytes,
+    _lock_document_orm,
+    _lock_dossier_orm,
     _mark_outbox_delivered_in_tx,
     project_erp_signed_document_atomic,
     verify_signed_pdf_strict_bytes,
@@ -187,6 +189,18 @@ def process_unprojected_titansign_receipts(
                             revision_id=cand.revision_id,
                             using=using,
                         )
+                        # F03 canonical lock order: Draft -> Document before outbox/receipt locks
+                        _lock_dossier_orm(
+                            activity=op_rev.target.activity,
+                            dossier_id=op_rev.target.dossier_id,
+                            using=using,
+                        )
+                        _lock_document_orm(
+                            activity=op_rev.target.activity,
+                            dossier_id=op_rev.target.dossier_id,
+                            document_id=op_rev.target.document_id,
+                            using=using,
+                        )
                         binding, provider, signed_path = _reconstruct_verified_binding(
                             schema=resolved_schema,
                             tenant_id=resolved_tenant,
@@ -278,6 +292,18 @@ def process_unprojected_titansign_receipts(
                         schema=resolved_schema,
                         tenant_id=resolved_tenant,
                         revision_id=item.revision_id,
+                        using=using,
+                    )
+                    # F03 canonical lock order: Draft -> Document before outbox/receipt locks
+                    _lock_dossier_orm(
+                        activity=op_rev.target.activity,
+                        dossier_id=op_rev.target.dossier_id,
+                        using=using,
+                    )
+                    _lock_document_orm(
+                        activity=op_rev.target.activity,
+                        dossier_id=op_rev.target.dossier_id,
+                        document_id=op_rev.target.document_id,
                         using=using,
                     )
                     binding, provider, _ = _reconstruct_verified_binding(
