@@ -7,7 +7,7 @@ import type { TutorialDefinition } from "../types";
 
 export const CATALOG_TUTORIAL: TutorialDefinition = {
   id: "CATALOG",
-  version: 1,
+  version: 2,
   title: "Catalogue Hahitantsoa : prestations, salles et locaux",
   shortDescription: "Consulter et enrichir les prestations événementielles, scénographies et espaces de réception exclusifs à Hahitantsoa.",
   category: "advanced",
@@ -30,8 +30,8 @@ export const CATALOG_TUTORIAL: TutorialDefinition = {
     {
       id: "catalog-venues-list",
       title: "Lieux de réception et espaces événementiels",
-      body: "Les locaux et salles proposés à la location (chapiteau principal, espaces réceptifs) sont configurés ici avec leur capacité d'accueil et leurs contraintes d'exploitation.",
-      whyExplanation: "Permet de verrouiller la disponibilité des espaces lors des réservations d'événements complets.",
+      body: "Cet écran distingue deux types de sites : les Lieux événementiels Hahitantsoa (avec choix du lieu par défaut, capacité d'accueil et contraintes d'exploitation) et les Dépôts de stock utilisés pour l'entreposage du matériel.",
+      whyExplanation: "Permet de verrouiller la disponibilité des espaces lors des réservations d'événements tout en structurant les dépôts logistiques.",
       target: "venues-list",
       route: "venues",
       completion: "continue",
@@ -80,8 +80,8 @@ export const CATALOG_TUTORIAL: TutorialDefinition = {
     {
       id: "catalog-pricing-models",
       title: "Modèles de tarification des prestations",
-      body: "Chaque prestation Hahitantsoa peut être tarifée au forfait événement, au mètre linéaire (ex: voilage) ou à la pièce. Les tarifs par défaut s'intègrent automatiquement dans les devis.",
-      whyExplanation: "Assure un chiffrage rapide et sans omission lors des entretiens commerciaux avec les futurs mariés.",
+      body: "Chaque prestation Hahitantsoa dispose d'un mode de tarification explicite : Forfait fixe, Par ligne, À l'unité ou Sur devis. Les tarifs par défaut s'intègrent automatiquement dans les proformas et contrats.",
+      whyExplanation: "Assure un chiffrage rapide et sans omission lors des entretiens commerciaux avec les clients.",
       target: "services-list",
       route: "services",
       completion: "continue",
@@ -92,7 +92,7 @@ export const CATALOG_TUTORIAL: TutorialDefinition = {
 
 export const WELCOME_TUTORIAL: TutorialDefinition = {
   id: "WELCOME",
-  version: 1,
+  version: 2,
   title: "Accueil, registre des visiteurs et liste noire",
   shortDescription: "Planifier les visites de prospects, enregistrer les rendez-vous et gérer la liste noire d'intervenants indésirables.",
   category: "advanced",
@@ -165,8 +165,8 @@ export const WELCOME_TUTORIAL: TutorialDefinition = {
     {
       id: "welcome-followup-prospect",
       title: "Suivi post-visite et conversion en devis",
-      body: "À l'issue d'une visite concluante, le visiteur peut être converti directement en dossier de réservation pour lui transmettre sa proposition tarifaire proforma.",
-      whyExplanation: "Fluidifie le parcours prospect sans ressaisie fastidieuse des coordonnées.",
+      body: "À l'issue d'une visite concluante, vous pouvez lancer le suivi commercial du prospect ou de sa date souhaitée : l'ERP ouvre la préparation du parcours sans créer automatiquement de brouillon, de proforma ni de contrat à votre insu.",
+      whyExplanation: "Fluidifie le parcours prospect sans ressaisie tout en laissant au commercial le contrôle de la création du dossier.",
       target: "agenda-visitors-calendar",
       route: "agenda-visitors",
       completion: "continue",
@@ -177,9 +177,9 @@ export const WELCOME_TUTORIAL: TutorialDefinition = {
 
 export const IMPORT_TUTORIAL: TutorialDefinition = {
   id: "IMPORT",
-  version: 1,
+  version: 2,
   title: "Importation Excel et migration de données",
-  shortDescription: "Importer des catalogues et stocks depuis des fichiers Excel ou CSV avec validation de correspondance.",
+  shortDescription: "Importer des catalogues et stocks depuis des fichiers Excel ou CSV en 5 étapes avec mapping et rapport de validation.",
   category: "advanced",
   durationMinutes: 5,
   mode: "live-readonly",
@@ -190,8 +190,8 @@ export const IMPORT_TUTORIAL: TutorialDefinition = {
     {
       id: "import-file-upload",
       title: "Sélection du fichier de données (XLSX ou CSV)",
-      body: "Importez un fichier Excel ou CSV, puis vérifiez la correspondance des colonnes proposée avant de valider l'import.",
-      whyExplanation: "Facilite l'intégration de catalogues fournisseurs ou la migration de données historiques.",
+      body: "L'assistant d'import suit 5 étapes sécurisées : Fichier → Mapping → Prévisualisation → Validation → Rapport. Déposez votre fichier Excel ou CSV pour lancer l'analyse.",
+      whyExplanation: "Facilite l'intégration de catalogues fournisseurs ou la migration de données historiques sans écriture aveugle.",
       target: "excel-import-dropzone",
       route: "import-excel",
       completion: "continue",
@@ -200,7 +200,7 @@ export const IMPORT_TUTORIAL: TutorialDefinition = {
     {
       id: "import-column-mapping",
       title: "Correspondance (Mapping) des colonnes",
-      body: "Chaque colonne du fichier source est associée au champ ERP correspondant : Nom, Catégorie, Prix de location, Stock physique initial, Prix de casse.",
+      body: "Associez les colonnes du fichier source aux 13 champs ERP disponibles (nom, code article, type, section/catégorie, unité, emplacement de stockage, stock initial, quantités inventoriées/endommagées, prix d'achat, prix de location et prix de casse) avant prévisualisation.",
       whyExplanation: "Assure que chaque donnée atterrit dans le champ attendu sans risque de décalage ou de typage erroné.",
       target: "excel-import-mapping",
       route: "import-excel",
@@ -432,9 +432,9 @@ export const HR_TUTORIAL: TutorialDefinition = {
 
 export const ADMIN_TUTORIAL: TutorialDefinition = {
   id: "ADMIN",
-  version: 1,
+  version: 2,
   title: "Administration, habilitations et sécurité",
-  shortDescription: "Gérer les comptes utilisateurs, configurer les numérotations et appliquer le principe de moindre privilège.",
+  shortDescription: "Créer et vérifier les comptes collaborateurs (aperçu avant/après, suspension, réinitialisation), gérer les rôles et la numérotation.",
   category: "advanced",
   durationMinutes: 5,
   mode: "live-readonly",
@@ -445,8 +445,8 @@ export const ADMIN_TUTORIAL: TutorialDefinition = {
     {
       id: "admin-users-accounts",
       title: "Gestion des comptes collaborateurs",
-      body: "L'administrateur crée, configure et suspend les comptes d'accès à l'ERP. Chaque utilisateur dispose d'un identifiant unique et nominatif (jamais de compte générique partagé).",
-      whyExplanation: "L'imputabilité des actions et des écritures dans le journal d'audit repose sur des comptes individuels stricts.",
+      body: "L'écran Utilisateurs guide la création (champs requis/facultatifs, mot de passe généré à remettre au collaborateur) et affiche un aperçu des droits avant validation, un diff lors des modifications (droits ajoutés, retirés ou conservés par une autre source) puis les droits vérifiés après rechargement serveur. Un compte « Aucun rôle » reste actif en accès de base ; la suspension bloque la connexion et révoque les sessions (avec protection contre l'auto-suspension).",
+      whyExplanation: "L'imputabilité des actions dans le journal d'audit repose sur des comptes nominatifs et des droits vérifiés côté serveur.",
       target: "admin-users-table",
       route: "admin",
       completion: "continue",
@@ -455,8 +455,8 @@ export const ADMIN_TUTORIAL: TutorialDefinition = {
     {
       id: "admin-roles-permissions",
       title: "Matrice des rôles applicatifs et droits d'accès",
-      body: "Les autorisations sont attribuées via des rôles spécialisés : direction, commercial, caissier, logisticien, superviseur. Les permissions serveur protègent les données sensibles.",
-      whyExplanation: "La sécurité est garantie par le serveur Django/DRF indépendamment de la vue écran.",
+      body: "Les rôles du catalogue (et les rôles personnalisés éventuels) sont regroupés en profils Fréquents, Complémentaires et Administration/Dérogations. L'ERP distingue strictement 4 niveaux : Gérant métier (owner_manager), Gestion des collaborateurs standards (identity_admin), Statut technique (is_staff, non attribuable depuis l'interface) et Capacités de plateforme. L'administration s'organise en 5 onglets : Utilisateurs, Rôles, Numérotation, Paramètres et Sessions.",
+      whyExplanation: "La sécurité est garantie par le serveur Django/DRF indépendamment de la vue écran et évite toute confusion entre rôle métier et administration technique.",
       target: "admin-roles-matrix",
       route: "admin",
       completion: "continue",
@@ -505,9 +505,9 @@ export const ADMIN_TUTORIAL: TutorialDefinition = {
     {
       id: "admin-numbering-sequences",
       title: "Séquences de numérotation anti-collision",
-      body: "Pour chaque exercice civil, les séries de proformas, factures et bons de livraison sont numérotées séquentiellement sans trou ni collision pour chaque marque (Titan et Hahitantsoa).",
+      body: "Dans l'onglet Numérotation, les 3 séries de documents (proformas, factures et bons de livraison) sont numérotées séquentiellement sans trou ni collision par marque : actuellement {{titan_prefix}} pour Titan (ex. {{titan_invoice_example}}) et {{hahitantsoa_prefix}} pour Hahitantsoa (ex. {{hahitantsoa_invoice_example}}).",
       whyExplanation: "Assure la rigueur comptable et la conformité lors des contrôles fiscaux.",
-      target: "admin-users-table",
+      target: "admin-numbering-section",
       route: "admin",
       completion: "continue",
       missingTarget: "explain",
@@ -517,9 +517,9 @@ export const ADMIN_TUTORIAL: TutorialDefinition = {
 
 export const SETTINGS_TUTORIAL: TutorialDefinition = {
   id: "SETTINGS",
-  version: 1,
+  version: 2,
   title: "Paramètres généraux, banques et conditions",
-  shortDescription: "Configurer les coordonnées bancaires officielles et les barèmes contractuels par défaut.",
+  shortDescription: "Configurer les coordonnées bancaires officielles et les barèmes contractuels dynamiques de l'établissement.",
   category: "advanced",
   durationMinutes: 4,
   mode: "live-readonly",
@@ -530,7 +530,7 @@ export const SETTINGS_TUTORIAL: TutorialDefinition = {
     {
       id: "settings-bank-profiles",
       title: "Coordonnées bancaires officielles (RIB & IBAN)",
-      body: "Chaque marque (Titan / Hahitantsoa) dispose de ses comptes bancaires dédiés avec titulaire, banque, code agence, numéro de compte et RIB/IBAN officiels.",
+      body: "Chaque marque (Titan / Hahitantsoa) dispose de ses comptes bancaires dédiés avec titulaire, banque, code agence, numéro de compte et RIB/IBAN officiels. Profils actuellement actifs par défaut : {{default_banks_summary}}.",
       whyExplanation: "Ces mentions légales sont automatiquement imprimées en pied de page des devis et factures clients.",
       target: "bank-settings-form",
       route: "bank-settings",
@@ -540,8 +540,8 @@ export const SETTINGS_TUTORIAL: TutorialDefinition = {
     {
       id: "settings-commercial-terms",
       title: "Barèmes contractuels et conditions par défaut",
-      body: "Ce paramétrage définit les tarifs de base du chapiteau, le seuil de convives inclus, les suppléments d'heures nocturnes, les délais de validité et la caution forfaitaire.",
-      whyExplanation: "Alimente par défaut le tunnel de réservation pour garantir la cohérence tarifaire de l'équipe commerciale.",
+      body: "Les conditions Hahitantsoa actives définissent : location nue {{base_space_rental_amount}} ({{included_guest_count}} convives inclus, +{{excess_guest_amount}}/convive supplémentaire), {{bare_rental_composition_count}} éléments inclus ({{bare_rental_composition_summary}}), options nuit {{night_option_1_amount}} / {{night_option_2_amount}} (sécurité nocturne {{night_security_amount}} uniquement pour l'Option 2), acomptes {{bare_deposit_amount}} / {{logistics_deposit_amount}}, validité {{contract_validity_days}} jours et caution {{caution_amount}}.",
+      whyExplanation: "Toute modification enregistrée ici met automatiquement à jour les futurs proformas, contrats, le manuel et ce tutoriel.",
       target: "commercial-terms-editor",
       route: "hahitantsoa-settings",
       completion: "continue",

@@ -7,9 +7,9 @@ import type { TutorialDefinition } from "../types";
 
 export const CUSTOMER_TUTORIAL: TutorialDefinition = {
   id: "CUSTOMER",
-  version: 1,
+  version: 2,
   title: "Fiches Clients & Prospects",
-  shortDescription: "Recherche préalable obligatoire, distinction particulier/entreprise, pièces protégées et conversion de prospect.",
+  shortDescription: "Recherche préalable obligatoire, assistant guidé en 5 étapes, distinction particulier/entreprise et pièces KYC protégées.",
   category: "daily",
   durationMinutes: 4,
   mode: "live-readonly",
@@ -29,7 +29,7 @@ export const CUSTOMER_TUTORIAL: TutorialDefinition = {
     {
       id: "customer-type-distinction",
       title: "Particulier vs Entreprise",
-      body: "Les fiches entreprise portent la raison sociale (NIF, STAT, RCS) sans nom de mariés. Les particuliers portent le nom complet du contact privé.",
+      body: "La création suit un assistant guidé en 5 étapes (1. Type de client, 2. Identité / Coordonnées, 3. Informations légales, 4. Pièces jointes complémentaires, 5. Résumé du client officiel). Les fiches entreprise portent la raison sociale (NIF, STAT, RCS) sans nom de mariés ; les particuliers portent le nom complet du contact privé.",
       whyExplanation: "La contractualisation et la fiscalité diffèrent selon la forme juridique du client.",
       target: "customers-type-filter",
       route: "customers",
@@ -39,7 +39,7 @@ export const CUSTOMER_TUTORIAL: TutorialDefinition = {
     {
       id: "customer-privacy-legal",
       title: "Confidentialité des pièces légales",
-      body: "Les pièces d'identité (CIN, passeport) et documents légaux sont protégés. Ils sont consultables uniquement par les collaborateurs habilités.",
+      body: "Les pièces d'identité (CIN, passeport) et documents légaux (KYC) sont expliqués avant collecte et stockés de manière protégée. Ils restent consultables uniquement par les collaborateurs habilités.",
       whyExplanation: "Garantir le respect strict du secret commercial et des données privées.",
       target: "customers-table",
       route: "customers",
@@ -77,7 +77,7 @@ export const CUSTOMER_TUTORIAL: TutorialDefinition = {
 
 export const CALENDAR_TUTORIAL: TutorialDefinition = {
   id: "CALENDAR",
-  version: 1,
+  version: 2,
   title: "Planning et Disponibilités",
   shortDescription: "Consulter les disponibilités par activité, comprendre qu'une date libre n'est pas réservée et gérer les dates souhaitées.",
   category: "daily",
@@ -109,8 +109,8 @@ export const CALENDAR_TUTORIAL: TutorialDefinition = {
     {
       id: "calendar-desired-dates",
       title: "Dates souhaitées et prospects",
-      body: "Les prospects hésitants ou en cours de visite peuvent poser une date souhaitée. Cela trace l'intérêt sans bloquer le planning pour d'autres clients fermes.",
-      whyExplanation: "Évite de refuser des clients payants pour des options non confirmées.",
+      body: "Les prospects hésitants ou en cours de visite peuvent poser une date souhaitée. Cela trace l'intérêt sans bloquer le planning : la conversion prépare le suivi commercial sans créer automatiquement de brouillon, de proforma ni de contrat.",
+      whyExplanation: "Évite de refuser des clients payants pour des options non confirmées et empêche la création involontaire de dossiers vides.",
       target: "planning-desired-dates-btn",
       route: "planning",
       completion: "continue",
@@ -147,9 +147,9 @@ export const CALENDAR_TUTORIAL: TutorialDefinition = {
 
 export const HAH_NEW_TUTORIAL: TutorialDefinition = {
   id: "HAH-NEW",
-  version: 1,
+  version: 2,
   title: "Réservation Hahitantsoa (Événement)",
-  shortDescription: "Parcours de création d'événement complet : salle, options nuit, prestations, client entreprise et génération du proforma.",
+  shortDescription: "Parcours de création d'événement complet : salle, options nuit, prestations, barèmes actuels et génération du proforma.",
   category: "daily",
   durationMinutes: 5,
   mode: "live-readonly",
@@ -159,8 +159,8 @@ export const HAH_NEW_TUTORIAL: TutorialDefinition = {
     {
       id: "hah-new-start",
       title: "Assistant de réservation Hahitantsoa",
-      body: "L'activité Hahitantsoa couvre l'événement complet : mise à disposition de la salle de réception, logistique, sonorisation et prestations.",
-      whyExplanation: "Hahitantsoa gère l'espace physique contrairement à Titan qui loue du matériel.",
+      body: "L'activité Hahitantsoa couvre l'événement complet : mise à disposition de la salle de réception (base actuelle : {{base_space_rental_amount}} jusqu'à {{included_guest_count}} convives, +{{excess_guest_amount}}/convive au-delà), logistique, sonorisation et prestations.",
+      whyExplanation: "Hahitantsoa gère l'espace physique et les services événementiels contrairement à Titan qui loue du matériel seul.",
       target: "reservation-new-type-select",
       route: "reservation-new",
       completion: "continue",
@@ -179,8 +179,8 @@ export const HAH_NEW_TUTORIAL: TutorialDefinition = {
     {
       id: "hah-new-timing",
       title: "Créneaux et options horaires",
-      body: "Renseignez les dates de l'événement et les options horaires (journée, utilisation de nuit Option 1 ou Option 2). Les heures d'accès de l'Article 3 s'adaptent automatiquement.",
-      whyExplanation: "L'horaire d'accès aux locaux dépend de l'occupation de la veille (23h30 ou 07h00).",
+      body: "Renseignez les dates et les options de nuit : Option 1 ({{night_option_1_amount}}, fin 21h / sortie 22h30) ou Option 2 ({{night_option_2_amount}}, fin 00h / sortie 03h30, avec sécurité nocturne dédiée de {{night_security_amount}} uniquement pour l'Option 2, hors total proforma/facture). L'Article 3 adapte l'accès selon l'occupation de la veille : 15h30 (aucun événement J-1), 23h30 (événement journée J-1) ou 07h00 le Jour J (option nuit 1 ou 2 la veille).",
+      whyExplanation: "L'horaire d'accès aux locaux dépend de l'occupation de la veille (15h30, 23h30 ou 07h00) et les frais de sécurité nocturne ne s'appliquent qu'à l'Option Nuit 2.",
       target: "reservation-new-dates-step",
       route: "reservation-new",
       completion: "continue",
@@ -189,8 +189,8 @@ export const HAH_NEW_TUTORIAL: TutorialDefinition = {
     {
       id: "hah-new-items",
       title: "Espaces, matériel et prestations",
-      body: "Ajoutez la salle, le mobilier inclus et les services optionnels (sonorisation, groupes, service en salle).",
-      whyExplanation: "Le récapitulatif présente le versement contractuel et la caution selon les conditions applicables.",
+      body: "La location nue inclut actuellement {{bare_rental_composition_count}} éléments de base ({{bare_rental_composition_summary}}). Ajoutez au besoin le matériel complémentaire et les prestations (sonorisation, décoration, service en salle). Le versement contractuel est de {{bare_deposit_amount}} (location nue) ou {{logistics_deposit_amount}} (avec logistique), complété par une caution de {{caution_amount}}.",
+      whyExplanation: "Les barèmes et la composition de location nue proviennent directement des conditions commerciales Hahitantsoa paramétrées dans l'ERP.",
       target: "reservation-new-items-step",
       route: "reservation-new",
       completion: "continue",
@@ -199,7 +199,7 @@ export const HAH_NEW_TUTORIAL: TutorialDefinition = {
     {
       id: "hah-new-proforma",
       title: "Émission du Proforma (-PF)",
-      body: "La validation de l'assistant émet un devis proforma chiffré. Le dossier reste en brouillon jusqu'à la signature du contrat officiel et son paiement.",
+      body: "La validation de l'assistant émet un devis proforma chiffré. Le dossier reste en brouillon jusqu'à l'émission du contrat officiel (validité {{contract_validity_days}} jours), sa signature, puis l'échéancier : versement après signature, 50% du solde à M-1 (J-30) et solde restant + caution ({{caution_amount}}) à J-10.",
       whyExplanation: "L'émission du devis ne verrouille pas définitivement la date.",
       target: "reservation-new-summary-step",
       route: "reservation-new",
@@ -211,9 +211,9 @@ export const HAH_NEW_TUTORIAL: TutorialDefinition = {
 
 export const TIT_NEW_TUTORIAL: TutorialDefinition = {
   id: "TIT-NEW",
-  version: 1,
+  version: 2,
   title: "Réservation Titan Rental (Matériel seul)",
-  shortDescription: "Parcours de location de matériel pur : articles, packs, quantités, dates et respect strict de l'exclusion des lieux.",
+  shortDescription: "Parcours de location de matériel pur : articles, packs, quantités, acompte {{titan_deposit_percent}} et respect strict de l'exclusion des lieux.",
   category: "daily",
   durationMinutes: 4,
   mode: "live-readonly",
@@ -243,8 +243,8 @@ export const TIT_NEW_TUTORIAL: TutorialDefinition = {
     {
       id: "tit-new-quantities",
       title: "Articles, packs et stock disponible",
-      body: "Composez votre commande à partir des articles individuels ou des packs. Le système vérifie en temps réel les quantités en stock sur la période demandée.",
-      whyExplanation: "Prévenir les surréservations de matériel physique en entrepôt.",
+      body: "Composez votre commande à partir des articles individuels ou des packs. Le système vérifie en temps réel les quantités en stock sur la période demandée. Selon DEC-009, un contrat officiel signé et non expiré précède le versement de l'acompte Titan ({{titan_deposit_percent}}) et la confirmation.",
+      whyExplanation: "Prévenir les surréservations de matériel physique en entrepôt et garantir le cycle contractuel DEC-009 sur Titan comme sur Hahitantsoa.",
       target: "reservation-new-items-step",
       route: "reservation-new",
       completion: "continue",
@@ -281,7 +281,7 @@ export const TIT_NEW_TUTORIAL: TutorialDefinition = {
 
 export const AMEND_TUTORIAL: TutorialDefinition = {
   id: "AMEND",
-  version: 1,
+  version: 2,
   title: "Avenants et Modifications de Contrat",
   shortDescription: "Comprendre l'immuabilité d'un contrat signé, l'émission d'un proforma modificatif et la signature d'un avenant officiel.",
   category: "daily",
@@ -303,8 +303,8 @@ export const AMEND_TUTORIAL: TutorialDefinition = {
     {
       id: "amend-workflow",
       title: "Création d'un avenant modificatif",
-      body: "Pour toute modification (ajout de chaises, changement d'horaires, prestations supplémentaires), l'ERP établit un devis modificatif donnant lieu à un Avenant officiel.",
-      whyExplanation: "L'avenant précise les deltas d'articles et le nouveau solde financier.",
+      body: "Pour toute modification (ajout d'articles, changement d'horaires, prestations supplémentaires ou avenant correctif après facturation/sortie selon les règles autorisées), l'ERP établit un devis modificatif donnant lieu à un Avenant officiel, sans jamais altérer les dossiers clôturés ni les pièces historiques.",
+      whyExplanation: "L'avenant précise les deltas d'articles, la régularisation documentaire (facture rectificative ou avoir) et le nouveau solde financier.",
       target: "reservation-detail-amend-btn",
       route: "reservation-detail",
       completion: "continue",

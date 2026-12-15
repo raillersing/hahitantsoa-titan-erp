@@ -1601,6 +1601,15 @@ describe("HahitantsoaEventDraftDetailPage", () => {
       expect(previewBtn).toBeDisabled();
       fireEvent.click(previewBtn);
       expect(screen.queryByTestId("preview-modal-print-button")).not.toBeInTheDocument();
+      expect(invoiceCard).toHaveClass("grayscale");
+
+      const deliveryCard = screen.getByText("Bon de Livraison / Sortie").closest("div.rounded-xl")!;
+      expect(deliveryCard).toHaveClass("grayscale");
+      expect(deliveryCard.querySelector("button")).toBeDisabled();
+      fireEvent.click(screen.getByRole("button", { name: /Sortie \/ Livraison/i }));
+      expect(screen.getByRole("button", { name: "Aperçu Bon de Sortie / Livraison" })).toBeDisabled();
+      expect(screen.getByText("Paiement intégral requis")).toBeInTheDocument();
+
     });
 
     it("Lot 5: synchronise automatiquement les anomalies du retour dans Casse & Pertes avec les prix catalogue breakage_price", async () => {

@@ -5,6 +5,7 @@
 
 import type { AppScope } from "../app-routes";
 import type { FrontendCapabilities } from "../capabilities";
+import type { TutorialLiveValues } from "./liveValues";
 
 export type TutorialMode = "live-readonly" | "exercise";
 export type TutorialDomainScope = "shared" | "titan" | "hahitantsoa";
@@ -88,6 +89,8 @@ export interface TutorialContextValue {
   lifecycleState: TutorialLifecycleState;
   canAccessTutorial: (id: string) => boolean;
   storageUnavailable: boolean;
+  liveValues: TutorialLiveValues;
+  refreshLiveValues: () => void;
   isOpen: boolean;
   activeTutorial: TutorialDefinition | null;
   currentStepIndex: number;
