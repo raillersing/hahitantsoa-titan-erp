@@ -760,17 +760,45 @@ PY
   bk_keyring="$(grep '^ERGON_COLLECTIVE_TITANSIGN_KEYRING_JSON=' "$verify_sec/collective.env" | cut -d= -f2- || true)"
   bk_active="$(grep '^ERGON_COLLECTIVE_TITANSIGN_ACTIVE_KEY_REF=' "$verify_sec/collective.env" | cut -d= -f2- || true)"
 
-  printf '%s\n' "$manifest_json" | dc run -T --rm --no-deps \
-    -v "${verify_media}:/var/lib/ergon/restored-media:ro" \
+  # Run isolated verification inside a disposable container populated via docker cp (zero host bind-mount fragility)
+  local verify_cid backend_img internal_net
+  backend_img="$(docker inspect --format '{{.Config.Image}}' "$(dc ps -q backend 2>/dev/null || dc ps -aq migrate | head -n 1)")"
+  internal_net="${COMPOSE_PROJECT}_collective_internal"
+  verify_cid="$(docker create \
+    --network "$internal_net" \
+    -e ERGON_COLLECTIVE_ISOLATED=1 \
+    -e DJANGO_SETTINGS_MODULE=config.settings \
+    -e DJANGO_DEBUG=false \
+    -e DJANGO_SECRET_KEY="$ERGON_COLLECTIVE_DJANGO_SECRET_KEY" \
+    -e DJANGO_ALLOWED_HOSTS="${COLLECTIVE_FQDN},127.0.0.1,localhost" \
     -e POSTGRES_DB="$verify_db" \
+    -e POSTGRES_HOST=db \
+    -e POSTGRES_PORT=5432 \
     -e POSTGRES_USER="$ERGON_COLLECTIVE_PG_ADMIN_USER" \
     -e POSTGRES_PASSWORD="$ERGON_COLLECTIVE_PG_ADMIN_PASSWORD" \
+    -e REDIS_HOST=redis \
+    -e REDIS_PORT=6379 \
+    -e REDIS_PASSWORD="$ERGON_COLLECTIVE_REDIS_PASSWORD" \
+    -e TITANSIGN_SCHEMA=titansign \
     -e TITANSIGN_SINGLE_TENANT_ID="$bk_tenant" \
     -e TITANSIGN_EVIDENCE_WRAPPING_KEY="$bk_wrap" \
     -e TITANSIGN_EVIDENCE_KEYRING_JSON="$bk_keyring" \
     -e TITANSIGN_EVIDENCE_ACTIVE_KEY_REF="$bk_active" \
-    migrate python /app/deploy/collective-uat/seed_collective.py \
-      --mode verify-restore --restored-media-dir /var/lib/ergon/restored-media
+    --entrypoint sh \
+    "$backend_img" -c 'python /app/deploy/collective-uat/seed_collective.py --mode verify-restore --restored-media-dir /tmp/restored-media </tmp/manifest.json')"
+  trap 'docker rm -f "'"$verify_cid"'" >/dev/null 2>&1 || true; cleanup_verify' EXIT
+  printf '%s\n' "$manifest_json" >"$verify_work/manifest.json"
+  docker cp "$verify_media" "${verify_cid}:/tmp/restored-media"
+  docker cp "$verify_work/manifest.json" "${verify_cid}:/tmp/manifest.json"
+  docker start -a "$verify_cid"
+  local verify_rc
+  verify_rc="$(docker inspect --format '{{.State.ExitCode}}' "$verify_cid")"
+  docker rm -f "$verify_cid" >/dev/null 2>&1 || true
+  trap cleanup_verify EXIT
+  if [ "$verify_rc" != "0" ]; then
+    echo "ERROR: verify-restore a échoué (exit=$verify_rc)." >&2
+    exit "$verify_rc"
+  fi
 
   echo "OK: COL-F02 vérification complète de restauration réussie (base de recette intacte, temporaires nettoyés)."
 }

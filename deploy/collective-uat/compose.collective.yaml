@@ -206,8 +206,13 @@ services:
     networks: [collective_internal]
 
   caddy:
-    image: caddy:${ERGON_COLLECTIVE_CADDY_TAG:-2.10-alpine}
-    command: ["caddy", "run", "--config", "/etc/ergon-caddy/Caddyfile.collective", "--adapter", "caddyfile"]
+    image: ergon_collective_caddy:${ERGON_COLLECTIVE_GIT_SHA:-local}
+    build:
+      context: ../..
+      dockerfile: deploy/collective-uat/Dockerfile.caddy
+      args:
+        ERGON_GIT_SHA: ${ERGON_COLLECTIVE_GIT_SHA:-unknown}
+        CADDY_TAG: ${ERGON_COLLECTIVE_CADDY_TAG:-2.10-alpine}
     environment:
       COLLECTIVE_FQDN: ${COLLECTIVE_FQDN:-recette.ergon.lan}
       COLLECTIVE_ALLOWED_CIDRS: ${COLLECTIVE_ALLOWED_CIDRS:-127.0.0.1/32 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10}
@@ -218,7 +223,6 @@ services:
       # Bind to private LAN/VPN IP + dedicated non-production HTTPS port (default loopback for safety)
       - "${COLLECTIVE_BIND_IP:-127.0.0.1}:${COLLECTIVE_HTTPS_PORT:-8443}:443"
     volumes:
-      - ./:/etc/ergon-caddy:ro
       - collective_caddy_data:/data
       - collective_caddy_config:/config
     restart: unless-stopped

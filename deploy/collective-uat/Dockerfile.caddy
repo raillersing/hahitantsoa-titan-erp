@@ -1,0 +1,12 @@
+# Ergon ERP — Private Collective Reception Caddy Reverse Proxy Image.
+# Bakes Caddyfile.collective cleanly into the image (zero host bind-mount fragility).
+
+ARG CADDY_TAG=2.10-alpine
+FROM caddy:${CADDY_TAG}
+
+ARG ERGON_GIT_SHA=unknown
+LABEL com.ergon.collective_uat.role="caddy" \
+      com.ergon.collective_uat.git_sha="${ERGON_GIT_SHA}"
+
+COPY deploy/collective-uat/Caddyfile.collective /etc/caddy/Caddyfile
+RUN caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
