@@ -462,7 +462,7 @@ def test_invoice_serializer_exposes_installments(
         data={"installments": [{"amount": "15000.00", "due_at": _iso_due_at()}]},
         content_type="application/json",
     )
-    detail = authenticated_client.get(f"{BILLING_INVOICE_LIST_URL}{invoice.id}/")
+    detail = sensitive_client.get(f"{BILLING_INVOICE_LIST_URL}{invoice.id}/")
     assert detail.status_code == 200
     payload = detail.json()
     assert len(payload["installments"]) == 1

@@ -134,8 +134,8 @@ def test_refund_payment_confirm_requires_authentication(client):
 
 
 @pytest.mark.parametrize("method", ["put", "patch", "delete"])
-def test_payment_list_rejects_write_methods(authenticated_client, method):
-    request_method = getattr(authenticated_client, method)
+def test_payment_list_rejects_write_methods(sensitive_client, method):
+    request_method = getattr(sensitive_client, method)
     response = request_method(
         PAYMENT_LIST_URL,
         data={"amount": "100.00"},
@@ -145,8 +145,8 @@ def test_payment_list_rejects_write_methods(authenticated_client, method):
 
 
 @pytest.mark.parametrize("method", ["put", "patch", "delete"])
-def test_payment_retrieve_rejects_write_methods(authenticated_client, pending_payment, method):
-    request_method = getattr(authenticated_client, method)
+def test_payment_retrieve_rejects_write_methods(sensitive_client, pending_payment, method):
+    request_method = getattr(sensitive_client, method)
     response = request_method(
         f"{PAYMENT_LIST_URL}{pending_payment.id}/",
         data={"amount": "100.00"},
