@@ -193,6 +193,9 @@ def test_config_flags_off_by_default_and_restricted_capabilities_hard_locked():
             "titansign_enabled": True,
             "employee_capture_enabled": True,
             "paper_scan_enabled": True,
+            "pades_seal_enabled": False,
+            "pades_seal_required": False,
+            "pades_is_test_pki": True,
             "physical_wacom_enabled": False,
             "external_provider_enabled": False,
             "experimental_biometrics_enabled": False,
@@ -392,9 +395,9 @@ def test_api_views_happy_paths_real_pdf_upload_and_error_mappings():
     assert res_ctx.data["activity"] == "titan"
     assert res_ctx.data["dossier_id"] == str(dossier_id)
 
-    # 8. URL pattern builder exposes expected 12 routes (including autonomous finalize)
+    # 8. URL pattern builder exposes expected 13 routes (including verification report)
     patterns = build_signature_urlpatterns(commercial_gateway=gateway)
-    assert len(patterns) == 12
+    assert len(patterns) == 13
     assert {p.name for p in patterns} == {
         "titansign-status",
         "titansign-issue-request",
@@ -407,6 +410,7 @@ def test_api_views_happy_paths_real_pdf_upload_and_error_mappings():
         "titansign-dossier-context",
         "titansign-dossier-history",
         "titansign-verified-pdf",
+        "titansign-verification-report",
         "titansign-authorized-pdf-download",
     }
 

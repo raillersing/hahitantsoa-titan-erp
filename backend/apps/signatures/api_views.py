@@ -209,6 +209,8 @@ class CommercialSignatureGateway(Protocol):
         self, *, actor: object, request_id: UUID
     ) -> VerifiedPDFMetadataDTO: ...
 
+    def verification_report(self, *, actor: object, request_id: UUID) -> dict[str, object]: ...
+
     def read_authorized_pdf(
         self, *, actor: object, request_id: UUID, kind: str
     ) -> AuthorizedPDFDownloadDTO: ...
@@ -252,6 +254,8 @@ class _TitanSignAPIView(APIView):
             if exc.code in {
                 "signature_erp_sync_provenance_unavailable",
                 "signature_amendment_service_required",
+                "signature_pades_signer_unavailable",
+                "signature_pades_key_separation_violation",
             }:
                 return Response({"code": "signature_unavailable"}, status=503)
             if exc.code in {
@@ -260,6 +264,8 @@ class _TitanSignAPIView(APIView):
                 "signature_request_already_active",
                 "signature_paper_scan_already_reviewed",
                 "signature_finalization_incomplete",
+                "signature_pades_already_signed",
+                "signature_pades_seal_failed",
             }:
                 return Response({"code": exc.code}, status=409)
             return Response({"code": "signature_operation_refused"}, status=409)
@@ -495,6 +501,19 @@ class VerifiedSignedPDFMetadataView(_TitanSignAPIView):
             },
             status=200,
         )
+
+
+class VerificationReportView(_TitanSignAPIView):
+    """Independent multi-dimensional PDF & TitanSign verification report (LOT F)."""
+
+    http_method_names = ["get", "options"]
+
+    def get(self, request, request_id: UUID):
+        gateway = self._require_gateway()
+        if not _valid_uuid(request_id):
+            raise WireError(400, "signature_invalid_request")
+        report = gateway.verification_report(actor=request.user, request_id=request_id)
+        return Response(report, status=200)
 
 
 class _PDFBinaryRenderer(BaseRenderer):

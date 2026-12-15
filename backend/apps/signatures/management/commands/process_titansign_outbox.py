@@ -17,6 +17,7 @@ from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandError
 from django.db import connections, transaction
 
+from apps.signatures.config import is_pades_seal_required
 from apps.signatures.erp_runtime_gateway import (
     DjangoDefaultStoragePDFStore,
     _resolve_erp_pdf_storage_paths,
@@ -52,6 +53,11 @@ from apps.signatures.operational_finalization import (
     replay_unprojected_receipt_pg,
 )
 from apps.signatures.outbox_store import OutboxCandidate, list_quarantined_candidates
+from apps.signatures.trust.pyhanko_verifier import (
+    inspect_pdf_pades_detailed,
+    make_strict_pyhanko_callback,
+)
+from apps.signatures.trust.signer_provider import load_runtime_trust_roots_pem
 
 
 def _reconstruct_verified_binding(
@@ -147,6 +153,20 @@ def _reconstruct_verified_binding(
     return binding, provider, storage_path
 
 
+def _verify_replay_pdf_bytes(
+    orig_bytes: bytes,
+    signed_bytes: bytes,
+    rev_obj: object,
+    bind_obj: object,
+) -> None:
+    """Verify structural integrity AND PAdES cryptographic validity when present or required."""
+    verify_signed_pdf_strict_bytes(orig_bytes, signed_bytes, rev_obj, bind_obj)
+    detail = inspect_pdf_pades_detailed(signed_bytes, expected_min_signatures=1)
+    if detail.signature_count > 0 or is_pades_seal_required():
+        pades_cb = make_strict_pyhanko_callback(trust_roots_pem=load_runtime_trust_roots_pem())
+        pades_cb(orig_bytes, signed_bytes, rev_obj, bind_obj)
+
+
 def process_unprojected_titansign_receipts(
     *,
     actor: object,
@@ -234,7 +254,7 @@ def process_unprojected_titansign_receipts(
                             binding=binding,
                             candidate=cand,
                             signed_pdf_bytes=signed_bytes,
-                            verify_signed_pdf=verify_signed_pdf_strict_bytes,
+                            verify_signed_pdf=_verify_replay_pdf_bytes,
                             apply_erp_projection=_apply_q,
                             using=using,
                         )
@@ -361,7 +381,7 @@ def process_unprojected_titansign_receipts(
                         binding=binding,
                         candidate=candidate,
                         signed_pdf_bytes=signed_bytes,
-                        verify_signed_pdf=verify_signed_pdf_strict_bytes,
+                        verify_signed_pdf=_verify_replay_pdf_bytes,
                         apply_erp_projection=_apply_projection,
                         using=using,
                     )
