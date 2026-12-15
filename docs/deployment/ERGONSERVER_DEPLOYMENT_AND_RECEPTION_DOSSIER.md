@@ -197,4 +197,61 @@ Travaux consolidés sur la PR unifiée [#1008](https://github.com/raillersing/ha
   - **F02 (Identité effective du signataire client & limite d'identification)** : liaison cryptographique (`counter_identity_sha256`) sur la session, le consentement, la preuve et le PDF final (`WinAnsiEncoding` préservant les accents français, nom réel + qualité du représentant + entreprise représentée + opérateur accompagnateur). **Limite explicite** : le niveau `counter_operator_verified_reference` correspond à une identification assistée au comptoir par l'opérateur Ergon ; il ne constitue ni une authentification indépendante du signataire ni une signature électronique qualifiée (QES/PAdES).
   - **F03 (Ordre canonique des verrous & concurrence PG)** : verrouillage global harmonisé `Draft -> DocumentInstance -> SignatureRequest -> SignatureParticipant -> SignatureSession` sur `issue()`, `submit()`, `finalize_native_signature_request()` et `process_titansign_outbox`, qualifié sans deadlock (`40P01`) sous contention multi-thread PostgreSQL (`test_titansign_f01_f02_f03_security_concurrency_postgresql.py`).
 
-> **Rappel permanent** : `TITANSIGN_ENABLED` reste `False` par défaut. La fusion humaine sur `main`, la CI exacte verte post-fusion, la recette utilisateur Ergon, l'avis juridique/CMIL, l'arbitrage RPO/RTO et le matériel Wacom/KMS production restent des décisions humaines distinctes (aucun déploiement en production exécuté).
+> **Rappel permanent** : `TITANSIGN_ENABLED` reste `False` par défaut sur `main` (`93cfe8b97dd734c70009910caa414e8dc02712d7`, CI post-fusion `49493039305` et `49493408935` vertes). La recette utilisateur Ergon, l'avis juridique/CMIL, l'arbitrage D1–D9 et le matériel Wacom/KMS production restent des décisions humaines distinctes (aucun déploiement en production exécuté).
+
+---
+
+## 10. Propositions techniques détaillées ErgonServer (D1–D4) et procédure de réception isolée
+
+> **Statut** : propositions techniques mesurées en laboratoire et prêtes pour approbation humaine — **non appliquées en production**. Les décisions **D5 à D9** (conservation légale, portée probante de `counter_operator_verified_reference`, avis juridique/CMIL, signature du PV de recette utilisateur et activation pilote TitanSign) demeurent des décisions humaines métier/juridiques distinctes.
+
+### D1 — Objectifs proposés : RPO = 15 minutes, RTO = 2 heures
+
+| Paramètre | Proposition technique | Mesure labo de référence (non contractuelle en prod) | Validation restante avant production |
+|---|---|---|---|
+| **RPO = 15 min** | PostgreSQL en mode `archive_mode = on`, `wal_level = replica`, `archive_timeout = 900` (15 min max par segment WAL archivé hors hôte) + synchronisation incrémentale chiffrée toutes les 15 min de `DJANGO_MEDIA_ROOT` avec vérification SHA-256. | `synchronous_commit = on` vérifié sur PG 17.10 isolé ; zéro perte de transaction validée. | Mesurer le débit d'archivage WAL + sync `MEDIA_ROOT` sur le disque et le réseau réels d'ErgonServer. |
+| **RTO = 2 h** | Restauration en 4 étapes chronométrées : (1) provisionnement volumes/conteneurs (`15 min`), (2) restauration `pg_basebackup` / `pg_dump -Fc` + rejeu WAL PITR (`45 min`), (3) restauration `DJANGO_MEDIA_ROOT` + contrôle SHA-256 (`30 min`), (4) contrôle `/healthz/`, `/readyz/`, `process_titansign_outbox --dry-run` et reprise service (`30 min`). | Drill isolé PG 17 + médias (LOT K, 3 états en vol) : dump `1,758 s`, restauration complète `11,364 s`. | Chronométrer une restauration complète sur copie représentative d'ErgonServer et consigner le RTO réel mesuré. |
+
+### D2 — Gestion sécurisée des clés, séquestre chiffré et rotation
+
+- **Clé de chiffrement d'enveloppe (`TITANSIGN_EVIDENCE_WRAPPING_KEY`)** :
+  - Génération hors dépôt : 256 bits aléatoires (`openssl rand -hex 32`), stockée exclusivement dans `/etc/ergon-erp/ergon.env` (`chmod 0600`, propriétaire `root:ergon`, jamais dans Git, jamais dans les logs ni les sauvegardes en clair).
+  - **Séquestre chiffré (escrow)** : export unique sur support chiffré hors ligne (clé USB chiffrée LUKS ou archive `age`/`gpg` à double garde-fou direction), stocké en coffre physique distinct d'ErgonServer, avec checksum vérifié.
+  - **Procédure de rotation** : (1) sauvegarde vérifiée préalable, (2) préparation d'une clé de version `N+1` dans un gestionnaire de versions de clé (ou KMS/HSM cible), (3) ré-enveloppement atomique contrôlé des DEK en base isolée/fenêtre de maintenance, (4) vérification lecture/empreinte des preuves existantes, (5) archivage sécurisé de l'ancienne enveloppe avant révocation. Aucune rotation destructive sans test de restauration préalable.
+
+### D3 — Sauvegarde 3-2-1, archivage WAL, cohérence médias et exercice mensuel
+
+- **Règle 3-2-1** :
+  1. Copie 1 : base et `DJANGO_MEDIA_ROOT` en production sur ErgonServer (volumes chiffrés).
+  2. Copie 2 : sauvegarde locale quotidienne chiffrée (`pg_dump -Fc` `public` + `titansign` + archive WAL + snapshot `DJANGO_MEDIA_ROOT` + manifeste SHA-256 `operations/recovery_manifest.py`) sur disque dédié séparé.
+  3. Copie 3 : réplication chiffrée hors site / hors ligne (NAS distant ou disque externe alterné).
+- **Cohérence DB / médias** : les fichiers PDF de `DJANGO_MEDIA_ROOT` sont écrits en mode immuable (append-only, jamais écrasés en place) ; un instantané `MEDIA_ROOT` pris **après** le point de reprise WAL PostgreSQL garantit que chaque `pdf_storage_path` référencé en base existe sur disque et correspond à son `pdf_content_checksum` SHA-256.
+- **Exercice mensuel de restauration** : planifier une restauration automatisée mensuelle dans un conteneur isolé (`ergon-restore-drill`), vérifiant : nombre de tables `public` + `titansign`, triggers append-only actifs, empreintes SHA-256 des PDF stockés, `GET /healthz/` & `/readyz/`, et journalisation du temps mesuré (RTO observé).
+
+### D4 — Exception documentée pour les migrations irréversibles `0005` / `0006` (Gate G1)
+
+- **Constat factuel** : les migrations `signatures/0005_projection_and_offline_replay.py` et `signatures/0006_paper_scan_submission.py` créent des structures et triggers append-only irréversibles.
+- **Principe d'honnêteté G1** : conformément à `00_MASTER_PLAN.md`, une procédure de sauvegarde/restauration **ne constitue pas** une preuve de migration réversible.
+- **Exception proposée à validation humaine** : accepter l'irréversibilité de `0005`/`0006` sous condition impérative de (1) exécuter le dump pré-`0005` vérifié par SHA-256 avant toute montée de version, (2) conserver la preuve qualifiée de restauration pré-`0005` (`docs/runbooks/titansign-recovery-candidate.md`) et la rejouer sur copie représentative ErgonServer avant la mise en service, et (3) isoler intégralement les migrations `signatures` dans le schéma `titansign` (`0` table `signatures_*` dans `public`).
+
+### Procédure reproductible de démarrage de l'environnement de réception utilisateur isolé
+
+Exécuter exclusivement sur une instance dédiée de réception (jamais sur production), avec données synthétiques et comptes de test :
+
+1. **Provisionner l'environnement isolé** : base PostgreSQL 17/18 dédiée (`ergon_uat_reception`, `synchronous_commit=on`), Redis dédié avec mot de passe fort, réseau Docker dédié, `DJANGO_MEDIA_ROOT` privé (`chmod 0700`), `DJANGO_SECRET_KEY` et `TITANSIGN_EVIDENCE_WRAPPING_KEY` synthétiques distincts, `EMAIL_BACKEND=django.core.mail.backends.locmem.EmailBackend`.
+2. **Appliquer migrations & privilèges minimaux** :
+   ```bash
+   python backend/manage.py migrate --noinput
+   python backend/manage.py migrate_titansign \
+     --schema titansign --create-schema --runtime-role titansign_runtime --apply-grants
+   ```
+3. **Peupler les données synthétiques (étape dédiée `DJANGO_DEBUG=true` sur base isolée uniquement)** :
+   ```bash
+   DJANGO_DEBUG=true python backend/manage.py sync_company_role_catalog
+   DJANGO_DEBUG=true python backend/manage.py seed_complete_demo
+   ```
+   Créer les 5 comptes de réception (`uat_gerant` → `owner_manager`, `uat_commercial` → `manager`, `uat_comptable` → `accountant`, `uat_magasinier` → `storekeeper`, `uat_sans_role` → aucun rôle).
+4. **Conduire la recette en deux phases strictes (`DJANGO_DEBUG=false`)** :
+   - **Phase 1 (`TITANSIGN_ENABLED=false`)** : valider UAT-01, UAT-02, UAT-03, UAT-06, UAT-07, UAT-08, UAT-09, UAT-10, UAT-11, UAT-12 (non-régression ERP complète, `GET /api/v1/signatures/status/` → `503`).
+   - **Phase 2 (`TITANSIGN_ENABLED=true`, `TITANSIGN_EMPLOYEE_CAPTURE_ENABLED=true`, `TITANSIGN_PAPER_SCAN_ENABLED=true`, `TITANSIGN_OPERATIONAL_FREEZE_ENABLED=true`)** : valider UAT-04 (signature autonome avec représentant distinct), UAT-05 (scan papier + revue indépendante 4 yeux) et UAT-09-ON (`403` magasinier sur contrats commerciaux).
+5. **Clôturer la recette** : faire renseigner et signer le procès-verbal de réception utilisateur par les équipes Ergon (Direction, Commercial, Comptabilité, Logistique) ; les tests automatisés ne remplacent jamais cette acceptation humaine.
