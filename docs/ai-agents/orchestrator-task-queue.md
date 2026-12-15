@@ -1,6 +1,7 @@
 # Orchestrator Task Queue
 
 ## Current State
+- Remote governance reservation ledger: [issue #975](https://github.com/raillersing/hahitantsoa-titan-erp/issues/975). Owner-designated coordination record, pending human acceptance of worktree scope reconciliation and operational qualification. No active grants. The human orchestrator serializes all assignments, releases, and transfers. Keep remote product mutation blocked until the activation decision is recorded.
 
 - `main` application/test baseline is `aa8e69697dfcfc2d9c193123ed50b0fecd2cb6b0`.
 - `main` CI is green as verified on 2026-11-07 (run 42350697616).
