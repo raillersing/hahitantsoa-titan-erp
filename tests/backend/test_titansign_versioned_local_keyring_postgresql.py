@@ -669,15 +669,16 @@ try:
         create_schema=True,
         verbosity=0,
     )
-    call_command("sync_company_role_catalog", verbosity=0)
-
     User = get_user_model()
     actor = User.objects.create_user(
         username=f"kr_actor_{uuid4().hex[:8]}",
         email="kr_actor@ergon.local",
         password="SyntheticPassword123!",
     )
-    role_obj = ApplicationRole.objects.get(slug=CompanyRole.OWNER_MANAGER.value)
+    role_obj, _ = ApplicationRole.objects.get_or_create(
+        slug=CompanyRole.OWNER_MANAGER.value,
+        defaults={"name": "Owner Manager"},
+    )
     UserRoleAssignment.objects.create(user=actor, role=role_obj)
 
     comm_gw = LazyERPCommercialSignatureGateway()
