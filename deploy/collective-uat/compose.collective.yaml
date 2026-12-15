@@ -1,7 +1,7 @@
 # Ergon ERP — Dedicated Private Collective Reception Stack (Non-Production).
 # Strictly isolated from production (separate compose project, DB, Redis,
 # private media volume, secrets, HTTPS port, and Docker networks).
-# NEVER exposes Vite dev server or Django runserver.
+# NEVER exposes Vite dev server, Django runserver, or /media/.
 
 name: ergon_collective_uat
 
@@ -180,36 +180,11 @@ services:
       com.ergon.collective_uat.role: "backend"
     networks: [collective_internal]
 
-  frontend:
-    image: ergon_collective_frontend:${ERGON_COLLECTIVE_GIT_SHA:-local}
+  edge:
+    image: ergon_collective_edge:${ERGON_COLLECTIVE_GIT_SHA:-local}
     build:
       context: ../..
-      dockerfile: deploy/collective-uat/Dockerfile.frontend
-      args:
-        ERGON_GIT_SHA: ${ERGON_COLLECTIVE_GIT_SHA:-unknown}
-    depends_on:
-      backend:
-        condition: service_healthy
-    volumes:
-      - collective_static_data:/usr/share/nginx/html/static:ro
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:80/healthz/ >/dev/null 2>&1 || exit 1"]
-      interval: 15s
-      timeout: 5s
-      retries: 5
-      start_period: 15s
-    restart: unless-stopped
-    logging: *default-logging
-    labels:
-      com.ergon.collective_uat.managed: "true"
-      com.ergon.collective_uat.role: "frontend"
-    networks: [collective_internal]
-
-  caddy:
-    image: ergon_collective_caddy:${ERGON_COLLECTIVE_GIT_SHA:-local}
-    build:
-      context: ../..
-      dockerfile: deploy/collective-uat/Dockerfile.caddy
+      dockerfile: ${ERGON_COLLECTIVE_EDGE_DOCKERFILE:-deploy/collective-uat/Dockerfile.frontend}
       args:
         ERGON_GIT_SHA: ${ERGON_COLLECTIVE_GIT_SHA:-unknown}
         CADDY_TAG: ${ERGON_COLLECTIVE_CADDY_TAG:-2.10-alpine}
@@ -217,19 +192,20 @@ services:
       COLLECTIVE_FQDN: ${COLLECTIVE_FQDN:-recette.ergon.lan}
       COLLECTIVE_ALLOWED_CIDRS: ${COLLECTIVE_ALLOWED_CIDRS:-127.0.0.1/32 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10}
     depends_on:
-      frontend:
+      backend:
         condition: service_healthy
     ports:
       # Bind to private LAN/VPN IP + dedicated non-production HTTPS port (default loopback for safety)
       - "${COLLECTIVE_BIND_IP:-127.0.0.1}:${COLLECTIVE_HTTPS_PORT:-8443}:443"
     volumes:
+      - collective_static_data:/srv/staticfiles:ro
       - collective_caddy_data:/data
       - collective_caddy_config:/config
     restart: unless-stopped
     logging: *default-logging
     labels:
       com.ergon.collective_uat.managed: "true"
-      com.ergon.collective_uat.role: "caddy"
+      com.ergon.collective_uat.role: "edge-frontend-https"
     networks: [collective_edge, collective_internal]
 
 volumes:

@@ -17,8 +17,7 @@ La pile `deploy/collective-uat/` isole intégralement la recette collective de l
 | Rôles PostgreSQL | `ergon_collective_migrator` (migrations) / `ergon_collective_app` (`NOSUPERUSER`, runtime) | Privilèges minimaux sur `public` et `titansign` |
 | Cache / verrous | Redis 7.4.9 (`--appendonly yes --requirepass`) | Volume dédié `collective_redis_data`, réseau interne uniquement |
 | Backend applicatif | **Gunicorn** (4 workers, utilisateur non-root `ergon` UID 10001, `DJANGO_DEBUG=false`) | **Jamais** `manage.py runserver` |
-| Frontend applicatif | **SPA statique compilée (`npm run build`) servie par Nginx 1.29** | **Jamais** de serveur de développement Vite |
-| Terminaison HTTPS | **Caddy 2.10** (`Caddyfile.collective`, `tls internal`, HSTS, contrôle CIDR LAN/VPN) | Écoute dédiée `${COLLECTIVE_BIND_IP}:${COLLECTIVE_HTTPS_PORT}` (défaut `127.0.0.1:8443`, aucune collision `80`/`443`) |
+| Frontend & terminaison HTTPS (`edge`) | **SPA statique compilée (`npm run build`) servie directement par Caddy 2** (`Caddyfile.collective`, `tls internal`, HSTS, contrôle CIDR LAN/VPN, `/media/` bloqué en `403`) | **Jamais** de serveur de développement Vite ; écoute dédiée `${COLLECTIVE_BIND_IP}:${COLLECTIVE_HTTPS_PORT}` (défaut `127.0.0.1:8443`, aucune collision `80`/`443`) |
 | Stockage privé | Volume dédié `collective_media_data` (`chmod 0700`) | Séparé des médias de production |
 | Configuration & secrets | Dossier privé hors Git (`chmod 0700` / `0600`), généré par `init-config` | Aucun secret dans Git, aucune réutilisation des secrets de production |
 | Journaux & supervision | Driver Docker `json-file` (`10m` × 5 rotations), logs JSON Caddy, `/healthz/`, `/readyz/` | Isolation et rotation bornée |
@@ -101,7 +100,7 @@ bash deploy/collective-uat/ergon-collective.sh enable-titansign-internal
 bash deploy/collective-uat/ergon-collective.sh status
 ```
 
-> **Note TLS interne** : avec `tls internal`, Caddy génère une autorité de certification locale privée. Sur les postes employés du LAN/VPN, importer le certificat racine Caddy (`docker compose -p ergon_collective_uat exec caddy cat /data/caddy/pki/authorities/local/root.crt`) dans le magasin de confiance ou remplacer `tls internal` par un certificat privé d'entreprise.
+> **Note TLS interne** : avec `tls internal`, Caddy génère une autorité de certification locale privée. Sur les postes employés du LAN/VPN, importer le certificat racine Caddy (`docker compose -p ergon_collective_uat exec edge cat /data/caddy/pki/authorities/local/root.crt`) dans le magasin de confiance ou remplacer `tls internal` par un certificat privé d'entreprise.
 
 ---
 
@@ -116,8 +115,8 @@ ERGON_COLLECTIVE_CONFIG_DIR=/etc/ergon-collective-uat \
 ```
 
 - `init-config` génère aussi une clé dédiée de chiffrement des sauvegardes (`backup.key`, `chmod 0600`) afin qu'aucun secret (`collective.env`, keyring versionné, certificats de test) ne soit stocké en clair dans les archives de sauvegarde (`secrets.tar.enc`, AES-256-CBC + PBKDF2-SHA256).
-- `deploy-off` et `update-from-main` vérifient strictement un checkout propre sur `main` aligné sur `origin/main` (ou un `--approved-sha <40-hex>` explicite), refusent tout arbre sale ou branche inattendue, construisent les images `backend` et `frontend` avec le même `ERGON_GIT_SHA`, et `status` contrôle en direct le SHA réellement servi par les deux conteneurs.
-- `backup` applique une **fenêtre de quiescence explicite** (arrêt temporaire des écrivains applicatifs `caddy`/`frontend`/`backend` avec redémarrage garanti par `trap`) afin de garantir un point cohérent entre PostgreSQL (avec `pg_current_wal_lsn()`), les médias privés, le keyring versionné et les certificats de test ; `SHA256SUMS` contrôle l'intégrité du stockage en complément de la quiescence, jamais en remplacement.
+- `deploy-off` et `update-from-main` vérifient strictement un checkout propre sur `main` aligné sur `origin/main` (ou un `--approved-sha <40-hex>` explicite), refusent tout arbre sale ou branche inattendue, construisent les images `backend` et `edge` (SPA statique + Caddy 2) avec le même `ERGON_GIT_SHA`, et `status` contrôle en direct le SHA réellement servi par les deux conteneurs.
+- `backup` applique une **fenêtre de quiescence explicite** (arrêt temporaire des écrivains applicatifs `edge`/`backend` avec redémarrage garanti par `trap`) afin de garantir un point cohérent entre PostgreSQL (avec `pg_current_wal_lsn()`), les médias privés, le keyring versionné et les certificats de test ; `SHA256SUMS` contrôle l'intégrité du stockage en complément de la quiescence, jamais en remplacement.
 - `restore-verify` déchiffre `secrets.tar.enc`, restaure la base dans une base temporaire isolée (`ergon_collective_verify_*`, jamais la base active ni la production), extrait les médias dans un répertoire isolé, vérifie les références documentaires DB ↔ médias, les permissions RBAC des comptes, le déchiffrement des preuves historiques TitanSign et l'état de reprise de l'Outbox.
 
 ---

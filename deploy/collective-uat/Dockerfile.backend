@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1.7
 # Ergon ERP — Private Collective Reception Backend Image (Gunicorn, non-root).
 # NEVER uses Django runserver. Build context is the repository root.
 
@@ -34,10 +33,9 @@ RUN if [ "${SKIP_SYSTEM_INSTALL}" != "1" ]; then \
 COPY pyproject.toml /app/
 COPY backend/config/ /app/backend/config/
 
-RUN --mount=type=cache,target=/root/.cache/pip \
-    if [ "${SKIP_SYSTEM_INSTALL}" != "1" ]; then \
-        python -m pip install --upgrade pip \
-        && python -m pip install .; \
+RUN if [ "${SKIP_SYSTEM_INSTALL}" != "1" ]; then \
+        python -m pip install --no-cache-dir --upgrade pip \
+        && python -m pip install --no-cache-dir .; \
     fi
 
 COPY backend/ /app/backend/

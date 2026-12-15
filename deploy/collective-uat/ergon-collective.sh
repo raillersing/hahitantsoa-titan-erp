@@ -398,8 +398,10 @@ cmd_deploy_off() {
   set_env_key TITANSIGN_OPERATIONAL_FREEZE_ENABLED false
   load_env_safely
 
-  echo "[1/4] Construction des images Gunicorn + SPA statique Nginx alignées au SHA ${VERIFIED_GIT_SHA}..."
-  dc build --build-arg ERGON_GIT_SHA="$VERIFIED_GIT_SHA"
+  echo "[1/4] Construction des images Gunicorn + SPA statique Caddy HTTPS alignées au SHA ${VERIFIED_GIT_SHA}..."
+  if [ "${ERGON_COLLECTIVE_SKIP_BUILD:-0}" != "1" ]; then
+    dc build --build-arg ERGON_GIT_SHA="$VERIFIED_GIT_SHA"
+  fi
 
   echo "[2/4] Démarrage DB, Redis, migrations et services (TitanSign OFF)..."
   dc up -d --wait
@@ -510,8 +512,8 @@ cmd_backup() {
 
   resume_writers() {
     if [ "$was_running" = "1" ]; then
-      echo "[quiesce] Redémarrage garanti des services applicatifs (backend, frontend, caddy)..."
-      dc up -d --no-build --no-recreate --wait backend frontend caddy >/dev/null 2>&1 || dc start backend frontend caddy >/dev/null 2>&1 || true
+      echo "[quiesce] Redémarrage garanti des services applicatifs (backend, edge)..."
+      dc up -d --no-build --no-recreate --wait backend edge >/dev/null 2>&1 || dc start backend edge >/dev/null 2>&1 || true
     fi
   }
   trap resume_writers EXIT
@@ -519,8 +521,8 @@ cmd_backup() {
   local quiesced_at resumed_at
   quiesced_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   if [ "$was_running" = "1" ]; then
-    echo "[1/5] Mise en quiescence des écrivains applicatifs (arrêt temporaire caddy, frontend, backend — db/redis actifs)..."
-    dc stop caddy frontend backend >/dev/null
+    echo "[1/5] Mise en quiescence des écrivains applicatifs (arrêt temporaire edge, backend — db/redis actifs)..."
+    dc stop edge backend >/dev/null
   else
     echo "[1/5] Écrivains applicatifs déjà arrêtés (fenêtre sans écritures confirmée)."
   fi
@@ -813,7 +815,9 @@ cmd_update_from_main() {
   echo "[1/3] Sauvegarde cohérente quiescée obligatoire avant mise à jour (conservation des données testeurs)..."
   cmd_backup
   echo "[2/3] Reconstruction alignée au SHA ${VERIFIED_GIT_SHA} et migrations forward-only..."
-  dc build --build-arg ERGON_GIT_SHA="$VERIFIED_GIT_SHA"
+  if [ "${ERGON_COLLECTIVE_SKIP_BUILD:-0}" != "1" ]; then
+    dc build --build-arg ERGON_GIT_SHA="$VERIFIED_GIT_SHA"
+  fi
   dc up -d --wait
   echo "[3/3] Contrôle du rôle runtime et de la concordance SHA..."
   dc exec -T backend python /app/deploy/collective-uat/seed_collective.py --mode verify-runtime
@@ -876,7 +880,7 @@ cmd_status() {
   repo_branch="$(git -C "$REPO_ROOT_REAL" symbolic-ref --short -q HEAD 2>/dev/null || echo DETACHED)"
   repo_dirty="$( [ -n "$(git -C "$REPO_ROOT_REAL" status --porcelain 2>/dev/null)" ] && echo dirty || echo clean )"
   be_sha="$(dc exec -T backend cat /app/BUILD_SHA 2>/dev/null | tr -d '\r\n' || echo STOPPED)"
-  fe_sha="$(dc exec -T frontend cat /usr/share/nginx/html/build-meta.json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("git_sha","?"))' 2>/dev/null || echo STOPPED)"
+  fe_sha="$(dc exec -T edge cat /srv/frontend/build-meta.json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("git_sha","?"))' 2>/dev/null || echo STOPPED)"
   if [ "$be_sha" != "STOPPED" ] && [ "$fe_sha" != "STOPPED" ]; then
     if [ "$be_sha" = "$fe_sha" ]; then
       sha_match="ALIGNÉ ($be_sha)"

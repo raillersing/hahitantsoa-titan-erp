@@ -1,5 +1,5 @@
-# Ergon ERP — Private Collective Reception Reverse Proxy (HTTPS LAN / VPN only).
-# Never binds production public ports unless explicitly configured by the owner.
+# Ergon ERP — Private Collective Reception Edge Reverse Proxy + Built Static SPA (HTTPS LAN/VPN only).
+# NEVER exposes Vite dev server, Django runserver, or /media/.
 # TLS defaults to internal private CA (tls internal) for private LAN/VPN access.
 
 {
@@ -17,9 +17,13 @@ https://{$COLLECTIVE_FQDN:recette.ergon.lan} {
         format json
     }
 
-    # Private LAN / VPN access control (override COLLECTIVE_ALLOWED_CIDRS in host config)
+    # Private LAN / VPN defense-in-depth access control (primary boundary: host firewall + private bind IP)
     @forbidden not remote_ip {$COLLECTIVE_ALLOWED_CIDRS:127.0.0.1/32 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10}
     respond @forbidden "Forbidden — Private Ergon Reception Network Only" 403
+
+    # Explicitly deny any /media/ direct probe
+    @media path /media/*
+    respond @media "Forbidden" 403
 
     header {
         Strict-Transport-Security "max-age=31536000; includeSubDomains"
@@ -29,7 +33,21 @@ https://{$COLLECTIVE_FQDN:recette.ergon.lan} {
         X-Ergon-Environment "collective-reception-non-production"
     }
 
-    reverse_proxy frontend:80 {
-        header_up X-Forwarded-Proto https
+    @backend path /api/* /api-auth/* /admin/* /healthz/ /readyz/
+    handle @backend {
+        reverse_proxy backend:8000 {
+            header_up X-Forwarded-Proto https
+        }
+    }
+
+    handle_path /static/* {
+        root * /srv/staticfiles
+        file_server
+    }
+
+    handle {
+        root * /srv/frontend
+        try_files {path} /index.html
+        file_server
     }
 }
