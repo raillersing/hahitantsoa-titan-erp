@@ -88,7 +88,7 @@ export default function HelpPage({ onNavigate, canManageSupport = false }: HelpP
         <p className="text-sm text-slate-500">Documentation et suivi des problèmes réellement enregistrés dans l&apos;ERP.</p>
       </div>
 
-      <div data-tutorial="help-tutorial-center">
+      <div>
         <TutorialCenter />
       </div>
 
