@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""Isolated Ergon UAT bootstrap, least-privilege role setup, and runtime verification.
+"""Isolated Ergon UAT migrations, initial seeding, and runtime verification.
 
 Strictly reserved for the local isolated UAT database (`ergon_uat_erp`).
-Never prints credentials or secrets to stdout/stderr; generated per-tester
-passwords are written exclusively to the private state credentials file
-(`chmod 0600`) outside the Git repository.
+- `--mode migrate`: idempotent ERP + TitanSign migrations and least-privilege
+  runtime role setup (`ergon_uat_app`, NOSUPERUSER). Never modifies tester data.
+- `--mode seed-initial`: runs ONLY once on initial UAT creation; seeds canonical
+  company roles, synthetic demo datasets, and 5 distinct synthetic accounts
+  (`uat_direction`, `uat_commercial`, `uat_comptable`, `uat_logistique`,
+  `uat_sans_role`). Never prints secrets to stdout/stderr.
+- `--mode verify-runtime`: connects as `ergon_uat_app` (non-superuser) and
+  verifies `public` + `titansign` runtime privileges and account readiness.
 """
 
 from __future__ import annotations
@@ -30,7 +35,10 @@ UAT_ACCOUNTS: tuple[dict[str, object], ...] = (
         "last_name": "Direction",
         "company_roles": ("owner_manager",),
         "group_roles": (),
-        "scope_summary": "Gérance métier complète (Titan, Hahitantsoa, finance, RH, audit, revue indépendante 4-yeux).",
+        "scope_summary": (
+            "owner_manager — Gérance métier complète (administration collaborateurs, audit, "
+            "revue indépendante 4-yeux, confirmation, finance, stock, logistique, paie)."
+        ),
     },
     {
         "profile": "Commercial",
@@ -40,7 +48,11 @@ UAT_ACCOUNTS: tuple[dict[str, object], ...] = (
         "last_name": "Commercial",
         "company_roles": (),
         "group_roles": ("reservation_sensitive_operator",),
-        "scope_summary": "Clients, proformas, contrats V1, avenants V2/V3, capture interne/scan TitanSign, caisse/logistique opérateur.",
+        "scope_summary": (
+            "reservation_sensitive_operator — Clients, proformas, contrats V1, avenants V2/V3, "
+            "capture opérateur / client au comptoir & import scan TitanSign, caisse/logistique "
+            "opérateur (sans gestion identité ni gestion finance)."
+        ),
     },
     {
         "profile": "Comptabilité",
@@ -50,7 +62,11 @@ UAT_ACCOUNTS: tuple[dict[str, object], ...] = (
         "last_name": "Comptabilite",
         "company_roles": ("accountant",),
         "group_roles": ("cashbox_supervisor",),
-        "scope_summary": "Factures, encaissements, remboursements, caisse supervisée, rapports financiers et paie.",
+        "scope_summary": (
+            "accountant + cashbox_supervisor — Facturation, paiements, avoirs/remboursements, "
+            "caisse supervisée, rapports financiers et paie (sans écritures commerciales sensibles "
+            "ni logistique)."
+        ),
     },
     {
         "profile": "Logistique",
@@ -60,7 +76,23 @@ UAT_ACCOUNTS: tuple[dict[str, object], ...] = (
         "last_name": "Logistique",
         "company_roles": ("storekeeper",),
         "group_roles": (),
-        "scope_summary": "Catalogue/stock, préparations, sorties, retours, casse/perte, BL/BR (sans accès facturation/paiements — #1018).",
+        "scope_summary": (
+            "storekeeper — Inventaire, dépôts, disponibilité, préparations, sorties/retours, "
+            "casse/perte, BL/BR (refusé 403 sur facturation, paiements, admin et contrats — #1018)."
+        ),
+    },
+    {
+        "profile": "Sans rôle (contrôle négatif UAT-11/UAT-12)",
+        "username": "uat_sans_role",
+        "email": "uat.sansrole@ergon.local",
+        "first_name": "Nivo",
+        "last_name": "SansRole",
+        "company_roles": (),
+        "group_roles": (),
+        "scope_summary": (
+            "Aucun rôle ni groupe — Compte de contrôle négatif (refusé 403 sur administration, "
+            "audit, facturation, paiements, rapports financiers et écritures sensibles)."
+        ),
     },
 )
 
@@ -70,26 +102,33 @@ def _require_isolated_uat_guard() -> None:
         raise SystemExit("ERROR: ERGON_UAT_ISOLATED=1 is required to execute UAT bootstrap.")
     db_name = os.environ.get("POSTGRES_DB", "")
     if db_name != "ergon_uat_erp":
-        raise SystemExit(f"ERROR: refusing to run outside isolated DB 'ergon_uat_erp' (got {db_name!r}).")
+        raise SystemExit(
+            f"ERROR: refusing to run outside isolated DB 'ergon_uat_erp' (got {db_name!r})."
+        )
 
 
 def _generate_password() -> str:
-    # Strong synthetic UAT password satisfying Django password validators without special shell chars.
     return f"ErgonUat-{secrets.token_urlsafe(12)}-2026"
 
 
-def _bootstrap_migrator(credentials_path: Path) -> None:
+def _ensure_public_grants(connection, app_role: str) -> None:
+    with connection.cursor() as cur:
+        cur.execute(f'GRANT USAGE ON SCHEMA public TO "{app_role}"')
+        cur.execute(
+            f'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO "{app_role}"'
+        )
+        cur.execute(
+            f'GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO "{app_role}"'
+        )
+
+
+def _run_migrations() -> None:
     import django
 
     django.setup()
 
-    from django.contrib.auth import get_user_model
-    from django.contrib.auth.models import Group
     from django.core.management import call_command
-    from django.db import connection, transaction
-    from django.test import override_settings
-
-    from apps.identity.models import ApplicationRole, UserRoleAssignment
+    from django.db import connection
 
     app_role = os.environ["ERGON_UAT_POSTGRES_APP_USER"]
     app_password = os.environ["ERGON_UAT_POSTGRES_APP_PASSWORD"]
@@ -117,17 +156,15 @@ def _bootstrap_migrator(credentials_path: Path) -> None:
                 "NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS",
                 [app_password],
             )
-        cur.execute(f'GRANT USAGE ON SCHEMA public TO "{app_role}"')
         cur.execute(
-            f'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO "{app_role}"'
+            "SELECT tablename FROM pg_tables WHERE schemaname = 'public' "
+            "AND (tablename LIKE 'signatures_%' OR tablename LIKE 'titansign_%')"
         )
-        cur.execute(
-            f'GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO "{app_role}"'
-        )
-        cur.execute("SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND (tablename LIKE 'signatures_%' OR tablename LIKE 'titansign_%')")
         leaked = cur.fetchall()
         if leaked:
             raise SystemExit(f"ERROR: TitanSign tables leaked into public schema: {leaked}")
+
+    _ensure_public_grants(connection, app_role)
 
     # 3. Dedicated TitanSign migrations (0001..0006) + least-privilege grants for runtime role.
     call_command(
@@ -139,7 +176,27 @@ def _bootstrap_migrator(credentials_path: Path) -> None:
         verbosity=0,
     )
 
-    # 4. Sync canonical ERP company role catalog & seed synthetic domain data (isolated UAT only).
+    print("UAT_MIGRATIONS_AND_GRANTS_OK")
+
+
+def _run_initial_seed(credentials_path: Path) -> None:
+    import django
+
+    django.setup()
+
+    from django.contrib.auth import get_user_model
+    from django.contrib.auth.models import Group
+    from django.core.management import call_command
+    from django.db import connection, transaction
+    from django.test import override_settings
+
+    from apps.identity.models import ApplicationRole, UserRoleAssignment
+
+    app_role = os.environ["ERGON_UAT_POSTGRES_APP_USER"]
+    if not app_role.replace("_", "").isalnum():
+        raise SystemExit("ERROR: invalid ERGON_UAT_POSTGRES_APP_USER identifier.")
+
+    # 1. Sync canonical ERP company role catalog & seed initial synthetic domain data once.
     call_command("sync_company_role_catalog", verbosity=0)
     with override_settings(DEBUG=True):
         for cmd in (
@@ -151,7 +208,7 @@ def _bootstrap_migrator(credentials_path: Path) -> None:
         ):
             call_command(cmd, verbosity=0)
 
-    # 5. Provision 4 distinct synthetic UAT tester accounts (never Django superuser/staff).
+    # 2. Provision 5 distinct synthetic UAT accounts (never Django superuser/staff).
     User = get_user_model()
     generated_rows: list[tuple[str, str, str, str]] = []
     need_credentials_file = not credentials_path.exists()
@@ -186,12 +243,12 @@ def _bootstrap_migrator(credentials_path: Path) -> None:
                     )
                 )
 
-            # Assign canonical ApplicationRole(s) and Group(s) strictly per profile.
             for slug in spec["company_roles"]:
                 role_obj = ApplicationRole.objects.get(slug=slug)
                 UserRoleAssignment.objects.get_or_create(
                     user=user,
                     role=role_obj,
+                    is_active=True,
                     revoked_at__isnull=True,
                     defaults={"assigned_by": None},
                 )
@@ -209,30 +266,24 @@ def _bootstrap_migrator(credentials_path: Path) -> None:
         ]
         for profile, username, pwd, scope in generated_rows:
             lines.append(f"[{profile}]")
-            lines.append(f"  Identifiant : {username}")
+            lines.append(f"  Identifiant  : {username}")
             lines.append(f"  Mot de passe : {pwd}")
-            lines.append(f"  Périmètre   : {scope}")
+            lines.append(f"  Périmètre    : {scope}")
             lines.append("")
-        # Atomic write with 0600 permissions before writing secret content.
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
         fd = os.open(
             str(credentials_path),
-            os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+            flags,
             stat.S_IRUSR | stat.S_IWUSR,
         )
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write("\n".join(lines))
         os.chmod(credentials_path, stat.S_IRUSR | stat.S_IWUSR)
 
-    # Re-ensure DML grants on any tables/sequences created during seed.
-    with connection.cursor() as cur:
-        cur.execute(
-            f'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO "{app_role}"'
-        )
-        cur.execute(
-            f'GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO "{app_role}"'
-        )
-
-    print("UAT_BOOTSTRAP_MIGRATOR_OK")
+    _ensure_public_grants(connection, app_role)
+    print("UAT_INITIAL_SEED_OK")
 
 
 def _verify_runtime_role() -> None:
@@ -241,6 +292,7 @@ def _verify_runtime_role() -> None:
     django.setup()
 
     from django.db import connection
+
     from apps.signatures.evidence_guards import require_evidence_runtime_privileges
     from apps.signatures.provisioning import require_operational_runtime_ready
 
@@ -258,18 +310,21 @@ def _verify_runtime_role() -> None:
             raise SystemExit("ERROR: Django UAT runtime MUST NOT connect as PostgreSQL superuser.")
         cur.execute("SELECT count(*) FROM public.auth_user WHERE username LIKE 'uat_%'")
         uat_user_count = cur.fetchone()[0]
-        if uat_user_count < 4:
-            raise SystemExit(f"ERROR: expected 4 UAT accounts, found {uat_user_count}")
+        if uat_user_count < 5:
+            raise SystemExit(f"ERROR: expected 5 UAT accounts, found {uat_user_count}")
         require_evidence_runtime_privileges(cur, schema=schema, runtime_role=current_user)
         require_operational_runtime_ready(cur, schema=schema, require_paper_scan=True)
-    print(f"UAT_RUNTIME_ROLE_VERIFIED_OK role={current_user} superuser=False schema={schema} uat_users={uat_user_count}")
+    print(
+        f"UAT_RUNTIME_ROLE_VERIFIED_OK role={current_user} superuser=False "
+        f"schema={schema} uat_users={uat_user_count}"
+    )
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Ergon isolated UAT bootstrap & runtime verifier")
     parser.add_argument(
         "--mode",
-        choices=("bootstrap", "verify-runtime"),
+        choices=("migrate", "seed-initial", "verify-runtime"),
         required=True,
     )
     parser.add_argument(
@@ -280,10 +335,12 @@ def main() -> None:
     args = parser.parse_args()
     _require_isolated_uat_guard()
 
-    if args.mode == "bootstrap":
+    if args.mode == "migrate":
+        _run_migrations()
+    elif args.mode == "seed-initial":
         if not args.credentials_file:
-            raise SystemExit("ERROR: --credentials-file is required in bootstrap mode.")
-        _bootstrap_migrator(Path(args.credentials_file))
+            raise SystemExit("ERROR: --credentials-file is required in seed-initial mode.")
+        _run_initial_seed(Path(args.credentials_file))
     else:
         _verify_runtime_role()
 

@@ -23,6 +23,7 @@ services:
       com.ergon.uat.managed: "true"
       com.ergon.uat.instance: "${ERGON_UAT_INSTANCE_ID:?instance id required}"
       com.ergon.uat.state_dir: "${ERGON_UAT_STATE_DIR:?state dir required}"
+      com.ergon.uat.repo_root: "${ERGON_UAT_REPO_ROOT:?repo root required}"
       com.ergon.uat.role: "postgres-uat"
     networks:
       - ergon_uat_net
@@ -49,6 +50,7 @@ services:
       com.ergon.uat.managed: "true"
       com.ergon.uat.instance: "${ERGON_UAT_INSTANCE_ID:?instance id required}"
       com.ergon.uat.state_dir: "${ERGON_UAT_STATE_DIR:?state dir required}"
+      com.ergon.uat.repo_root: "${ERGON_UAT_REPO_ROOT:?repo root required}"
       com.ergon.uat.role: "redis-uat"
     networks:
       - ergon_uat_net
@@ -59,11 +61,13 @@ volumes:
       com.ergon.uat.managed: "true"
       com.ergon.uat.instance: "${ERGON_UAT_INSTANCE_ID:?instance id required}"
       com.ergon.uat.state_dir: "${ERGON_UAT_STATE_DIR:?state dir required}"
+      com.ergon.uat.repo_root: "${ERGON_UAT_REPO_ROOT:?repo root required}"
   ergon_uat_redisdata:
     labels:
       com.ergon.uat.managed: "true"
       com.ergon.uat.instance: "${ERGON_UAT_INSTANCE_ID:?instance id required}"
       com.ergon.uat.state_dir: "${ERGON_UAT_STATE_DIR:?state dir required}"
+      com.ergon.uat.repo_root: "${ERGON_UAT_REPO_ROOT:?repo root required}"
 
 networks:
   ergon_uat_net:
@@ -72,3 +76,4 @@ networks:
       com.ergon.uat.managed: "true"
       com.ergon.uat.instance: "${ERGON_UAT_INSTANCE_ID:?instance id required}"
       com.ergon.uat.state_dir: "${ERGON_UAT_STATE_DIR:?state dir required}"
+      com.ergon.uat.repo_root: "${ERGON_UAT_REPO_ROOT:?repo root required}"
