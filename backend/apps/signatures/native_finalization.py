@@ -33,6 +33,7 @@ from django.utils import timezone
 
 from apps.documents.revision_integrity import ArtifactFingerprint
 from apps.signatures.challenge import ChallengeScope
+from apps.signatures.config import is_pades_seal_required
 from apps.signatures.consent import ConsentAcceptance, consent_fingerprint
 from apps.signatures.erp_sync_adapter import (
     PrivatePDFStore,
@@ -72,6 +73,15 @@ from apps.signatures.operational_finalization import (
 from apps.signatures.outbox_store import OutboxCandidate, stage_outbox_candidate
 from apps.signatures.pdf_visual_stamper import RoleVisualCapture, render_visual_signed_pdf
 from apps.signatures.policy_repository import load_request_policy
+from apps.signatures.trust.pades_signer import (
+    assert_pdf_has_no_embedded_signatures,
+    seal_pdf_pades_bb,
+)
+from apps.signatures.trust.pyhanko_verifier import make_strict_pyhanko_callback
+from apps.signatures.trust.signer_provider import (
+    PDFSignerProvider,
+    build_runtime_pdf_signer_provider,
+)
 
 _NATIVE_FINALIZATION_OUTBOX_NS = UUID("6f8d04ab-f5c9-4e1a-a2a5-549c2427d031")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -347,6 +357,9 @@ class NativeFinalizationResult:
     outbox_event_id: UUID
     projection_status: str
     signature_mode: str = "internal_visual"
+    pades_seal_applied: bool = False
+    pades_cert_sha256: str | None = None
+    pades_cert_subject: str | None = None
 
 
 def _load_existing_completed_result(
@@ -371,6 +384,21 @@ def _load_existing_completed_result(
         return None
     revision_id, orig_sha, signed_sha, manifest_sha, outbox_event_id, proj_status = row
     storage_path = f"titansign/{tenant_id}/{revision_id}/{request_id}/final/{signed_sha}.pdf"
+    from apps.audit.models import AuditEvent
+
+    audit_ev = (
+        AuditEvent.objects.using(using)
+        .filter(
+            action="titansign.native_finalization_completed",
+            target_type="signature_request",
+            target_id=str(request_id),
+        )
+        .order_by("-created_at")
+        .first()
+    )
+    meta = audit_ev.metadata if audit_ev and isinstance(audit_ev.metadata, dict) else {}
+    sig_mode = str(meta.get("signature_mode") or "internal_visual")
+    pades_meta = meta.get("pades_seal") if isinstance(meta.get("pades_seal"), dict) else {}
     return NativeFinalizationResult(
         request_id=request_id,
         revision_id=revision_id,
@@ -380,6 +408,10 @@ def _load_existing_completed_result(
         manifest_sha256=manifest_sha,
         outbox_event_id=outbox_event_id,
         projection_status=proj_status,
+        signature_mode=sig_mode,
+        pades_seal_applied=(sig_mode == "internal_visual_pades_b_b"),
+        pades_cert_sha256=pades_meta.get("cert_sha256"),
+        pades_cert_subject=pades_meta.get("cert_subject"),
     )
 
 
@@ -430,6 +462,8 @@ def finalize_native_signature_request(
     expected_consent_sha_by_role: Mapping[str, str] | None = None,
     resolve_provenance: Callable[..., UUID | None] | None = None,
     apply_amendment_service: Callable[..., None] | None = None,
+    signer_provider: PDFSignerProvider | None = None,
+    pades_seal_required: bool | None = None,
     using: str = "default",
 ) -> NativeFinalizationResult:
     """Atomically finalize a complete internal visual signature request and project to ERP-SYNC.
@@ -702,12 +736,74 @@ def finalize_native_signature_request(
                 )
             evidence_audit_entries.append(audit_entry)
 
+        # Refuse silently altering or re-stamping an already cryptographically signed PDF.
+        assert_pdf_has_no_embedded_signatures(op_revision.pdf_bytes)
+
         # Render final visual PDF from frozen original bytes & verified decrypted strokes
-        final_pdf_bytes = render_visual_signed_pdf(
+        visual_pdf_bytes = render_visual_signed_pdf(
             original_pdf_bytes=op_revision.pdf_bytes,
             frozen_policy=policy,
             role_captures=visual_captures,
         )
+
+        # LOT D/E: Optional or policy-required PAdES B-B organizational cryptographic seal.
+        seal_required = (
+            is_pades_seal_required() if pades_seal_required is None else bool(pades_seal_required)
+        )
+        active_signer = (
+            signer_provider if signer_provider is not None else build_runtime_pdf_signer_provider()
+        )
+        if seal_required and active_signer is None:
+            raise SignatureLifecycleError("signature_pades_signer_unavailable")
+
+        pades_seal_applied = False
+        pades_audit_meta: dict[str, object] | None = None
+        signature_mode = "internal_visual"
+        projection_provider_name = "titansign_native_visual"
+        verify_cb = verify_signed_pdf_strict_bytes
+        final_pdf_bytes = visual_pdf_bytes
+
+        if active_signer is not None:
+            seal_result = seal_pdf_pades_bb(
+                visual_pdf_bytes,
+                signer_provider=active_signer,
+                tenant_id=str(tenant_id),
+                reason=(
+                    f"Scellement cryptographique organisationnel Ergon "
+                    f"(PAdES B-B — {doc.template_key})"
+                ),
+            )
+            final_pdf_bytes = seal_result.signed_pdf_bytes
+            pades_seal_applied = True
+            signature_mode = "internal_visual_pades_b_b"
+            projection_provider_name = "titansign_native_visual_pades"
+            trust_roots = active_signer.trust_roots_for_tenant(tenant_id=str(tenant_id))
+            pades_verify_cb = make_strict_pyhanko_callback(trust_roots_pem=trust_roots)
+
+            def _verify_visual_and_pades(
+                orig_bytes: bytes,
+                signed_bytes: bytes,
+                rev_obj: object,
+                bind_obj: object,
+            ) -> None:
+                verify_signed_pdf_strict_bytes(orig_bytes, signed_bytes, rev_obj, bind_obj)
+                pades_verify_cb(orig_bytes, signed_bytes, rev_obj, bind_obj)
+
+            verify_cb = _verify_visual_and_pades
+            pades_audit_meta = {
+                "profile": "PAdES-B-B",
+                "seal_scope": seal_result.metadata.seal_scope,
+                "provider_kind": seal_result.metadata.provider_kind,
+                "field_name": seal_result.field_name,
+                "org_name": seal_result.metadata.org_name,
+                "cert_subject": seal_result.metadata.cert_subject,
+                "cert_issuer": seal_result.metadata.cert_issuer,
+                "cert_serial_hex": seal_result.metadata.cert_serial_hex,
+                "cert_sha256": seal_result.metadata.cert_sha256,
+                "is_test_pki": seal_result.metadata.is_test_pki,
+                "is_self_signed": seal_result.metadata.is_self_signed,
+            }
+
         final_sha256 = sha256(final_pdf_bytes).hexdigest()
         artifact_ref = PDFArtifactRef(
             tenant_id=tenant_id,
@@ -776,7 +872,7 @@ def finalize_native_signature_request(
                     apply_amendment_service=apply_amendment_service,
                     signed_document_storage_path=final_storage_path,
                     signed_pdf_bytes=final_pdf_bytes,
-                    signature_provider="titansign_native_visual",
+                    signature_provider=projection_provider_name,
                     signed_by_client_name=verified_client_signer_name,
                     using=alias,
                 )
@@ -794,30 +890,34 @@ def finalize_native_signature_request(
             binding=binding,
             candidate=candidate,
             signed_pdf_bytes=final_pdf_bytes,
-            verify_signed_pdf=verify_signed_pdf_strict_bytes,
+            verify_signed_pdf=verify_cb,
             apply_erp_projection=apply_cb,
             using=using,
         )
+
+        audit_meta: dict[str, object] = {
+            "activity": target.activity,
+            "dossier_id": str(target.dossier_id),
+            "document_id": str(target.document_id),
+            "revision_id": str(req.revision_id),
+            "original_pdf_sha256": op_revision.pdf_sha256,
+            "signed_pdf_sha256": final_sha256,
+            "signed_pdf_storage_path": final_storage_path,
+            "manifest_sha256": manifest_sha,
+            "outbox_event_id": str(candidate.event_id),
+            "projection_status": proj_rec.projection_status.value,
+            "signature_mode": signature_mode,
+            "participants": evidence_audit_entries,
+        }
+        if pades_audit_meta is not None:
+            audit_meta["pades_seal"] = pades_audit_meta
 
         AuditEvent.objects.using(using).create(
             actor=actor,
             action="titansign.native_finalization_completed",
             target_type="signature_request",
             target_id=str(req.pk),
-            metadata={
-                "activity": target.activity,
-                "dossier_id": str(target.dossier_id),
-                "document_id": str(target.document_id),
-                "revision_id": str(req.revision_id),
-                "original_pdf_sha256": op_revision.pdf_sha256,
-                "signed_pdf_sha256": final_sha256,
-                "signed_pdf_storage_path": final_storage_path,
-                "manifest_sha256": manifest_sha,
-                "outbox_event_id": str(candidate.event_id),
-                "projection_status": proj_rec.projection_status.value,
-                "signature_mode": "internal_visual",
-                "participants": evidence_audit_entries,
-            },
+            metadata=audit_meta,
         )
         return NativeFinalizationResult(
             request_id=req.pk,
@@ -828,4 +928,12 @@ def finalize_native_signature_request(
             manifest_sha256=manifest_sha,
             outbox_event_id=candidate.event_id,
             projection_status=proj_rec.projection_status.value,
+            signature_mode=signature_mode,
+            pades_seal_applied=pades_seal_applied,
+            pades_cert_sha256=(
+                str(pades_audit_meta["cert_sha256"]) if pades_audit_meta is not None else None
+            ),
+            pades_cert_subject=(
+                str(pades_audit_meta["cert_subject"]) if pades_audit_meta is not None else None
+            ),
         )

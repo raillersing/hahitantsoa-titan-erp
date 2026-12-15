@@ -19,6 +19,7 @@ from apps.signatures.api_views import (
     PaperScanReviewView,
     PaperScanUploadView,
     TitanSignStatusView,
+    VerificationReportView,
     VerifiedSignedPDFMetadataView,
 )
 from apps.signatures.employee_capture_http import (
@@ -85,6 +86,11 @@ def build_signature_urlpatterns(
             "requests/<uuid:request_id>/verified-pdf/",
             VerifiedSignedPDFMetadataView.as_view(gateway=commercial_gateway),
             name="titansign-verified-pdf",
+        ),
+        path(
+            "requests/<uuid:request_id>/verification-report/",
+            VerificationReportView.as_view(gateway=commercial_gateway),
+            name="titansign-verification-report",
         ),
         path(
             "requests/<uuid:request_id>/pdf/<str:kind>/",
