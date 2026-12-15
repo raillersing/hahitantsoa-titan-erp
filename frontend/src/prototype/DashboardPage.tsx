@@ -18,6 +18,7 @@ import type {
   InventoryReturnOperation,
 } from "../types";
 import UpcomingEventsPanel from "./UpcomingEventsPanel";
+import CommercialActivityCalendar from "../components/CommercialActivityCalendar";
 import DashboardWeekAgenda from "../components/DashboardWeekAgenda";
 
 interface DashboardPageProps {
@@ -394,6 +395,8 @@ export default function DashboardPage({ onNavigate, canSensitiveWrite = false }:
       <div className="mb-6">
         <DashboardWeekAgenda drafts={drafts} eventDrafts={eventDrafts} onNavigate={onNavigate} />
       </div>
+
+      <CommercialActivityCalendar />
 
       <div className="mb-6">
         <div className="bg-white rounded-2xl border border-slate-100 p-6">

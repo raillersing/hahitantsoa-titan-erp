@@ -120,7 +120,6 @@ export function summarizeActivity(days: Map<string, Activity>, start: string, en
 }
 
 export default function CommercialActivityCalendar() {
-  const [open, setOpen] = useState(true);
   const [month, setMonth] = useState(() => activityDate(new Date().toISOString())!.slice(0, 7));
   const [domain, setDomain] = useState<Domain>("all");
   const [rangeMode, setRangeMode] = useState<"week" | "month" | "custom">("week");
@@ -136,7 +135,6 @@ export default function CommercialActivityCalendar() {
   const [retry, setRetry] = useState(0);
   const [observedAt, setObservedAt] = useState(() => new Date());
   useEffect(() => {
-    if (!open) return;
     const controller = new AbortController();
     setLoading(true);
     setDocs(null);
@@ -161,7 +159,7 @@ export default function CommercialActivityCalendar() {
       setLoading(false);
     });
     return () => controller.abort();
-  }, [open, retry]);
+  }, [retry]);
 
   const days = useMemo(() => aggregateActivity(docs ?? [], payments ?? [], domain), [docs, payments, domain]);
   const requestDays = useMemo(() => aggregateRequests(titanRequests ?? [], hahiRequests ?? [], domain), [titanRequests, hahiRequests, domain]);
@@ -193,13 +191,11 @@ export default function CommercialActivityCalendar() {
   const reportDocs = docs !== null && validRange;
   const reportPayments = payments !== null && validRange;
 
-  return <section className="mb-6 rounded-2xl border border-slate-200 bg-white p-5">
-    <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="w-full text-left font-bold text-slate-800">
-      Calendrier commercial et financier {open ? "−" : "+"}
-    </button>
-    {open && <div className="mt-4 space-y-4">
+  return <section aria-labelledby="dashboard-commercial-statistics" className="mb-6 rounded-2xl border border-slate-200 bg-white p-5">
+    <h3 id="dashboard-commercial-statistics" className="text-lg font-bold text-slate-900">Statistiques commerciales et financières</h3>
+    <div className="mt-4 space-y-4">
       <div className="flex flex-wrap gap-3">
-        <label className="text-sm">Période <select aria-label="Période statistique" value={rangeMode} onChange={(e) => { setRangeMode(e.target.value as typeof rangeMode); setSelected(null); }} className="rounded border p-2"><option value="week">7 derniers jours</option><option value="month">Mois du calendrier</option><option value="custom">Personnalisée</option></select></label>
+        <label className="text-sm">Période <select aria-label="Période statistique" value={rangeMode} onChange={(e) => { setRangeMode(e.target.value as typeof rangeMode); setSelected(null); }} className="rounded border p-2"><option value="week">7 derniers jours</option><option value="month">Mois</option><option value="custom">Personnalisée</option></select></label>
         {rangeMode === "custom" && <>
           <label className="text-sm">Du <input aria-label="Début de période" type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} className="rounded border p-2" /></label>
           <label className="text-sm">Au <input aria-label="Fin de période" type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} className="rounded border p-2" /></label>
@@ -208,7 +204,7 @@ export default function CommercialActivityCalendar() {
         <label className="text-sm">Volet <select value={domain} onChange={(e) => setDomain(e.target.value as Domain)} className="rounded border p-2"><option value="all">Tous</option><option value="titan">Titan</option><option value="hahitantsoa">Hahitantsoa</option></select></label>
         <button type="button" className="text-sm text-indigo-700 underline" onClick={() => setRetry((n) => n + 1)}>Actualiser</button>
       </div>
-      {loading ? <p className="text-sm">Chargement du calendrier…</p> : <>
+      {loading ? <p className="text-sm">Chargement des statistiques…</p> : <>
         {(!docs || !payments || !invoiceDocs || !requestsAvailable || !signedAvailable || !confirmedAvailable || !expiredAvailable) && <p className="text-sm text-amber-700" role="alert">Certaines données sont indisponibles. Les indicateurs concernés ne sont pas calculés.</p>}
         {!validRange && <p role="alert" className="text-sm text-rose-700">Choisissez une période valide : la date de début doit précéder ou égaler la date de fin.</p>}
         {validRange && <p className="text-sm font-medium">Statistiques du {rangeStart} au {rangeEnd} inclus.</p>}
@@ -223,20 +219,25 @@ export default function CommercialActivityCalendar() {
           <div>Encaissements bruts <strong className="block">{reportPayments ? money(totals.received) : "—"}</strong></div>
           <div>Remboursements <strong className="block">{reportPayments ? money(totals.refunds) : "—"}</strong></div>
         </div>
-        {rangeMode === "custom" && <p className="text-xs text-slate-500">Détail journalier du mois affiché (indépendant de la période statistique personnalisée).</p>}
-        <div className="grid grid-cols-7 gap-1">
-          {!isWeek && ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"].map((label) => <span key={label} className="text-center text-xs text-slate-500">{label}</span>)}
-          {!isWeek && Array.from({ length: offset }, (_, i) => <span key={`offset-${i}`} />)}
-          {visibleDates.map((key) => {
-            const row = days.get(key) ?? blank;
-            return <button type="button" key={key} aria-pressed={selected === key} aria-label={`Activité du ${key}`} onClick={() => setSelected(key)} className={`min-h-16 rounded border p-1 text-left text-xs ${selected === key ? "border-indigo-600 bg-indigo-50" : "border-slate-100"}`}>
-              <strong>{isWeek ? key.slice(8) + "/" + key.slice(5, 7) : Number(key.slice(8))}</strong><span className="block text-slate-700">D {requestsAvailable ? requestDays.get(key) ?? 0 : "—"}</span><span className="block text-indigo-700">P {docs ? row.proformas : "—"}</span><span className="block text-emerald-700">T {payments ? row.transactions : "—"}</span><span className="block text-slate-700">F {invoiceDocs ? invoiceDays.get(key) ?? 0 : "—"}</span><span className="block text-slate-700">E {expiredAvailable ? expiredDays.get(key) ?? 0 : "—"}</span><span className="block text-slate-700">S {signedAvailable ? signedDays.get(key) ?? 0 : "—"}</span><span className="block text-slate-700">C {confirmedAvailable ? confirmedDays.get(key) ?? 0 : "—"}</span>
-            </button>;
-          })}
-        </div>
-        {selected && <p className="text-sm">Le {selected} : {requestsAvailable ? requestDays.get(selected) ?? 0 : "—"} demande(s), {docs ? (days.get(selected) ?? blank).proformas : "—"} proforma(s), {payments ? (days.get(selected) ?? blank).transactions : "—"} transaction(s), {invoiceDocs ? invoiceDays.get(selected) ?? 0 : "—"} facture(s) PDF, {expiredAvailable ? expiredDays.get(selected) ?? 0 : "—"} proforma(s) à validité dépassée, {signedAvailable ? signedDays.get(selected) ?? 0 : "—"} contrat(s) signé(s), {confirmedAvailable ? confirmedDays.get(selected) ?? 0 : "—"} réservation(s) confirmée(s), {payments ? money((days.get(selected) ?? blank).received) : "—"} encaissés, {payments ? money((days.get(selected) ?? blank).refunds) : "—"} remboursés.</p>}
-        <p className="text-xs text-slate-500">D : première demande explicitement enregistrée par dossier non supprimé, sans estimation des anciennes demandes. P : documents proforma émis non annulés (révisions incluses). T : paiements confirmés ou rapprochés, datés du paiement. E : proformas actuellement émises non annulées dont la date de validité est dépassée à la dernière actualisation (révisions incluses, ne mesure pas les dossiers perdus). S et C : dates de signature et de confirmation enregistrées sur les dossiers non supprimés, un dossier par volet, sans reconstitution de l’historique effacé. F : documents de facture finale avec date de génération PDF, non annulés (révisions incluses), indépendamment de leur comptabilisation. Fuseau Madagascar. Les encaissements bruts incluent les cautions et autres entrées de fonds ; ils ne constituent pas le chiffre d’affaires.</p>
+        <details className="rounded-lg border border-slate-200 p-3">
+          <summary className="cursor-pointer font-medium text-slate-700">Détail par jour</summary>
+          <div className="mt-3 space-y-3">
+            {rangeMode === "custom" && <p className="text-xs text-slate-500">Détail journalier du mois affiché (indépendant de la période statistique personnalisée).</p>}
+            <div className="grid grid-cols-7 gap-1">
+              {!isWeek && ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"].map((label) => <span key={label} className="text-center text-xs text-slate-500">{label}</span>)}
+              {!isWeek && Array.from({ length: offset }, (_, i) => <span key={`offset-${i}`} />)}
+              {visibleDates.map((key) => {
+                const row = days.get(key) ?? blank;
+                return <button type="button" key={key} aria-pressed={selected === key} aria-label={`Activité du ${key}`} onClick={() => setSelected(key)} className={`min-h-16 rounded border p-1 text-left text-xs ${selected === key ? "border-indigo-600 bg-indigo-50" : "border-slate-100"}`}>
+                  <strong>{isWeek ? key.slice(8) + "/" + key.slice(5, 7) : Number(key.slice(8))}</strong><span className="block text-slate-700">D {requestsAvailable ? requestDays.get(key) ?? 0 : "—"}</span><span className="block text-indigo-700">P {docs ? row.proformas : "—"}</span><span className="block text-emerald-700">T {payments ? row.transactions : "—"}</span><span className="block text-slate-700">F {invoiceDocs ? invoiceDays.get(key) ?? 0 : "—"}</span><span className="block text-slate-700">E {expiredAvailable ? expiredDays.get(key) ?? 0 : "—"}</span><span className="block text-slate-700">S {signedAvailable ? signedDays.get(key) ?? 0 : "—"}</span><span className="block text-slate-700">C {confirmedAvailable ? confirmedDays.get(key) ?? 0 : "—"}</span>
+                </button>;
+              })}
+            </div>
+            {selected && <p className="text-sm">Le {selected} : {requestsAvailable ? requestDays.get(selected) ?? 0 : "—"} demande(s), {docs ? (days.get(selected) ?? blank).proformas : "—"} proforma(s), {payments ? (days.get(selected) ?? blank).transactions : "—"} transaction(s), {invoiceDocs ? invoiceDays.get(selected) ?? 0 : "—"} facture(s) PDF, {expiredAvailable ? expiredDays.get(selected) ?? 0 : "—"} proforma(s) à validité dépassée, {signedAvailable ? signedDays.get(selected) ?? 0 : "—"} contrat(s) signé(s), {confirmedAvailable ? confirmedDays.get(selected) ?? 0 : "—"} réservation(s) confirmée(s), {payments ? money((days.get(selected) ?? blank).received) : "—"} encaissés, {payments ? money((days.get(selected) ?? blank).refunds) : "—"} remboursés.</p>}
+            <p className="text-xs text-slate-500">D : première demande explicitement enregistrée par dossier non supprimé, sans estimation des anciennes demandes. P : documents proforma émis non annulés (révisions incluses). T : paiements confirmés ou rapprochés, datés du paiement. E : proformas actuellement émises non annulées dont la date de validité est dépassée à la dernière actualisation (révisions incluses, ne mesure pas les dossiers perdus). S et C : dates de signature et de confirmation enregistrées sur les dossiers non supprimés, un dossier par volet, sans reconstitution de l’historique effacé. F : documents de facture finale avec date de génération PDF, non annulés (révisions incluses), indépendamment de leur comptabilisation. Fuseau Madagascar. Les encaissements bruts incluent les cautions et autres entrées de fonds ; ils ne constituent pas le chiffre d’affaires.</p>
+          </div>
+        </details>
       </>}
-    </div>}
+    </div>
   </section>;
 }

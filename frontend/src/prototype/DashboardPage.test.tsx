@@ -97,6 +97,8 @@ function mockDashboardSources() {
   vi.spyOn(api, "getReturnOperations").mockResolvedValue([]);
   vi.spyOn(api, "getLogisticsEvents").mockResolvedValue([]);
   vi.spyOn(api, "getVisitAppointments").mockResolvedValue([]);
+  vi.spyOn(api, "getDocumentInstances").mockResolvedValue([]);
+  vi.spyOn(api, "getPayments").mockResolvedValue([]);
 }
 
 describe("DashboardPage", () => {
@@ -119,6 +121,17 @@ describe("DashboardPage", () => {
     const entry = within(within(agenda).getByRole("list")).getByRole("button", { name: /Rakoto/ });
     fireEvent.click(entry);
     expect(onNavigate).toHaveBeenCalledWith("reservation-detail", "titan:draft-1");
+  });
+
+  it("présente les statistiques par période séparément du planning", async () => {
+    mockDashboardSources();
+    render(<DashboardPage onNavigate={vi.fn()} />);
+
+    const statistics = await screen.findByRole("region", { name: "Statistiques commerciales et financières" });
+    expect(within(statistics).getByLabelText("Période statistique")).toHaveValue("week");
+    expect(await within(statistics).findByText("Transactions validées")).toBeInTheDocument();
+    expect(within(statistics).getByText("Proformas émis")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: /planning des 7 prochains jours/i })).toBeInTheDocument();
   });
 
   it("keeps real data visible when one secondary source is unavailable", async () => {
