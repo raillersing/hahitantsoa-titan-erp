@@ -18,7 +18,7 @@ import type {
   InventoryReturnOperation,
 } from "../types";
 import UpcomingEventsPanel from "./UpcomingEventsPanel";
-import CommercialActivityCalendar from "../components/CommercialActivityCalendar";
+import DashboardWeekAgenda from "../components/DashboardWeekAgenda";
 
 interface DashboardPageProps {
   onNavigate: (scope: any, param?: string) => void;
@@ -391,12 +391,11 @@ export default function DashboardPage({ onNavigate, canSensitiveWrite = false }:
         </div>
       </div>
 
-      {/* Activity chart + Alerts */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
-        <div className="min-w-0 lg:col-span-2">
-          <CommercialActivityCalendar />
-        </div>
+      <div className="mb-6">
+        <DashboardWeekAgenda drafts={drafts} eventDrafts={eventDrafts} onNavigate={onNavigate} />
+      </div>
 
+      <div className="mb-6">
         <div className="bg-white rounded-2xl border border-slate-100 p-6">
           <h3 className="font-bold text-slate-800 mb-4">Alertes & Notifications</h3>
           <div className="space-y-3">
@@ -430,7 +429,6 @@ export default function DashboardPage({ onNavigate, canSensitiveWrite = false }:
         </div>
       </div>
 
-      {/* Upcoming events (next 7 days) */}
       <div data-tutorial="dashboard-upcoming-events">
         <UpcomingEventsPanel onNavigate={onNavigate} />
       </div>
