@@ -427,12 +427,18 @@ cmd_deploy_off() {
 
     seed_json="$(printf '{"passwords":{"recette_direction":"%s","recette_commercial":"%s","recette_comptable":"%s","recette_logistique":"%s","recette_sans_role":"%s"}}\n' \
       "$pw_dir" "$pw_com" "$pw_cpt" "$pw_log" "$pw_sr")"
-    local backend_cid
+    local backend_cid tmp_host tmp_cont
     backend_cid="$(dc ps -q backend)"
-    printf '%s\n' "$seed_json" | docker exec -i \
+    tmp_host="$(mktemp "$CONFIG_DIR/.seed-payload-XXXXXX")"
+    chmod 600 "$tmp_host"
+    printf '%s\n' "$seed_json" >"$tmp_host"
+    tmp_cont="/tmp/ergon_seed_$(openssl rand -hex 6).json"
+    docker cp "$tmp_host" "${backend_cid}:${tmp_cont}"
+    rm -f "$tmp_host"
+    docker exec \
       -e POSTGRES_USER="$ERGON_COLLECTIVE_PG_ADMIN_USER" \
       -e POSTGRES_PASSWORD="$ERGON_COLLECTIVE_PG_ADMIN_PASSWORD" \
-      "$backend_cid" python /app/deploy/collective-uat/seed_collective.py --mode seed-initial
+      "$backend_cid" sh -c 'trap "rm -f \"$1\"" EXIT; chmod 600 "$1" && python /app/deploy/collective-uat/seed_collective.py --mode seed-initial <"$1"' -- "$tmp_cont"
 
     cat >"$CREDS_FILE" <<EOF
 # Identifiants synthétiques privés — Recette collective ERP Ergon (HORS PRODUCTION)
@@ -863,22 +869,23 @@ cmd_add_tester() {
   local pwd payload
   pwd="$(gen_tester_password)"
   payload="$(printf '{"password":"%s"}\n' "$pwd")"
-  local backend_cid
+  local backend_cid tmp_host tmp_cont
   backend_cid="$(dc ps -q backend)"
   if [ -z "$backend_cid" ]; then
     echo "ERROR: service backend arrêté ; démarrez la pile avant d'ajouter un testeur." >&2
     exit 2
   fi
-  printf '%s\n' "$payload" | docker exec -i \
+  tmp_host="$(mktemp "$CONFIG_DIR/.tester-payload-XXXXXX")"
+  chmod 600 "$tmp_host"
+  printf '%s\n' "$payload" >"$tmp_host"
+  tmp_cont="/tmp/ergon_tester_$(openssl rand -hex 6).json"
+  docker cp "$tmp_host" "${backend_cid}:${tmp_cont}"
+  rm -f "$tmp_host"
+  docker exec \
     -e POSTGRES_USER="$ERGON_COLLECTIVE_PG_ADMIN_USER" \
     -e POSTGRES_PASSWORD="$ERGON_COLLECTIVE_PG_ADMIN_PASSWORD" \
-    "$backend_cid" python /app/deploy/collective-uat/seed_collective.py \
-      --mode add-tester \
-      --username "$username" \
-      --email "$email" \
-      --first-name "$first_name" \
-      --last-name "$last_name" \
-      --role "$role"
+    "$backend_cid" sh -c 'trap "rm -f \"$1\"" EXIT; chmod 600 "$1" && python /app/deploy/collective-uat/seed_collective.py --mode add-tester --username "$2" --email "$3" --first-name "$4" --last-name "$5" --role "$6" <"$1"' \
+    -- "$tmp_cont" "$username" "$email" "$first_name" "$last_name" "$role"
 
   cat >>"$CREDS_FILE" <<EOF
 
