@@ -11,7 +11,6 @@ every existing ERP workflow untouched when disabled.
 
 from __future__ import annotations
 
-import hashlib
 import hmac
 import io
 import json
@@ -59,6 +58,10 @@ from apps.signatures.erp_sync_adapter import (
 )
 from apps.signatures.fields import SignatureField
 from apps.signatures.lifecycle import SignatureLifecycleError
+from apps.signatures.local_keyring import (
+    VersionedLocalEvidenceKeyProvider,
+    build_runtime_evidence_key_provider,
+)
 from apps.signatures.policies import SignaturePolicySnapshot, SignatureRoleRule
 from apps.signatures.request_issuance import ParticipantIdentity
 from apps.signatures.session_issuance import issue_native_session
@@ -439,38 +442,14 @@ def ensure_operational_revision_for_document(
     return row[0]
 
 
-class _LocalDerivedEvidenceKeyProvider:
-    """Local deterministic software wrapping key provider (zero external KMS call)."""
+class _LocalDerivedEvidenceKeyProvider(VersionedLocalEvidenceKeyProvider):
+    """Backward-compatible single-seed local key provider (delegates to versioned keyring)."""
 
     def __init__(self, *, secret_seed: str, key_ref: str = "ergon_local_v1") -> None:
-        self._seed = secret_seed.encode("utf-8")
-        self._key_ref = key_ref
-
-    def _derive(self, tenant_id: str, key_ref: str) -> bytes:
-        return hmac.new(
-            self._seed,
-            f"titansign-local-kek-v1:{tenant_id}:{key_ref}".encode(),
-            hashlib.sha256,
-        ).digest()
-
-    def active_key(self, tenant_id: str):
-        from apps.signatures.evidence_keys import KeyState, ScopedWrappingKey
-
-        return ScopedWrappingKey(
-            tenant_id=tenant_id,
-            key_ref=self._key_ref,
-            state=KeyState.ACTIVE,
-            material=self._derive(tenant_id, self._key_ref),
-        )
-
-    def historical_key(self, tenant_id: str, key_ref: str):
-        from apps.signatures.evidence_keys import KeyState, ScopedWrappingKey
-
-        return ScopedWrappingKey(
-            tenant_id=tenant_id,
-            key_ref=key_ref,
-            state=KeyState.ACTIVE if key_ref == self._key_ref else KeyState.DECRYPT_ONLY,
-            material=self._derive(tenant_id, key_ref),
+        super().__init__(
+            VersionedLocalEvidenceKeyProvider.from_single_seed(
+                secret_seed=secret_seed, key_ref=key_ref
+            )._entries
         )
 
 
@@ -921,10 +900,7 @@ class LazyERPCommercialSignatureGateway:
 
         schema = _runtime_schema()
         tenant_id = _runtime_tenant_id()
-        key_seed = getattr(settings, "TITANSIGN_EVIDENCE_WRAPPING_KEY", "")
-        if not isinstance(key_seed, str) or len(key_seed.strip()) < 32:
-            raise SignatureLifecycleError("signature_evidence_key_unavailable")
-        key_provider = _LocalDerivedEvidenceKeyProvider(secret_seed=key_seed)
+        key_provider = build_runtime_evidence_key_provider()
         with transaction.atomic(using=self._using):
             with _titansign_search_path(schema=schema, using=self._using):
                 try:
@@ -1316,10 +1292,7 @@ class LazyERPEmployeeCaptureGateway:
 
         schema = _runtime_schema()
         tenant_id = _runtime_tenant_id()
-        key_seed = getattr(settings, "TITANSIGN_EVIDENCE_WRAPPING_KEY", "")
-        if not isinstance(key_seed, str) or len(key_seed.strip()) < 32:
-            raise SignatureLifecycleError("signature_evidence_key_unavailable")
-        key_provider = _LocalDerivedEvidenceKeyProvider(secret_seed=key_seed)
+        key_provider = build_runtime_evidence_key_provider()
         with transaction.atomic(using=self._using):
             with _titansign_search_path(schema=schema, using=self._using):
                 # F03 canonical global lock order (matches finalize & ERP-SYNC services):
