@@ -7,7 +7,7 @@ import type { TutorialDefinition } from "../types";
 
 export const STOCK_TUTORIAL: TutorialDefinition = {
   id: "STOCK",
-  version: 1,
+  version: 2,
   title: "Consultation du stock et disponibilités",
   shortDescription: "Rechercher un article, comprendre la différence entre stock physique, réservé et disponible, et analyser les fiches articles.",
   category: "daily",
@@ -80,8 +80,8 @@ export const STOCK_TUTORIAL: TutorialDefinition = {
     {
       id: "stock-status-alerts",
       title: "Alertes et statuts de vigilance",
-      body: "La colonne Statut attribue automatiquement un indicateur coloré : « Optimal » (vert), « Faible » (jaune) ou « Rupture » (rouge). Un article en rupture ne peut plus être engagé sur une nouvelle réservation sans arbitrage préalable.",
-      whyExplanation: "Les pastilles d'alerte signalent les ruptures et seuils critiques pour anticiper les réapprovisionnements ou refuser poliment une extension.",
+      body: "La colonne Statut attribue automatiquement un indicateur coloré : « OK » (vert), « Bas » (ambre), « Rupture » (rouge) ou « Inactif » (gris). Un article en rupture ou inactif ne peut plus être engagé sur une nouvelle réservation sans arbitrage préalable.",
+      whyExplanation: "Les pastilles d'alerte signalent les ruptures, seuils bas et références désactivées pour anticiper les réapprovisionnements.",
       target: "inventory-stock-levels",
       route: "inventory-management",
       completion: "continue",
@@ -177,7 +177,7 @@ export const SETS_TUTORIAL: TutorialDefinition = {
 
 export const PREP_TUTORIAL: TutorialDefinition = {
   id: "PREP",
-  version: 1,
+  version: 2,
   title: "Préparation logistique et bons de prélèvement",
   shortDescription: "Pointer les articles des dossiers confirmés, vérifier la conformité et marquer les commandes prêtes.",
   category: "daily",
@@ -210,7 +210,7 @@ export const PREP_TUTORIAL: TutorialDefinition = {
     {
       id: "prep-actions-ready",
       title: "Validation de la préparation et traçabilité",
-      body: "Lorsque tous les articles sont conditionnés, palettes ou bacs fermés, le bouton « Marquer comme Prêt » formalise la clôture du prélèvement. Le dossier bascule alors vers le planning des livraisons et sorties.",
+      body: "Lorsque tous les articles sont conditionnés, palettes ou bacs fermés, les actions de préparation formalisent la clôture du prélèvement (« Marquer comme Prêt ») pour basculer vers le planning des sorties. Note : le bouton « Bon de préparation indisponible » reste volontairement désactivé tant que l'édition dédiée du bon n'est pas raccordée.",
       whyExplanation: "L'enregistrement de la préparation horodate l'opération et engage la traçabilité de l'opérateur logistique responsable.",
       target: "stock-prep-actions",
       route: "stock-preparation",
@@ -432,7 +432,7 @@ export const RETURN_TUTORIAL: TutorialDefinition = {
 
 export const CLOSE_TUTORIAL: TutorialDefinition = {
   id: "CLOSE",
-  version: 1,
+  version: 2,
   title: "Clôture opérationnelle, casse/perte et cautions",
   shortDescription: "Traiter les dégradations, calculer les retenues sur caution, générer la facture de casse et libérer le solde.",
   category: "daily",
@@ -455,7 +455,7 @@ export const CLOSE_TUTORIAL: TutorialDefinition = {
     {
       id: "close-caution-settlement",
       title: "Imputation sur caution et calcul des soldes",
-      body: "L'écran affiche la ventilation financière :\n• Caution disponible : montant déposé par le client.\n• Montant Retenue : coût total des réparations ou remplacements.\n• Caution à restituer : solde positif reversé au client.\n• Différence à payer : excédent facturé si les dégâts excèdent la caution.",
+      body: "L'écran affiche la ventilation financière (caution forfaitaire Hahitantsoa actuellement fixée à {{caution_amount}}) :\n• Caution disponible : montant réellement déposé par le client.\n• Montant Retenue : coût total des réparations ou remplacements.\n• Caution à restituer : solde positif reversé au client.\n• Différence à payer : excédent facturé si les dégâts excèdent la caution.",
       whyExplanation: "Le règlement des dommages et la caution doivent être examinés et traités par les personnes habilitées.",
       target: "breakage-list",
       route: "breakage-loss",
@@ -505,8 +505,8 @@ export const CLOSE_TUTORIAL: TutorialDefinition = {
     {
       id: "close-final-execution",
       title: "Facturation de casse et clôture définitive",
-      body: "Le règlement des dommages et la restitution de caution ne clôturent pas automatiquement le dossier. Consultez les obligations restantes puis utilisez la clôture dédiée lorsque tous les prérequis sont satisfaits.",
-      whyExplanation: "La clôture est une opération distincte, attribuée et enregistrée après vérification des obligations du dossier.",
+      body: "Le règlement des dommages et la restitution de caution ne clôturent pas automatiquement le dossier. La clôture dédiée vérifie aussi la cohérence nette entre contrat effectif, facturation rectificative, avoirs actifs, encaissements et remboursements avant validation finale.",
+      whyExplanation: "La clôture est une opération distincte, attribuée et enregistrée après vérification complète des obligations matérielles et financières du dossier.",
       target: "breakage-list",
       route: "breakage-loss",
       completion: "continue",

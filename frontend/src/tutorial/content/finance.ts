@@ -7,9 +7,9 @@ import type { TutorialDefinition } from "../types";
 
 export const PAYMENT_TUTORIAL: TutorialDefinition = {
   id: "PAYMENT",
-  version: 1,
+  version: 2,
   title: "Paiements, encaissements et règlements",
-  shortDescription: "Comprendre la distinction facturé/encaissé, saisir les règlements avec pièces justificatives et suivre l'échéancier.",
+  shortDescription: "Comprendre l'écart entre facturation et encaissements, saisir les règlements avec pièces justificatives et suivre l'échéancier.",
   category: "daily",
   durationMinutes: 5,
   mode: "live-readonly",
@@ -20,8 +20,8 @@ export const PAYMENT_TUTORIAL: TutorialDefinition = {
     {
       id: "payment-distinction",
       title: "Facturé TTC vs Encaissé réel",
-      body: "L'ERP sépare rigoureusement ce qui est facturé (engagement du client sur devis/contrat) de ce qui est réellement encaissé sur le compte bancaire ou dans la caisse physique.",
-      whyExplanation: "Considérer une facture comme payée avant encaissement effectif fausse la trésorerie et expose à des impayés.",
+      body: "L'ERP sépare ce qui est facturé de ce qui est réellement encaissé. La carte « Écart entre facturation et encaissements » affiche max(0, total facturé − encaissements confirmés), en précisant que les encaissements peuvent inclure des dossiers sans facture (par ex. acomptes sur contrat). Le lien « Voir les factures ouvertes » ouvre la liste des factures et leurs soldes individuels, sans décomposer le montant global de la carte ; si une source requise échoue, la carte affiche « Indisponible ».",
+      whyExplanation: "Considérer une facture comme payée avant encaissement effectif — ou confondre l'écart global avec le solde d'une facture individuelle — fausse le suivi de trésorerie.",
       target: "commercial-ops-kpis",
       route: "commercial-ops",
       completion: "continue",
@@ -30,8 +30,8 @@ export const PAYMENT_TUTORIAL: TutorialDefinition = {
     {
       id: "payment-schedule",
       title: "Échéancier des règlements et relances",
-      body: "Consultez les échéances et les montants restant dus dans le dossier. Pour Hahitantsoa, le contrat signé précède le versement contractuel.",
-      whyExplanation: "Vérifiez les conditions et les échéances applicables avant chaque opération.",
+      body: "Consultez les échéances et les montants restant dus dans le dossier. Sur les deux volets (DEC-009), un contrat officiel signé et non expiré précède le versement contractuel : {{bare_deposit_amount}} (location nue) ou {{logistics_deposit_amount}} (avec logistique) pour Hahitantsoa — puis 50% du solde à M-1 et le solde + caution ({{caution_amount}}) à J-10 — et {{titan_deposit_percent}} pour Titan.",
+      whyExplanation: "Un contrat expiré bloque tout paiement, confirmation locale et marquage d'acompte : vérifiez toujours la validité avant d'encaisser.",
       target: "commercial-ops-tabs",
       route: "commercial-ops",
       completion: "continue",
@@ -40,7 +40,7 @@ export const PAYMENT_TUTORIAL: TutorialDefinition = {
     {
       id: "payment-journal",
       title: "Journal des règlements et traçabilité",
-      body: "Chaque versement fait l'objet d'un enregistrement précis : date, montant, mode de règlement (espèces, virement, chèque, Mobile Money) et référence de pièce bancaire.",
+      body: "Chaque versement fait l'objet d'un enregistrement précis : date, montant, mode de règlement (Espèces / Caisse, Virement bancaire, Versement, Chèque, MVola, Orange Money, Mobile Money, Taptap Send) et référence justificative. Les retours automatiques de test (sandbox) sont strictement limités aux règlements de solde.",
       whyExplanation: "Chaque Ariary encaissé doit être imputé à un dossier spécifique avec une pièce justificative traçable.",
       target: "commercial-ops-payments",
       route: "commercial-ops",
@@ -177,9 +177,9 @@ export const DOCUMENTS_TUTORIAL: TutorialDefinition = {
 
 export const PRINT_TUTORIAL: TutorialDefinition = {
   id: "PRINT",
-  version: 1,
+  version: 2,
   title: "Impression thermique 80x104mm et documents opérationnels",
-  shortDescription: "Maîtriser les spécificités de l'impression thermique 80x104mm (reçus, tickets) et des sorties A4 standards.",
+  shortDescription: "Maîtriser les sorties A4, les reçus thermiques 80x104mm et le Journal Z de caisse (80mm ou A4).",
   category: "daily",
   durationMinutes: 4,
   mode: "live-readonly",
@@ -190,8 +190,8 @@ export const PRINT_TUTORIAL: TutorialDefinition = {
     {
       id: "print-formats",
       title: "Deux formats d'impression complémentaires",
-      body: "Utilisez l'aperçu du document et choisissez le format adapté : A4 pour les documents concernés et 80 × 104 mm pour le reçu thermique.",
-      whyExplanation: "L'impression thermique 80mm est instantanée, économique et adaptée au travail de comptoir et d'entrepôt.",
+      body: "Utilisez l'aperçu du document et choisissez le format adapté : A4 pour les proformas, contrats, factures et bons de livraison, 80 × 104 mm pour les reçus thermiques, et 80 mm ou A4 pour le Journal Z de caisse.",
+      whyExplanation: "L'impression thermique 80mm est instantanée, économique et adaptée au travail de comptoir et de caisse.",
       target: "documents-list",
       route: "documents",
       completion: "continue",
@@ -262,9 +262,9 @@ export const PRINT_TUTORIAL: TutorialDefinition = {
 
 export const CASH_TUTORIAL: TutorialDefinition = {
   id: "CASH",
-  version: 1,
+  version: 2,
   title: "Gestion de la caisse quotidienne",
-  shortDescription: "Gérer l'ouverture, les mouvements d'espèces, le comptage contradictoire et la clôture de session avec visa comptable.",
+  shortDescription: "Gérer l'ouverture, les mouvements d'espèces, le comptage contradictoire, le Journal Z et la clôture avec visa superviseur.",
   category: "daily",
   durationMinutes: 5,
   mode: "live-readonly",
@@ -275,8 +275,8 @@ export const CASH_TUTORIAL: TutorialDefinition = {
     {
       id: "cash-session-lifecycle",
       title: "Cycle de vie d'une session de caisse",
-      body: "Une session de caisse suit 3 états stricts :\n1. Ouverte : le caissier opère avec son fond de caisse initial.\n2. Comptage soumis : le caissier a dénombré les espèces à la clôture et attend validation.\n3. Clôturée & Validée : le superviseur ou comptable a visé les comptes.",
-      whyExplanation: "Empêche les manipulations d'espèces sans attribution nominative d'un opérateur responsable.",
+      body: "Une session de caisse suit 3 états stricts :\n1. Ouverte : le caissier opère avec son fond de caisse initial.\n2. Comptage soumis : le caissier a dénombré les espèces à la clôture et attend validation.\n3. Clôturée & Validée : le superviseur ou comptable a visé les comptes, génère le Journal Z (80 mm ou A4) et reste seul habilité à effectuer une réouverture tracée si nécessaire.",
+      whyExplanation: "Empêche les manipulations d'espèces sans attribution nominative d'un opérateur responsable ni trace de supervision.",
       target: "cashbox-status-card",
       route: "cashbox",
       completion: "continue",
@@ -347,9 +347,9 @@ export const CASH_TUTORIAL: TutorialDefinition = {
 
 export const REPORT_TUTORIAL: TutorialDefinition = {
   id: "REPORT",
-  version: 1,
+  version: 2,
   title: "Rapports d'activité et indicateurs de performance",
-  shortDescription: "Analyser les indicateurs clés (CA, encaissements, taux d'occupation), filtrer par période et exporter les données.",
+  shortDescription: "Analyser les 7 catégories de rapports filtrées selon vos droits, les KPI et les 4 exports comptables CSV.",
   category: "daily",
   durationMinutes: 5,
   mode: "live-readonly",
@@ -360,8 +360,8 @@ export const REPORT_TUTORIAL: TutorialDefinition = {
     {
       id: "reports-filters",
       title: "Périodes et catégories d'activité",
-      body: "Le tableau de bord permet de filtrer l'activité par plage temporelle (Aujourd'hui, Semaine, Mois, Trimestre, Année) et par domaine : Réservations, Ventes & Facturation, Logistique, Inventaire.",
-      whyExplanation: "Permet aux gérants d'adapter le niveau d'analyse du pilotage opérationnel à la stratégie financière.",
+      body: "Le tableau de bord couvre jusqu'à 7 catégories (Réservations, Ventes & Facturation, Paiements, Prospects, Logistique, Inventaire, Documents) filtrées selon les droits de votre compte. Pour votre session : {{user_report_categories_summary}}.",
+      whyExplanation: "Chaque collaborateur accède uniquement aux indicateurs correspondant à son périmètre d'habilitation.",
       target: "reports-filter-date",
       route: "reports",
       completion: "continue",
@@ -380,8 +380,8 @@ export const REPORT_TUTORIAL: TutorialDefinition = {
     {
       id: "reports-exports",
       title: "Exportations tabulaires CSV et traçabilité",
-      body: "Les données peuvent être exportées au format CSV pour exploitation dans un tableur ou rapprochement comptable. Les exports sont neutres et ne portent aucune mention erronée de certification fiscale non requise.",
-      whyExplanation: "Permet de transmettre des états clairs à l'expert-comptable ou à la direction financière.",
+      body: "En plus des tableaux de bord, l'espace Rapports propose 4 exports comptables et fiscaux au format CSV (séparateur « ; », UTF-8 BOM, compatible PCG 2005) : Facturier des Ventes (TVA 20%), Journal des Règlements, Balance des Cautions et Registre de la Casse.",
+      whyExplanation: "Permet de transmettre des états comptables structurés et exploitables dans un tableur sans mention erronée de certification fiscale.",
       target: "reports-export-btn",
       route: "reports",
       completion: "continue",

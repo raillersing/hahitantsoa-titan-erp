@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react";
+import { DEFAULT_TUTORIAL_LIVE_VALUES } from "./liveValues";
 import type { TutorialContextValue } from "./types";
 
 export const TutorialContext = createContext<TutorialContextValue | null>(null);
@@ -7,6 +8,8 @@ const defaultFallback: TutorialContextValue = {
   lifecycleState: "idle",
   canAccessTutorial: () => false,
   storageUnavailable: false,
+  liveValues: DEFAULT_TUTORIAL_LIVE_VALUES,
+  refreshLiveValues: () => {},
   isOpen: false,
   activeTutorial: null,
   currentStepIndex: 0,

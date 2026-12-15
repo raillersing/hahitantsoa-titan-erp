@@ -1,9 +1,17 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { SessionUser } from "../api";
 import type { AppScope } from "../app-routes";
 import { capabilitiesForUser, type FrontendCapabilities } from "../capabilities";
-import { getTutorialById } from "./catalog";
+import { DATA_CHANGED_EVENT } from "../liveDataEvents";
+import { getRawTutorialById } from "./catalog";
+import {
+  buildUserSessionSummaries,
+  DEFAULT_TUTORIAL_LIVE_VALUES,
+  loadTutorialLiveValues,
+  resolveTutorialDefinition,
+  type TutorialLiveValues,
+} from "./liveValues";
 import {
   clearUserTutorialProgress,
   dismissInvitation as saveDismissInvitation,
@@ -100,6 +108,58 @@ export function TutorialProvider({
   );
 
   const [sessionDismissedInvitation, setSessionDismissedInvitation] = useState<boolean>(false);
+  const [liveValues, setLiveValues] = useState<TutorialLiveValues>(() => ({
+    ...DEFAULT_TUTORIAL_LIVE_VALUES,
+    ...buildUserSessionSummaries(user),
+  }));
+  const [liveValuesRefreshNonce, setLiveValuesRefreshNonce] = useState<number>(0);
+
+  const refreshLiveValues = useCallback(() => {
+    setLiveValuesRefreshNonce((n) => n + 1);
+  }, []);
+
+  // Refresh live values when navigating into Help or User Manual so recently edited settings appear immediately.
+  const prevScopeRef = useRef<AppScope | undefined>(activeScope);
+  useEffect(() => {
+    const prevScope = prevScopeRef.current;
+    prevScopeRef.current = activeScope;
+    if (
+      user &&
+      prevScope !== activeScope &&
+      (activeScope === "help" || activeScope === "user-manual")
+    ) {
+      setLiveValuesRefreshNonce((n) => n + 1);
+    }
+  }, [user, activeScope]);
+
+  // Load live backend values (GET-only, capability-gated) for dynamic tutorial & manual content.
+  useEffect(() => {
+    const summaries = buildUserSessionSummaries(user);
+    if (!user) {
+      setLiveValues({
+        ...DEFAULT_TUTORIAL_LIVE_VALUES,
+        ...summaries,
+        source: "default",
+      });
+      return;
+    }
+
+    setLiveValues((prev) => ({
+      ...prev,
+      ...summaries,
+    }));
+
+    const controller = new AbortController();
+    void loadTutorialLiveValues(user, controller.signal).then((loaded) => {
+      if (!controller.signal.aborted) {
+        setLiveValues(loaded);
+      }
+    });
+
+    return () => {
+      controller.abort();
+    };
+  }, [user, liveValuesRefreshNonce]);
 
   // Reload progress when user identity changes
   useEffect(() => {
@@ -111,9 +171,11 @@ export function TutorialProvider({
     setSessionDismissedInvitation(false);
   }, [userId]);
 
-  const activeTutorial: TutorialDefinition | null = activeTutorialId
-    ? getTutorialById(activeTutorialId) || null
-    : null;
+  const activeTutorial: TutorialDefinition | null = useMemo(() => {
+    if (!activeTutorialId) return null;
+    const raw = getRawTutorialById(activeTutorialId);
+    return raw ? resolveTutorialDefinition(raw, liveValues) : null;
+  }, [activeTutorialId, liveValues]);
 
   const currentStep: TutorialStep | null =
     activeTutorial && activeTutorial.steps[currentStepIndex]
@@ -121,6 +183,19 @@ export function TutorialProvider({
       : null;
 
   const isOpen = Boolean(activeTutorial && lifecycleState !== "idle" && lifecycleState !== "paused");
+
+  useEffect(() => {
+    if (!user) return;
+    const handleDataChanged = () => {
+      if (isOpen || activeScope === "help" || activeScope === "user-manual") {
+        setLiveValuesRefreshNonce((n) => n + 1);
+      }
+    };
+    window.addEventListener(DATA_CHANGED_EVENT, handleDataChanged);
+    return () => {
+      window.removeEventListener(DATA_CHANGED_EVENT, handleDataChanged);
+    };
+  }, [user, isOpen, activeScope]);
 
   useEffect(() => {
     if (activeTutorialId && !canAccessTutorial(activeTutorialId)) {
@@ -159,9 +234,16 @@ export function TutorialProvider({
     [clearHighlight],
   );
 
-  // Search and bind DOM target element for current step
+  const activeTutorialScope = activeTutorial?.scope;
+  const currentStepId = currentStep?.id;
+  const currentStepTarget = currentStep?.target;
+  const currentStepRoute = currentStep?.route;
+  const currentStepMissingTarget = currentStep?.missingTarget;
+
+  // Search and bind DOM target element for current step.
+  // Depend only on primitive identity/targeting metadata so liveValues refreshes never restart polling.
   useEffect(() => {
-    if (!isOpen || !currentStep || !activeTutorial) {
+    if (!isOpen || !currentStepId || !activeTutorialId || !activeTutorialScope) {
       clearHighlight();
       return;
     }
@@ -169,13 +251,13 @@ export function TutorialProvider({
     setMissingTargetMessage(null);
 
     // If step has no DOM target (e.g. exercise or conceptual step), no highlight needed
-    if (!currentStep.target) {
+    if (!currentStepTarget) {
       clearHighlight();
       setLifecycleState("showing");
       return;
     }
 
-    if (currentStep.route && activeScope !== currentStep.route) {
+    if (currentStepRoute && activeScope !== currentStepRoute) {
       clearHighlight();
       setIsTargetSearching(false);
       const labels: Partial<Record<AppScope, string>> = {
@@ -193,15 +275,16 @@ export function TutorialProvider({
         services: "Services", venues: "Espaces", admin: "Administration", reports: "Rapports",
         notifications: "Notifications", profile: "Profil", "user-manual": "Manuel utilisateur",
       };
-      setMissingTargetMessage(`Pour voir cet élément, ouvrez « ${labels[currentStep.route] ?? currentStep.route} » depuis le menu. Votre page actuelle reste ouverte.`);
+      setMissingTargetMessage(`Pour voir cet élément, ouvrez « ${labels[currentStepRoute] ?? currentStepRoute} » depuis le menu. Votre page actuelle reste ouverte.`);
       setLifecycleState("showing");
       return;
     }
-    const targetKey = currentStep.target;
+    const targetKey = currentStepTarget;
     setIsTargetSearching(true);
     setLifecycleState("waiting-target");
 
     let isCancelled = false;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
     let attempts = 0;
     const maxAttempts = 20; // 20 * 200ms = 4 seconds timeout
 
@@ -214,7 +297,7 @@ export function TutorialProvider({
 
       if (el && document.querySelectorAll(`[data-tutorial="${targetKey}"]`).length === 1 && (el.offsetWidth > 0 || el.offsetHeight > 0 || el.getClientRects().length > 0)) {
         setIsTargetSearching(false);
-        applyHighlight(el, activeTutorial.scope);
+        applyHighlight(el, activeTutorialScope);
         setLifecycleState("showing");
         return;
       }
@@ -224,7 +307,7 @@ export function TutorialProvider({
         setIsTargetSearching(false);
         clearHighlight();
         setLifecycleState("showing");
-        if (currentStep.missingTarget === "pause") {
+        if (currentStepMissingTarget === "pause") {
           setMissingTargetMessage("Cet élément est indisponible. Fermez le guide et réessayez lorsque la page est prête.");
         } else {
           setMissingTargetMessage(
@@ -232,7 +315,7 @@ export function TutorialProvider({
           );
         }
       } else {
-        setTimeout(checkTarget, 200);
+        timeoutId = setTimeout(checkTarget, 200);
       }
     };
 
@@ -240,8 +323,22 @@ export function TutorialProvider({
 
     return () => {
       isCancelled = true;
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+      }
     };
-  }, [isOpen, currentStep, activeTutorial, activeScope, applyHighlight, clearHighlight]);
+  }, [
+    isOpen,
+    activeTutorialId,
+    activeTutorialScope,
+    currentStepId,
+    currentStepTarget,
+    currentStepRoute,
+    currentStepMissingTarget,
+    activeScope,
+    applyHighlight,
+    clearHighlight,
+  ]);
 
   // Clean highlight on unmount
   useEffect(() => {
@@ -253,7 +350,7 @@ export function TutorialProvider({
   // Actions
   const startTutorial = useCallback(
     (tutorialId: string, fromStepIndex = 0) => {
-      const tut = getTutorialById(tutorialId);
+      const tut = getRawTutorialById(tutorialId);
       if (!tut || !canAccessTutorial(tutorialId)) return;
 
       setActiveTutorialId(tutorialId);
@@ -263,6 +360,7 @@ export function TutorialProvider({
           : 0;
       setCurrentStepIndex(safeIndex);
       setLifecycleState("navigating");
+      refreshLiveValues();
 
       // Check if first step requires route navigation
       const firstStep = tut.steps[safeIndex];
@@ -278,7 +376,7 @@ export function TutorialProvider({
       );
       setProgress(updated);
     },
-    [userId, onNavigate, activeScope, canAccessTutorial],
+    [userId, canAccessTutorial, refreshLiveValues],
   );
 
   const nextStep = useCallback(() => {
@@ -402,6 +500,8 @@ export function TutorialProvider({
     lifecycleState,
     canAccessTutorial,
     storageUnavailable: Boolean(userId && isTutorialStorageUnavailable(userId)),
+    liveValues,
+    refreshLiveValues,
     isOpen,
     activeTutorial,
     currentStepIndex,
