@@ -2,9 +2,11 @@
 # Ergon ERP — Private Collective Reception Backend Image (Gunicorn, non-root).
 # NEVER uses Django runserver. Build context is the repository root.
 
-FROM python:3.14-slim
+ARG BACKEND_BASE_IMAGE=python:3.14-slim
+FROM ${BACKEND_BASE_IMAGE}
 
 ARG ERGON_GIT_SHA=unknown
+ARG SKIP_SYSTEM_INSTALL=0
 LABEL com.ergon.collective_uat.role="backend" \
       com.ergon.collective_uat.git_sha="${ERGON_GIT_SHA}"
 
@@ -14,36 +16,40 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
-        libpango-1.0-0 \
-        libpangocairo-1.0-0 \
-        libgdk-pixbuf-2.0-0 \
-        libcairo2 \
-        libffi-dev \
-        libglib2.0-0 \
-        shared-mime-info \
-    && rm -rf /var/lib/apt/lists/* \
-    && groupadd --gid 10001 ergon \
-    && useradd --uid 10001 --gid 10001 --shell /usr/sbin/nologin --create-home ergon
+RUN if [ "${SKIP_SYSTEM_INSTALL}" != "1" ]; then \
+        apt-get update \
+        && apt-get install -y --no-install-recommends \
+            libpango-1.0-0 \
+            libpangocairo-1.0-0 \
+            libgdk-pixbuf-2.0-0 \
+            libcairo2 \
+            libffi-dev \
+            libglib2.0-0 \
+            shared-mime-info \
+        && rm -rf /var/lib/apt/lists/*; \
+    fi \
+    && (getent group 10001 >/dev/null || groupadd --gid 10001 ergon) \
+    && (id -u 10001 >/dev/null 2>&1 || useradd --uid 10001 --gid 10001 --shell /usr/sbin/nologin --create-home ergon)
 
 COPY pyproject.toml /app/
 COPY backend/config/ /app/backend/config/
 
 RUN --mount=type=cache,target=/root/.cache/pip \
-    python -m pip install --upgrade pip \
-    && python -m pip install .
+    if [ "${SKIP_SYSTEM_INSTALL}" != "1" ]; then \
+        python -m pip install --upgrade pip \
+        && python -m pip install .; \
+    fi
 
 COPY backend/ /app/backend/
 COPY deploy/collective-uat/seed_collective.py /app/deploy/collective-uat/seed_collective.py
 
 RUN printf '%s\n' "${ERGON_GIT_SHA}" >/app/BUILD_SHA \
     && mkdir -p /var/lib/ergon/media /var/lib/ergon/staticfiles \
-    && chown -R ergon:ergon /app /var/lib/ergon \
+    && chown -R 10001:10001 /app /var/lib/ergon \
     && chmod 700 /var/lib/ergon/media \
     && chmod 644 /app/BUILD_SHA
 
-USER ergon
+USER 10001:10001
 
 EXPOSE 8000
 

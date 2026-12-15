@@ -67,6 +67,8 @@ services:
       dockerfile: deploy/collective-uat/Dockerfile.backend
       args:
         ERGON_GIT_SHA: ${ERGON_COLLECTIVE_GIT_SHA:-unknown}
+        BACKEND_BASE_IMAGE: ${ERGON_COLLECTIVE_BACKEND_BASE_IMAGE:-python:3.14-slim}
+        SKIP_SYSTEM_INSTALL: ${ERGON_COLLECTIVE_SKIP_SYSTEM_INSTALL:-0}
     environment:
       ERGON_COLLECTIVE_ISOLATED: "1"
       DJANGO_SETTINGS_MODULE: config.settings
@@ -115,6 +117,8 @@ services:
       dockerfile: deploy/collective-uat/Dockerfile.backend
       args:
         ERGON_GIT_SHA: ${ERGON_COLLECTIVE_GIT_SHA:-unknown}
+        BACKEND_BASE_IMAGE: ${ERGON_COLLECTIVE_BACKEND_BASE_IMAGE:-python:3.14-slim}
+        SKIP_SYSTEM_INSTALL: ${ERGON_COLLECTIVE_SKIP_SYSTEM_INSTALL:-0}
     environment:
       ERGON_COLLECTIVE_ISOLATED: "1"
       DJANGO_SETTINGS_MODULE: config.settings
@@ -202,7 +206,7 @@ services:
     networks: [collective_internal]
 
   caddy:
-    image: caddy:2.10-alpine
+    image: caddy:${ERGON_COLLECTIVE_CADDY_TAG:-2.10-alpine}
     environment:
       COLLECTIVE_FQDN: ${COLLECTIVE_FQDN:-recette.ergon.lan}
       COLLECTIVE_ALLOWED_CIDRS: ${COLLECTIVE_ALLOWED_CIDRS:-127.0.0.1/32 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10}
