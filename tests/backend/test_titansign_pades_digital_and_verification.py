@@ -185,7 +185,12 @@ def test_pades_bb_seal_and_11_dimension_verification_report_happy_and_negative_c
             {"role": "client", "identification_level": "counter_operator_verified_reference"},
         ],
         trust_roots_pem=(pki.ca_cert_pem,),
-        is_test_pki=True,
+        seal_metadata={
+            "profile": "PAdES-B-B",
+            "field_name": sealed.field_name,
+            "cert_sha256": sealed.metadata.cert_sha256,
+            "is_test_pki": True,
+        },
     )
     assert report_ok["pdf_integrity"]["status"] == "pass"
     assert report_ok["digital_signature_presence"]["present"] is True
@@ -210,8 +215,9 @@ def test_pades_bb_seal_and_11_dimension_verification_report_happy_and_negative_c
         expected_signed_pdf_sha256=sealed.signed_pdf_sha256,
         signed_pdf_bytes=sealed.signed_pdf_bytes,
         trust_roots_pem=None,
-        is_test_pki=True,
     )
+    assert report_no_root["digital_signature_presence"]["profile"] == "unknown"
+    assert report_no_root["trust_chain"]["is_test_or_lab_pki"] is None
     assert report_no_root["cryptographic_validity"]["status"] == "valid"
     assert report_no_root["trust_chain"]["status"] == "no_trust_root_configured"
     assert report_no_root["trust_chain"]["trusted_by_configured_root"] is False
@@ -225,7 +231,6 @@ def test_pades_bb_seal_and_11_dimension_verification_report_happy_and_negative_c
         expected_signed_pdf_sha256=sealed.signed_pdf_sha256,
         signed_pdf_bytes=sealed.signed_pdf_bytes,
         trust_roots_pem=(other_pki.ca_cert_pem,),
-        is_test_pki=True,
     )
     assert report_wrong_root["trust_chain"]["status"] == "untrusted_chain"
     assert report_wrong_root["trust_chain"]["trusted_by_configured_root"] is False
@@ -242,7 +247,6 @@ def test_pades_bb_seal_and_11_dimension_verification_report_happy_and_negative_c
         expected_signed_pdf_sha256=sealed.signed_pdf_sha256,
         signed_pdf_bytes=bytes(tampered),
         trust_roots_pem=(pki.ca_cert_pem,),
-        is_test_pki=True,
     )
     assert report_tampered["pdf_integrity"]["status"] == "fail"
     assert report_tampered["cryptographic_validity"]["status"] == "tampered_after_signing"
@@ -264,7 +268,6 @@ def test_pades_bb_seal_and_11_dimension_verification_report_happy_and_negative_c
         expected_signed_pdf_sha256=sha256(trailing).hexdigest(),
         signed_pdf_bytes=trailing,
         trust_roots_pem=(pki.ca_cert_pem,),
-        is_test_pki=True,
     )
     assert report_trailing["final_revision_coverage"]["covers_whole_document"] is False
     assert report_trailing["final_revision_coverage"]["status"] == "modified_or_partial_coverage"
@@ -402,7 +405,7 @@ settings.ALLOWED_HOSTS = ["testserver", "localhost", "127.0.0.1"]
 settings.DATABASES["default"].update(
     {
         "ENGINE": "django.db.backends.postgresql",
-        "NAME": "titansign_ci_schema",
+        "NAME": os.environ["TITANSIGN_PADES_TEST_DB"],
         "USER": "titansign_ci",
         "PASSWORD": os.environ.get("POSTGRES_PASSWORD", "titansign_ci"),
         "HOST": "localhost",
@@ -659,11 +662,29 @@ finally:
     with connection.cursor() as cur:
         cur.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
 """
-    res = subprocess.run(
-        [sys.executable, "-c", script],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    import psycopg
+    from psycopg import sql
+
+    db_name = "titansign_ci_pades_" + uuid4().hex
+    with psycopg.connect(
+        dbname="titansign_ci_schema",
+        user="titansign_ci",
+        password=os.environ.get("POSTGRES_PASSWORD", "titansign_ci"),
+        host="localhost",
+        port=int(port),
+        autocommit=True,
+    ) as admin:
+        admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(db_name)))
+        try:
+            res = subprocess.run(
+                [sys.executable, "-c", script],
+                env={**os.environ, "TITANSIGN_PADES_TEST_DB": db_name},
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=600,
+            )
+        finally:
+            admin.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(db_name)))
     assert res.returncode == 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     assert "PADES_E2E_PG_TITAN_HAHITANTSOA_RBAC_OFF_OK" in res.stdout

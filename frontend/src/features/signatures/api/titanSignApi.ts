@@ -125,7 +125,7 @@ export interface VerificationReportCertificateIdentity {
   not_after_utc: string | null;
   is_self_signed: boolean;
   seal_scope: string;
-  is_test_or_lab_pki: boolean;
+  is_test_or_lab_pki: boolean | null;
 }
 
 export interface VerificationReport {
@@ -163,7 +163,7 @@ export interface VerificationReport {
     status: string;
     trust_roots_configured: boolean;
     trusted_by_configured_root: boolean;
-    is_test_or_lab_pki: boolean;
+    is_test_or_lab_pki: boolean | null;
   };
   time_validity: {
     status: string;

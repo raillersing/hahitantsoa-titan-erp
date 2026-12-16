@@ -24,7 +24,6 @@ from hashlib import sha256
 from typing import Any
 from uuid import UUID
 
-from apps.signatures.config import is_pades_test_pki
 from apps.signatures.pdf_limits import has_basic_pdf_envelope
 from apps.signatures.trust.pyhanko_verifier import (
     PyHankoSignatureDetail,
@@ -41,7 +40,7 @@ def _iso_or_none(dt: datetime | None) -> str | None:
 
 
 def _serialize_signature_detail(
-    detail: PyHankoSignatureDetail, *, is_test_pki: bool
+    detail: PyHankoSignatureDetail, *, is_test_pki: bool | None, seal_scope: str
 ) -> dict[str, Any]:
     return {
         "field_name": detail.field_name,
@@ -59,7 +58,7 @@ def _serialize_signature_detail(
             "not_before_utc": _iso_or_none(detail.cert_not_before_utc),
             "not_after_utc": _iso_or_none(detail.cert_not_after_utc),
             "is_self_signed": detail.is_self_signed,
-            "seal_scope": "organizational_seal",
+            "seal_scope": seal_scope,
             "is_test_or_lab_pki": is_test_pki,
         },
         "trust_chain_status": detail.trust_chain_status,
@@ -91,10 +90,9 @@ def build_independent_verification_report(
     signature_mode: str = "internal_visual",
     participants_evidence: list[dict[str, Any]] | None = None,
     trust_roots_pem: tuple[bytes, ...] | None = None,
-    is_test_pki: bool | None = None,
+    seal_metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build a complete, honest, multi-dimensional verification report."""
-    test_pki_flag = is_pades_test_pki() if is_test_pki is None else bool(is_test_pki)
     actual_sha256 = (
         sha256(signed_pdf_bytes).hexdigest() if isinstance(signed_pdf_bytes, bytes) else ""
     )
@@ -111,6 +109,23 @@ def build_independent_verification_report(
     )
     sig_present = pyhanko_res.signature_count > 0
     primary = pyhanko_res.signatures[0] if pyhanko_res.signatures else None
+    verified_seal = (
+        seal_metadata is not None
+        and pdf_integrity_ok
+        and pyhanko_res.signature_count == 1
+        and primary is not None
+        and primary.intact
+        and primary.valid
+        and primary.covers_whole_document
+        and seal_metadata.get("profile") == "PAdES-B-B"
+        and seal_metadata.get("field_name") == primary.field_name
+        and bool(primary.cert_sha256)
+        and seal_metadata.get("cert_sha256") == primary.cert_sha256
+    )
+    test_pki_flag = seal_metadata.get("is_test_pki") if verified_seal and seal_metadata else None
+    if not isinstance(test_pki_flag, bool):
+        test_pki_flag = None
+    seal_scope = "organizational_seal" if verified_seal else "unknown"
 
     if not sig_present:
         final_rev_status = "not_applicable"
@@ -140,9 +155,9 @@ def build_independent_verification_report(
             if (primary.tsa_present and primary.tsa_valid)
             else ("invalid" if primary.tsa_present else "not_present")
         )
-        cert_identity = _serialize_signature_detail(primary, is_test_pki=test_pki_flag)[
-            "certificate_identity"
-        ]
+        cert_identity = _serialize_signature_detail(
+            primary, is_test_pki=test_pki_flag, seal_scope=seal_scope
+        )["certificate_identity"]
 
     disclaimers = [
         (
@@ -195,7 +210,7 @@ def build_independent_verification_report(
         "digital_signature_presence": {
             "present": sig_present,
             "signature_count": pyhanko_res.signature_count,
-            "profile": "PAdES-B-B" if sig_present else "none",
+            "profile": ("PAdES-B-B" if verified_seal else "unknown") if sig_present else "none",
             "overall_offline_pades_status": "verified"
             if pyhanko_res.verified
             else pyhanko_res.reason,
@@ -241,7 +256,7 @@ def build_independent_verification_report(
             "identification_levels": identification_levels,
         },
         "signatures": [
-            _serialize_signature_detail(s, is_test_pki=test_pki_flag)
+            _serialize_signature_detail(s, is_test_pki=test_pki_flag, seal_scope=seal_scope)
             for s in pyhanko_res.signatures
         ],
         "identification_limits": (

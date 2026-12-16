@@ -89,7 +89,7 @@ export function VerificationReportPanel({ report, onClose }: VerificationReportP
           </dt>
           <dd>
             {report.digital_signature_presence.present
-              ? `Présente (${report.digital_signature_presence.signature_count}, profil ${report.digital_signature_presence.profile})`
+              ? `Présente (${report.digital_signature_presence.signature_count}, profil ${report.digital_signature_presence.profile === "unknown" ? "indéterminé" : report.digital_signature_presence.profile})`
               : 'Aucune signature cryptographique embarquée (signature visuelle électronique seule)'}
           </dd>
         </div>
@@ -113,11 +113,13 @@ export function VerificationReportPanel({ report, onClose }: VerificationReportP
                 <strong>
                   {report.certificate_identity.seal_scope === 'organizational_seal'
                     ? 'Scellement organisationnel serveur'
-                    : report.certificate_identity.seal_scope}
+                    : "Portée indéterminée"}
                 </strong>{' '}
                 {report.certificate_identity.is_test_or_lab_pki
                   ? '(Certificat de test / labo)'
-                  : '(PKI configurée)'}
+                  : report.certificate_identity.is_test_or_lab_pki === false
+                    ? '(PKI hors laboratoire déclarée)'
+                    : '(Provenance PKI indéterminée)'}
               </>
             ) : (
               'Aucun certificat embarqué'
