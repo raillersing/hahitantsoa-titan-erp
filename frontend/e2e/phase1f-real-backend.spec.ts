@@ -15,6 +15,11 @@ type RuntimeEvidence = {
   apiResponses: Array<{ url: string; status: number; request: Request }>;
 };
 
+function isSessionBootstrapRead(url: URL) {
+  return (url.pathname === '/api/v1/notifications/' && url.search === '?unread_only=true')
+    || (url.pathname === '/api/v1/hahitantsoa/commercial-terms/' && url.search === '');
+}
+
 function collectRuntimeEvidence(page: Page): RuntimeEvidence {
   let notificationReadSequence = 0;
   const requests = new Map<Request, { order: number; sequence: number }>();
@@ -37,8 +42,7 @@ function collectRuntimeEvidence(page: Page): RuntimeEvidence {
             && response.status >= 200 && response.status < 300)) return false;
         const observed = requests.get(request);
         if (request.method() !== 'GET'
-          || url.pathname !== '/api/v1/notifications/'
-          || url.search !== '?unread_only=true'
+          || !isSessionBootstrapRead(url)
           || request.failure()?.errorText !== 'net::ERR_ABORTED'
           || !observed) return true;
         // StrictMode may cancel the first mount's read. Only a later completed
@@ -74,7 +78,7 @@ function collectRuntimeEvidence(page: Page): RuntimeEvidence {
       evidence.apiResponses.push({ url: response.url(), status: response.status(), request: response.request() });
       const url = new URL(response.url());
       if (response.status() === 200 && response.request().method() === 'GET'
-        && url.pathname === '/api/v1/notifications/' && url.search === '?unread_only=true') {
+        && isSessionBootstrapRead(url)) {
         void response.finished().then((error) => {
           if (error === null) completedRequests.add(response.request());
         }).catch(() => { /* Teardown cannot establish successful completion. */ });
@@ -93,19 +97,22 @@ function statusesFor(evidence: RuntimeEvidence, path: string) {
     .map((response) => response.status);
 }
 
-// AppShell aborts this background read on reload or session teardown. Complete
-// the read before intentionally triggering those transitions, keeping genuine
+// AppShell and the tutorial provider can abort bootstrap reads on teardown. Complete
+// both reads before intentionally triggering those transitions, keeping genuine
 // transport failures visible to collectRuntimeEvidence.
-async function waitForUnreadNotifications(page: Page, evidence: RuntimeEvidence) {
+async function waitForSessionBootstrapReads(page: Page, evidence: RuntimeEvidence) {
   evidence.beginNotificationRead();
-  const response = await page.waitForResponse((response) => {
-    const url = new URL(response.url());
-    return response.request().method() === 'GET'
-      && url.pathname === '/api/v1/notifications/'
-      && url.searchParams.get('unread_only') === 'true';
-  });
-  expect(response.status()).toBe(200);
-  expect(await response.finished()).toBeNull();
+  await Promise.all([
+    '/api/v1/notifications/?unread_only=true',
+    '/api/v1/hahitantsoa/commercial-terms/',
+  ].map(async (expectedPath) => {
+    const response = await page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return response.request().method() === 'GET' && url.pathname + url.search === expectedPath;
+    });
+    expect(response.status()).toBe(200);
+    expect(await response.finished()).toBeNull();
+  }));
 }
 
 async function login(page: Page, evidence: RuntimeEvidence) {
@@ -113,7 +120,7 @@ async function login(page: Page, evidence: RuntimeEvidence) {
   await expect(page.getByRole('heading', { name: 'Connexion opérateur' })).toBeVisible();
   await page.getByRole('textbox', { name: 'Nom d’utilisateur' }).fill(username);
   await page.getByLabel('Mot de passe', { exact: true }).fill(password);
-  const notificationsLoaded = waitForUnreadNotifications(page, evidence);
+  const notificationsLoaded = waitForSessionBootstrapReads(page, evidence);
   await page.getByRole('button', { name: 'Se connecter' }).click();
   await expect(page.getByRole('heading', { name: 'Documents', exact: true })).toBeVisible({ timeout: 15_000 });
   await notificationsLoaded;
@@ -128,7 +135,7 @@ test('recette réelle: session, rechargement, déconnexion et réseau applicatif
   expect(statusesFor(evidence, '/api/v1/auth/login/')).toEqual(expect.arrayContaining([200]));
   expect(statusesFor(evidence, '/api/v1/auth/session/').every((status) => status >= 200 && status < 300)).toBe(true);
 
-  const notificationsReloaded = waitForUnreadNotifications(page, evidence);
+  const notificationsReloaded = waitForSessionBootstrapReads(page, evidence);
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Documents', exact: true })).toBeVisible({ timeout: 15_000 });
   await notificationsReloaded;
@@ -156,7 +163,7 @@ test('recette réelle: expiration de session redirige sans fallback métier', as
   await page.goto('/#profile');
   await page.getByRole('textbox', { name: 'Nom d’utilisateur' }).fill(username);
   await page.getByLabel('Mot de passe', { exact: true }).fill(password);
-  const notificationsLoaded = waitForUnreadNotifications(page, evidence);
+  const notificationsLoaded = waitForSessionBootstrapReads(page, evidence);
   await page.getByRole('button', { name: 'Se connecter' }).click();
   await expect(page.getByRole('heading', { name: 'Profil utilisateur', level: 1 })).toBeVisible({ timeout: 15_000 });
   await notificationsLoaded;
@@ -184,6 +191,8 @@ test('recette réelle: expiration de session redirige sans fallback métier', as
 // The session scenarios above continue to use the real authenticated backend.
 for (const scenario of [
   { method: 'GET', name: 'annulation remplacée', path: '/api/v1/notifications/?unread_only=true', error: 'aborted', replace: true, nextSequence: false, successFirst: false, status: 200, failures: 0 },
+  { method: 'GET', name: 'conditions commerciales annulées puis relues', path: '/api/v1/hahitantsoa/commercial-terms/', error: 'aborted', replace: true, nextSequence: false, successFirst: false, status: 200, failures: 0 },
+  { method: 'GET', name: 'conditions commerciales sans remplacement', path: '/api/v1/hahitantsoa/commercial-terms/', error: 'aborted', replace: false, nextSequence: false, successFirst: false, status: 200, failures: 1 },
   { method: 'GET', name: 'panne réseau remplacée', path: '/api/v1/notifications/?unread_only=true', error: 'failed', replace: true, nextSequence: false, successFirst: false, status: 200, failures: 1 },
   { method: 'GET', name: 'autre lecture annulée', path: '/api/v1/auth/session/', error: 'aborted', replace: true, nextSequence: false, successFirst: false, status: 200, failures: 1 },
   { method: 'GET', name: 'annulation sans remplacement', path: '/api/v1/notifications/?unread_only=true', error: 'aborted', replace: false, nextSequence: false, successFirst: false, status: 200, failures: 1 },
