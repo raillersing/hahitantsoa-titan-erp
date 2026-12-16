@@ -74,7 +74,7 @@ def install_remote_signing_tables(apps, schema_editor):
     schema = settings.TITANSIGN_SCHEMA
     inv_table = f'"{schema}"."titansign_remote_invitation"'
     for stmt in invitation_schema_statements(schema):
-        schema_editor.execute(stmt)
+        schema_editor.execute(stmt, params=None)
     schema_editor.execute(
         f"ALTER TABLE {inv_table} ENABLE ALWAYS TRIGGER ts_remote_invitation_update"
     )
@@ -82,9 +82,9 @@ def install_remote_signing_tables(apps, schema_editor):
         f"ALTER TABLE {inv_table} ENABLE ALWAYS TRIGGER ts_remote_invitation_removal"
     )
     for stmt in attempt_schema_statements(schema):
-        schema_editor.execute(stmt)
+        schema_editor.execute(stmt, params=None)
     for stmt in remote_otp_schema_statements(schema):
-        schema_editor.execute(stmt)
+        schema_editor.execute(stmt, params=None)
 
 
 class Migration(migrations.Migration):
