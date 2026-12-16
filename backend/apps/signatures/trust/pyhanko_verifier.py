@@ -92,20 +92,12 @@ def _extract_detail(
     bottom_line = bool(getattr(status, "bottom_line", False)) if has_trust_roots else False
 
     coverage = getattr(status, "coverage", None)
-    covers_whole_document = False
-    if coverage is not None:
-        cov_name = getattr(coverage, "name", str(coverage)).upper()
-        covers_whole_document = cov_name in {"ENTIRE_FILE", "ENTIRE_SIGNED_DATA"}
-    elif intact and getattr(status, "modification_level", None) is not None:
-        mod_name = getattr(status.modification_level, "name", "").upper()
-        covers_whole_document = mod_name == "NONE"
+    covers_whole_document = intact and getattr(coverage, "name", None) == "ENTIRE_FILE"
 
     mod_lvl = getattr(status, "modification_level", None)
     modification_level = (
         getattr(mod_lvl, "name", str(mod_lvl)).lower() if mod_lvl is not None else "unknown"
     )
-    if not intact:
-        covers_whole_document = False
 
     signing_cert = getattr(status, "signing_cert", None)
     subject: str | None = None

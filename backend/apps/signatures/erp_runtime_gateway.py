@@ -220,6 +220,7 @@ def build_default_erp_policies(
             version=1,
             consent_version="v1",
             ttl_seconds=7 * 24 * 3600,
+            pades_seal_required=is_pades_seal_required(),
             ordered_roles=(
                 SignatureRoleRule(role="operator", allowed_methods=allowed_methods),
                 SignatureRoleRule(role="client", allowed_methods=allowed_methods),

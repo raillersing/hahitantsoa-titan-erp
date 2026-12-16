@@ -27,6 +27,7 @@ class SignaturePolicySnapshot:
     ttl_seconds: int
     ordered_roles: tuple[SignatureRoleRule, ...]
     fields: tuple[SignatureField, ...]
+    pades_seal_required: bool = False
 
 
 def _valid_identifier(value: object) -> bool:
@@ -37,6 +38,8 @@ def validate_policy_snapshot(
     policy: SignaturePolicySnapshot, *, page_count: int
 ) -> SignaturePolicySnapshot:
     """Check a frozen candidate policy against the exact document page count."""
+    if type(policy.pades_seal_required) is not bool:
+        raise SignaturePolicyError("Invalid PDF sealing policy.")
     if not _valid_identifier(policy.policy_key):
         raise SignaturePolicyError("Invalid policy key.")
     if type(policy.version) is not int or policy.version < 1:

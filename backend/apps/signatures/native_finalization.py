@@ -33,7 +33,6 @@ from django.utils import timezone
 
 from apps.documents.revision_integrity import ArtifactFingerprint
 from apps.signatures.challenge import ChallengeScope
-from apps.signatures.config import is_pades_seal_required
 from apps.signatures.consent import ConsentAcceptance, consent_fingerprint
 from apps.signatures.erp_sync_adapter import (
     PrivatePDFStore,
@@ -470,7 +469,6 @@ def finalize_native_signature_request(
     resolve_provenance: Callable[..., UUID | None] | None = None,
     apply_amendment_service: Callable[..., None] | None = None,
     signer_provider: PDFSignerProvider | None = None,
-    pades_seal_required: bool | None = None,
     using: str = "default",
 ) -> NativeFinalizationResult:
     """Atomically finalize a complete internal visual signature request and project to ERP-SYNC.
@@ -755,13 +753,10 @@ def finalize_native_signature_request(
         )
 
         # LOT D/E: Optional or policy-required PAdES B-B organizational cryptographic seal.
-        seal_required = (
-            is_pades_seal_required() if pades_seal_required is None else bool(pades_seal_required)
-        )
-        active_signer = (
-            signer_provider if signer_provider is not None else build_runtime_pdf_signer_provider()
-        )
-        if seal_required and active_signer is None:
+        active_signer = None
+        if policy.pades_seal_required:
+            active_signer = signer_provider or build_runtime_pdf_signer_provider()
+        if policy.pades_seal_required and active_signer is None:
             raise SignatureLifecycleError("signature_pades_signer_unavailable")
 
         pades_seal_applied = False

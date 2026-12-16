@@ -1520,6 +1520,15 @@ class DjangoCommercialSignatureGateway:
             if compare_digest(observed_sha, doc.pdf_content_checksum):
                 raise SignatureLifecycleError("signature_pdf_readback_invalid")
 
+            if decision == "approved":
+                from apps.signatures.policy_repository import load_request_policy
+
+                frozen_policy, _ = load_request_policy(
+                    tenant_id=self._tenant_id, request_id=request_id, using=self._using
+                )
+                if frozen_policy.pades_seal_required:
+                    raise SignatureLifecycleError("signature_pades_paper_seal_unavailable")
+
             finalized = finalize_paper_scan_review_pg(
                 schema=self._schema,
                 tenant_id=self._tenant_id,
