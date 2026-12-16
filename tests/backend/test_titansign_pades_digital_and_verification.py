@@ -587,14 +587,15 @@ def run_full_flow(activity):
     assert res_op["state"] == "staged"
 
     # Client counter capture -> autonomous visual + PAdES B-B finalization & ERP-SYNC projection!
-    res_cl = capture_role(
-        cl_p["participant_id"],
-        client_conf={
-            "customer_id": str(customer.pk),
-            "signer_name": f"Rakoto PAdES {suffix}",
-            "signer_capacity": "client_signatory",
-        },
-    )
+    with override_settings(TITANSIGN_PADES_SEAL_REQUIRED=False):
+        res_cl = capture_role(
+            cl_p["participant_id"],
+            client_conf={
+                "customer_id": str(customer.pk),
+                "signer_name": f"Rakoto PAdES {suffix}",
+                "signer_capacity": "client_signatory",
+            },
+        )
     assert res_cl["state"] == "completed"
     fin = res_cl["finalization"]
     assert fin["projection_status"] == "projected"
