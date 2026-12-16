@@ -196,6 +196,7 @@ def test_config_flags_off_by_default_and_restricted_capabilities_hard_locked():
             "pades_seal_enabled": False,
             "pades_seal_required": False,
             "pades_is_test_pki": True,
+            "remote_signing_enabled": False,
             "physical_wacom_enabled": False,
             "external_provider_enabled": False,
             "experimental_biometrics_enabled": False,
