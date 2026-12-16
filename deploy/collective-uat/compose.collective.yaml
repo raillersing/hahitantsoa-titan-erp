@@ -61,6 +61,7 @@ services:
     networks: [collective_internal]
 
   migrate:
+    user: "0:0"
     image: ergon_collective_backend:${ERGON_COLLECTIVE_GIT_SHA:-local}
     build:
       context: ../..
@@ -95,7 +96,12 @@ services:
     command:
       - sh
       - -c
-      - python /app/deploy/collective-uat/seed_collective.py --mode migrate && python backend/manage.py collectstatic --noinput
+      - >-
+        install -d -m 0700 -o 10001 -g 10001 /var/lib/ergon/media &&
+        install -d -m 0755 -o 10001 -g 10001 /var/lib/ergon/staticfiles &&
+        exec setpriv --reuid=10001 --regid=10001 --clear-groups
+        sh -c 'python /app/deploy/collective-uat/seed_collective.py --mode migrate &&
+        python backend/manage.py collectstatic --noinput'
     depends_on:
       db:
         condition: service_healthy

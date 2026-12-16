@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Private collective reception bootstrap, runtime verification, restore verification, and tester creation.
+"""Bootstrap and verification for private collective reception.
 
 Strictly reserved for isolated collective reception databases:
 - `ergon_collective_uat` for `migrate`, `seed-initial`, `verify-runtime`, `add-tester`.
@@ -61,7 +61,8 @@ def _require_collective_guard(*, allow_verify_db: bool = False) -> None:
     if allow_verify_db:
         if not db_name.startswith("ergon_collective_verify_"):
             raise SystemExit(
-                f"ERROR: verify-restore MUST run ONLY against temporary DB 'ergon_collective_verify_*' (got {db_name!r})."
+                "ERROR: expected a temporary ergon_collective_verify_* database. "
+                f"Current database: {db_name!r}."
             )
         return
     if db_name != "ergon_collective_uat":
@@ -83,9 +84,7 @@ def _ensure_public_grants(connection, app_role: str) -> None:
         cur.execute(
             f'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO "{role}"'
         )
-        cur.execute(
-            f'GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO "{role}"'
-        )
+        cur.execute(f'GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO "{role}"')
 
 
 def _run_migrations() -> None:
@@ -274,9 +273,7 @@ def _add_tester(
     User = get_user_model()
     with transaction.atomic():
         if User.objects.filter(username=username).exists():
-            raise SystemExit(
-                f"ERROR: le compte '{username}' existe déjà (refus d'écrasement)."
-            )
+            raise SystemExit(f"ERROR: le compte '{username}' existe déjà (refus d'écrasement).")
         user = User.objects.create_user(
             username=username,
             email=email or f"{username}@recette.ergon.lan",
@@ -380,29 +377,28 @@ def _verify_restore(restored_media_dir: Path) -> None:
         for (rel_path,) in cur.fetchall():
             checked_refs += 1
             candidate = (restored_media_dir / str(rel_path).lstrip("/")).resolve()
-            if (
-                restored_media_dir.resolve() not in candidate.parents
-                or not candidate.is_file()
-            ):
+            if restored_media_dir.resolve() not in candidate.parents or not candidate.is_file():
                 missing_media.append(str(rel_path))
 
         cur.execute(
-            "SELECT file FROM documents_uploadedattachment "
+            "SELECT file, sha256 FROM documents_uploadedattachment "
             "WHERE file IS NOT NULL AND file <> ''"
         )
-        for (rel_path,) in cur.fetchall():
+        for rel_path, expected_sha in cur.fetchall():
             checked_refs += 1
             candidate = (restored_media_dir / str(rel_path).lstrip("/")).resolve()
-            if (
-                restored_media_dir.resolve() not in candidate.parents
-                or not candidate.is_file()
-            ):
+            if restored_media_dir.resolve() not in candidate.parents or not candidate.is_file():
                 missing_media.append(str(rel_path))
+            elif expected_sha:
+                with candidate.open("rb") as restored:
+                    actual_sha = hashlib.file_digest(restored, "sha256").hexdigest()
+                if actual_sha != expected_sha:
+                    raise SystemExit(
+                        "ERROR: restored attachment SHA-256 differs from its database reference."
+                    )
 
         if missing_media:
-            raise SystemExit(
-                f"ERROR: {len(missing_media)} document/attachment reference(s) missing in restored media: {missing_media[:5]}"
-            )
+            raise SystemExit(f"ERROR: {len(missing_media)} references missing from restored media.")
 
         # 2. Controlled Outbox resumption readiness check
         cur.execute(
@@ -506,11 +502,15 @@ def _verify_restore(restored_media_dir: Path) -> None:
         user = User.objects.filter(username=f"recette_{preset_key}", is_active=True).first()
         if user is None or user.is_superuser or user.is_staff:
             raise SystemExit(f"ERROR: invalid or missing restored tester for {preset_key}.")
-        roles = set(UserRoleAssignment.objects.filter(
-            user=user, is_active=True, revoked_at__isnull=True
-        ).values_list("role__slug", flat=True))
+        roles = set(
+            UserRoleAssignment.objects.filter(
+                user=user, is_active=True, revoked_at__isnull=True
+            ).values_list("role__slug", flat=True)
+        )
         groups = set(user.groups.values_list("name", flat=True))
-        if not set(preset["company_roles"]).issubset(roles) or not set(preset["group_roles"]).issubset(groups):
+        if not set(preset["company_roles"]).issubset(roles) or not set(
+            preset["group_roles"]
+        ).issubset(groups):
             raise SystemExit(f"ERROR: restored tester permissions incomplete for {preset_key}.")
         if preset_key == "sans_role" and (roles or groups or user.user_permissions.exists()):
             raise SystemExit("ERROR: recette_sans_role gained unexpected permissions on restore.")
