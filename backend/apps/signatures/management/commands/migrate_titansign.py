@@ -37,14 +37,16 @@ def _validated_identifier(value: str, *, label: str) -> str:
     return value
 
 
-def build_titansign_runtime_grants(schema: str, runtime_role: str) -> tuple[str, ...]:
+def build_titansign_runtime_grants(
+    schema: str, runtime_role: str, *, include_remote_signing: bool = False
+) -> tuple[str, ...]:
     """Combine evidence, operational, and workflow least-privilege grants."""
     s = _validated_identifier(schema, label="schema")
     r = _validated_identifier(runtime_role, label="runtime role")
     grants = [
         *evidence_runtime_grant_statements(s, r),
         *operational_runtime_grant_statements(
-            s, r, include_paper_scan=True, include_remote_signing=True
+            s, r, include_paper_scan=True, include_remote_signing=include_remote_signing
         ),
     ]
     for table in _WORKFLOW_CORE_TABLES:
@@ -121,6 +123,8 @@ class Command(BaseCommand):
             executor.loader.build_graph()
             target = [("signatures", options["target"])]
             plan = executor.migration_plan(target)
+            if any(backwards for _, backwards in plan):
+                raise CommandError("TitanSign schema migrations are forward-only.")
             if plan:
                 self.stdout.write(
                     f"Applying {len(plan)} TitanSign migration(s) in schema '{schema}'..."
@@ -133,7 +137,12 @@ class Command(BaseCommand):
 
             runtime_role = options["runtime_role"]
             if runtime_role:
-                statements = build_titansign_runtime_grants(schema, runtime_role)
+                statements = build_titansign_runtime_grants(
+                    schema,
+                    runtime_role,
+                    include_remote_signing=options["target"]
+                    == "0007_remote_invitation_and_attempts",
+                )
                 if options["print_grants"]:
                     for stmt in statements:
                         self.stdout.write(f"{stmt};")
