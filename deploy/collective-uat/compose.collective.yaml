@@ -1,0 +1,244 @@
+# Ergon ERP — Dedicated Private Collective Reception Stack (Non-Production).
+# Strictly isolated from production (separate compose project, DB, Redis,
+# private media volume, secrets, HTTPS port, and Docker networks).
+# NEVER exposes Vite dev server, Django runserver, or /media/.
+
+name: ergon_collective_uat
+
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  db:
+    image: postgres:17.10-bookworm
+    command:
+      - postgres
+      - -c
+      - synchronous_commit=on
+    environment:
+      POSTGRES_DB: ${ERGON_COLLECTIVE_PG_DB:-ergon_collective_uat}
+      POSTGRES_USER: ${ERGON_COLLECTIVE_PG_ADMIN_USER:?admin user required}
+      POSTGRES_PASSWORD: ${ERGON_COLLECTIVE_PG_ADMIN_PASSWORD:?admin password required}
+    volumes:
+      - collective_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+    logging: *default-logging
+    labels:
+      com.ergon.collective_uat.managed: "true"
+      com.ergon.collective_uat.role: "postgres"
+    networks: [collective_internal]
+
+  redis:
+    image: redis:7.4.9-alpine
+    environment:
+      REDIS_PASSWORD: ${ERGON_COLLECTIVE_REDIS_PASSWORD:?redis password required}
+    command:
+      - sh
+      - -c
+      - redis-server --appendonly yes --requirepass "$${REDIS_PASSWORD:?redis password required}"
+    volumes:
+      - collective_redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$${REDIS_PASSWORD}\" redis-cli ping | grep PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+    logging: *default-logging
+    labels:
+      com.ergon.collective_uat.managed: "true"
+      com.ergon.collective_uat.role: "redis"
+    networks: [collective_internal]
+
+  migrate:
+    user: "0:0"
+    image: ergon_collective_backend:${ERGON_COLLECTIVE_GIT_SHA:-local}
+    build:
+      context: ../..
+      dockerfile: deploy/collective-uat/Dockerfile.backend
+      args:
+        ERGON_GIT_SHA: ${ERGON_COLLECTIVE_GIT_SHA:-unknown}
+        BACKEND_BASE_IMAGE: ${ERGON_COLLECTIVE_BACKEND_BASE_IMAGE:-python:3.14-slim}
+        SKIP_SYSTEM_INSTALL: ${ERGON_COLLECTIVE_SKIP_SYSTEM_INSTALL:-0}
+    environment:
+      ERGON_COLLECTIVE_ISOLATED: "1"
+      DJANGO_SETTINGS_MODULE: config.settings
+      DJANGO_DEBUG: "false"
+      DJANGO_SECRET_KEY: ${ERGON_COLLECTIVE_DJANGO_SECRET_KEY:?secret required}
+      DJANGO_ALLOWED_HOSTS: ${COLLECTIVE_FQDN:-recette.ergon.lan},127.0.0.1,localhost
+      POSTGRES_DB: ${ERGON_COLLECTIVE_PG_DB:-ergon_collective_uat}
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: ${ERGON_COLLECTIVE_PG_ADMIN_USER:?admin user required}
+      POSTGRES_PASSWORD: ${ERGON_COLLECTIVE_PG_ADMIN_PASSWORD:?admin password required}
+      ERGON_COLLECTIVE_PG_APP_USER: ${ERGON_COLLECTIVE_PG_APP_USER:-ergon_collective_app}
+      ERGON_COLLECTIVE_PG_APP_PASSWORD: ${ERGON_COLLECTIVE_PG_APP_PASSWORD:?app password required}
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: ${ERGON_COLLECTIVE_REDIS_PASSWORD:?redis password required}
+      DJANGO_MEDIA_ROOT: /var/lib/ergon/media
+      DJANGO_STATIC_ROOT: /var/lib/ergon/staticfiles
+      TITANSIGN_SCHEMA: titansign
+      TITANSIGN_SINGLE_TENANT_ID: ${ERGON_COLLECTIVE_TITANSIGN_TENANT_ID:?tenant id required}
+      TITANSIGN_EVIDENCE_WRAPPING_KEY: ${ERGON_COLLECTIVE_TITANSIGN_WRAPPING_KEY:-}
+      TITANSIGN_EVIDENCE_KEYRING_JSON: ${ERGON_COLLECTIVE_TITANSIGN_KEYRING_JSON:-}
+      TITANSIGN_EVIDENCE_ACTIVE_KEY_REF: ${ERGON_COLLECTIVE_TITANSIGN_ACTIVE_KEY_REF:-}
+    command:
+      - sh
+      - -c
+      - >-
+        install -d -m 0700 -o 10001 -g 10001 /var/lib/ergon/media &&
+        install -d -m 0755 -o 10001 -g 10001 /var/lib/ergon/staticfiles &&
+        exec setpriv --reuid=10001 --regid=10001 --clear-groups
+        sh -c 'python /app/deploy/collective-uat/seed_collective.py --mode migrate &&
+        python backend/manage.py collectstatic --noinput'
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - collective_media_data:/var/lib/ergon/media
+      - collective_static_data:/var/lib/ergon/staticfiles
+    logging: *default-logging
+    labels:
+      com.ergon.collective_uat.managed: "true"
+      com.ergon.collective_uat.role: "migrate"
+    networks: [collective_internal]
+
+  backend:
+    image: ergon_collective_backend:${ERGON_COLLECTIVE_GIT_SHA:-local}
+    build:
+      context: ../..
+      dockerfile: deploy/collective-uat/Dockerfile.backend
+      args:
+        ERGON_GIT_SHA: ${ERGON_COLLECTIVE_GIT_SHA:-unknown}
+        BACKEND_BASE_IMAGE: ${ERGON_COLLECTIVE_BACKEND_BASE_IMAGE:-python:3.14-slim}
+        SKIP_SYSTEM_INSTALL: ${ERGON_COLLECTIVE_SKIP_SYSTEM_INSTALL:-0}
+    environment:
+      ERGON_COLLECTIVE_ISOLATED: "1"
+      DJANGO_SETTINGS_MODULE: config.settings
+      DJANGO_DEBUG: "false"
+      DJANGO_SECRET_KEY: ${ERGON_COLLECTIVE_DJANGO_SECRET_KEY:?secret required}
+      DJANGO_ALLOWED_HOSTS: ${COLLECTIVE_FQDN:-recette.ergon.lan},127.0.0.1,localhost
+      DJANGO_CSRF_TRUSTED_ORIGINS: https://${COLLECTIVE_FQDN:-recette.ergon.lan},https://${COLLECTIVE_FQDN:-recette.ergon.lan}:${COLLECTIVE_HTTPS_PORT:-8443}
+      DJANGO_SECURE_SSL_REDIRECT: "false"
+      DJANGO_SESSION_COOKIE_SECURE: "true"
+      DJANGO_CSRF_COOKIE_SECURE: "true"
+      DJANGO_TRUST_X_FORWARDED_PROTO: "true"
+      POSTGRES_DB: ${ERGON_COLLECTIVE_PG_DB:-ergon_collective_uat}
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      # Runtime uses restricted NOSUPERUSER PostgreSQL role only:
+      POSTGRES_USER: ${ERGON_COLLECTIVE_PG_APP_USER:-ergon_collective_app}
+      POSTGRES_PASSWORD: ${ERGON_COLLECTIVE_PG_APP_PASSWORD:?app password required}
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: ${ERGON_COLLECTIVE_REDIS_PASSWORD:?redis password required}
+      DJANGO_MEDIA_ROOT: /var/lib/ergon/media
+      DJANGO_STATIC_ROOT: /var/lib/ergon/staticfiles
+      DOCUMENT_PDF_GENERATOR_CLASS: apps.documents.pdf.WeasyPrintPDFGenerator
+      # Feature flags — delivery default remains FALSE; reception config may enable internal-only ON:
+      TITANSIGN_SCHEMA: titansign
+      TITANSIGN_SINGLE_TENANT_ID: ${ERGON_COLLECTIVE_TITANSIGN_TENANT_ID:?tenant id required}
+      TITANSIGN_EVIDENCE_WRAPPING_KEY: ${ERGON_COLLECTIVE_TITANSIGN_WRAPPING_KEY:-}
+      TITANSIGN_EVIDENCE_KEYRING_JSON: ${ERGON_COLLECTIVE_TITANSIGN_KEYRING_JSON:-}
+      TITANSIGN_EVIDENCE_ACTIVE_KEY_REF: ${ERGON_COLLECTIVE_TITANSIGN_ACTIVE_KEY_REF:-}
+      TITANSIGN_ENABLED: ${TITANSIGN_ENABLED:-false}
+      TITANSIGN_EMPLOYEE_CAPTURE_ENABLED: ${TITANSIGN_EMPLOYEE_CAPTURE_ENABLED:-false}
+      TITANSIGN_PAPER_SCAN_ENABLED: ${TITANSIGN_PAPER_SCAN_ENABLED:-false}
+      TITANSIGN_OPERATIONAL_FREEZE_ENABLED: ${TITANSIGN_OPERATIONAL_FREEZE_ENABLED:-false}
+      # Hard-locked OFF in collective reception (no physical Wacom, external providers, biometrics, SaaS):
+      TITANSIGN_WACOM_ENABLED: "false"
+      TITANSIGN_EXTERNAL_PROVIDERS_ENABLED: "false"
+      TITANSIGN_BIOMETRICS_ENABLED: "false"
+      TITANSIGN_SAAS_ENABLED: "false"
+      CONTRACT_SCAN_REVIEW_API_ENABLED: "true"
+      CONTRACT_INITIAL_APPLICATION_API_ENABLED: "true"
+      CONTRACT_AMENDMENT_API_ENABLED: "true"
+      # Outbound network/SMTP egress is blocked by `collective_internal` (internal: true).
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    volumes:
+      - collective_media_data:/var/lib/ergon/media
+      - collective_static_data:/var/lib/ergon/staticfiles:ro
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import json, urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8000/healthz/', timeout=2); d = json.loads(r.read().decode()); raise SystemExit(0 if r.status == 200 and d.get('status') == 'ok' else 1)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    restart: unless-stopped
+    logging: *default-logging
+    labels:
+      com.ergon.collective_uat.managed: "true"
+      com.ergon.collective_uat.role: "backend"
+    networks: [collective_internal]
+
+  edge:
+    image: ergon_collective_edge:${ERGON_COLLECTIVE_GIT_SHA:-local}
+    build:
+      context: ../..
+      dockerfile: ${ERGON_COLLECTIVE_EDGE_DOCKERFILE:-deploy/collective-uat/Dockerfile.frontend}
+      args:
+        ERGON_GIT_SHA: ${ERGON_COLLECTIVE_GIT_SHA:-unknown}
+        CADDY_TAG: ${ERGON_COLLECTIVE_CADDY_TAG:-2.10-alpine}
+    environment:
+      COLLECTIVE_FQDN: ${COLLECTIVE_FQDN:-recette.ergon.lan}
+      COLLECTIVE_ALLOWED_CIDRS: ${COLLECTIVE_ALLOWED_CIDRS:-127.0.0.1/32 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10}
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      # Bind to private LAN/VPN IP + dedicated non-production HTTPS port (default loopback for safety)
+      - "${COLLECTIVE_BIND_IP:-127.0.0.1}:${COLLECTIVE_HTTPS_PORT:-8443}:443"
+    volumes:
+      - collective_static_data:/srv/staticfiles:ro
+      - collective_caddy_data:/data
+      - collective_caddy_config:/config
+    restart: unless-stopped
+    logging: *default-logging
+    labels:
+      com.ergon.collective_uat.managed: "true"
+      com.ergon.collective_uat.role: "edge-frontend-https"
+    networks: [collective_edge, collective_internal]
+
+volumes:
+  collective_postgres_data:
+    labels:
+      com.ergon.collective_uat.managed: "true"
+  collective_redis_data:
+    labels:
+      com.ergon.collective_uat.managed: "true"
+  collective_media_data:
+    labels:
+      com.ergon.collective_uat.managed: "true"
+  collective_static_data:
+    labels:
+      com.ergon.collective_uat.managed: "true"
+  collective_caddy_data:
+    labels:
+      com.ergon.collective_uat.managed: "true"
+  collective_caddy_config:
+    labels:
+      com.ergon.collective_uat.managed: "true"
+
+networks:
+  collective_internal:
+    internal: true
+    labels:
+      com.ergon.collective_uat.managed: "true"
+  collective_edge:
+    labels:
+      com.ergon.collective_uat.managed: "true"

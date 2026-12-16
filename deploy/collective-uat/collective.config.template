@@ -1,0 +1,31 @@
+# Ergon ERP — Private Collective Reception Configuration Template (NO REAL SECRETS).
+# Generated outside Git (chmod 0600 inside chmod 0700 directory) by:
+#   bash deploy/collective-uat/ergon-collective.sh init-config
+#
+# NEVER commit a populated secrets file into Git.
+
+# Private LAN / VPN hostname & bind address (never collide with production 80/443)
+COLLECTIVE_FQDN=recette.ergon.lan
+COLLECTIVE_BIND_IP=127.0.0.1
+COLLECTIVE_HTTPS_PORT=8443
+COLLECTIVE_ALLOWED_CIDRS=127.0.0.1/32 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10
+
+# Isolated PostgreSQL & Redis settings (distinct from production)
+ERGON_COLLECTIVE_PG_DB=ergon_collective_uat
+ERGON_COLLECTIVE_PG_ADMIN_USER=ergon_collective_migrator
+ERGON_COLLECTIVE_PG_APP_USER=ergon_collective_app
+
+# Populated with random synthetic reception-only values by init-config (NEVER reuse production secrets):
+ERGON_COLLECTIVE_DJANGO_SECRET_KEY=REPLACE_BY_INIT_CONFIG
+ERGON_COLLECTIVE_PG_ADMIN_PASSWORD=REPLACE_BY_INIT_CONFIG
+ERGON_COLLECTIVE_PG_APP_PASSWORD=REPLACE_BY_INIT_CONFIG
+ERGON_COLLECTIVE_REDIS_PASSWORD=REPLACE_BY_INIT_CONFIG
+ERGON_COLLECTIVE_TITANSIGN_TENANT_ID=REPLACE_BY_INIT_CONFIG
+ERGON_COLLECTIVE_TITANSIGN_WRAPPING_KEY=REPLACE_BY_INIT_CONFIG
+
+# TitanSign flags — OFF by default for initial reception verification;
+# toggled to internal-only ON via `ergon-collective.sh enable-titansign-internal`.
+TITANSIGN_ENABLED=false
+TITANSIGN_EMPLOYEE_CAPTURE_ENABLED=false
+TITANSIGN_PAPER_SCAN_ENABLED=false
+TITANSIGN_OPERATIONAL_FREEZE_ENABLED=false
