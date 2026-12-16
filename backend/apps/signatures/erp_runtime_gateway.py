@@ -37,6 +37,11 @@ from apps.signatures.api_views import (
     VerifiedPDFMetadataDTO,
 )
 from apps.signatures.challenge import ChallengeScope
+from apps.signatures.config import (
+    is_pades_seal_enabled,
+    is_pades_seal_required,
+    is_pades_test_pki,
+)
 from apps.signatures.consent import ConsentAcceptance
 from apps.signatures.employee_authorization import require_employee_operator
 from apps.signatures.employee_capture_http import (
@@ -64,7 +69,13 @@ from apps.signatures.local_keyring import (
 )
 from apps.signatures.policies import SignaturePolicySnapshot, SignatureRoleRule
 from apps.signatures.request_issuance import ParticipantIdentity
+from apps.signatures.saas_protocols import (
+    ErgonStaticPolicyResolver,
+    SingleTenantErgonResolver,
+)
 from apps.signatures.session_issuance import issue_native_session
+from apps.signatures.trust.signer_provider import load_runtime_trust_roots_pem
+from apps.signatures.trust.verification_service import build_independent_verification_report
 
 _SAFE_REL_PATH = re.compile(r"^[A-Za-z0-9._/-]{1,512}$")
 _SIGNABLE_DOCUMENT_TYPES = (
@@ -134,14 +145,7 @@ def _runtime_schema() -> str:
 
 
 def _runtime_tenant_id() -> UUID:
-    raw = getattr(settings, "TITANSIGN_SINGLE_TENANT_ID", "")
-    try:
-        parsed = UUID(raw) if isinstance(raw, str) else raw
-    except ValueError:
-        raise SignatureLifecycleError("signature_erp_sync_provenance_unavailable") from None
-    if not isinstance(parsed, UUID) or not parsed.int:
-        raise SignatureLifecycleError("signature_erp_sync_provenance_unavailable")
-    return parsed
+    return SingleTenantErgonResolver().resolve_tenant_id()
 
 
 @contextmanager
@@ -465,7 +469,7 @@ class LazyERPCommercialSignatureGateway:
     ) -> tuple[str, UUID, DjangoCommercialSignatureGateway]:
         schema = _runtime_schema()
         tenant_id = _runtime_tenant_id()
-        policies = build_default_erp_policies(tenant_id)
+        policies = ErgonStaticPolicyResolver().resolve_policies(tenant_id=tenant_id)
         gw = DjangoCommercialSignatureGateway(
             schema=schema,
             tenant_id=tenant_id,
@@ -762,6 +766,12 @@ class LazyERPCommercialSignatureGateway:
                         "participants": participants_payload,
                         "latest_paper_scan": pending_scan_payload,
                         "history": history,
+                        "pades_policy": {
+                            "seal_enabled": is_pades_seal_enabled(),
+                            "seal_required": is_pades_seal_required(),
+                            "is_test_pki": is_pades_test_pki(),
+                            "profile": "PAdES-B-B",
+                        },
                         "capabilities": {
                             "can_issue": bool(caps.get("canSensitiveWrite")),
                             "can_review_scan": bool(
@@ -769,6 +779,7 @@ class LazyERPCommercialSignatureGateway:
                             ),
                             "can_capture": bool(caps.get("canSensitiveWrite")),
                             "can_finalize": bool(caps.get("canSensitiveWrite")),
+                            "can_verify_report": True,
                         },
                     }
         except DatabaseError:
@@ -893,6 +904,111 @@ class LazyERPCommercialSignatureGateway:
         schema, _, gw = self._build_gateway()
         with _titansign_search_path(schema=schema, using=self._using):
             return gw.verified_pdf_metadata(actor=actor, request_id=request_id)
+
+    def verification_report(self, *, actor: object, request_id: UUID) -> dict[str, object]:
+        """Return the independent 11-dimension PDF & TitanSign verification report (LOT F)."""
+        from apps.audit.models import AuditEvent
+        from apps.signatures.erp_sync_adapter import _load_operational_revision_with_bytes
+        from apps.signatures.models import SignatureRequest
+
+        schema = _runtime_schema()
+        tenant_id = _runtime_tenant_id()
+        with transaction.atomic(using=self._using):
+            with _titansign_search_path(schema=schema, using=self._using):
+                req = (
+                    SignatureRequest.objects.using(self._using)
+                    .filter(pk=request_id, tenant_id=tenant_id)
+                    .first()
+                )
+                if req is None:
+                    raise SignatureLifecycleError("signature_operational_target_invalid")
+                op_rev = _load_operational_revision_with_bytes(
+                    schema=schema,
+                    tenant_id=tenant_id,
+                    revision_id=req.revision_id,
+                    using=self._using,
+                )
+                target = op_rev.target
+                _lock_dossier_orm(
+                    activity=target.activity, dossier_id=target.dossier_id, using=self._using
+                )
+                doc = _lock_document_orm(
+                    activity=target.activity,
+                    dossier_id=target.dossier_id,
+                    document_id=target.document_id,
+                    using=self._using,
+                )
+                # Object-level RBAC BEFORE disclosing any cryptographic or evidence detail
+                _require_private_document_read_actor(actor, document_type=doc.document_type)
+
+                rec_table = f'"{schema}"."titansign_operational_projection_receipt"'
+                outbox_table = f'"{schema}"."titansign_finalization_outbox"'
+                with connections[self._using].cursor() as cursor:
+                    cursor.execute(
+                        f"""
+                        SELECT r.original_pdf_sha256, r.signed_pdf_sha256, r.projection_status,
+                               o.manifest_sha256
+                        FROM {rec_table} r
+                        LEFT JOIN {outbox_table} o ON o.event_id = r.outbox_event_id
+                        WHERE r.tenant_id = %s AND r.request_id = %s
+                        ORDER BY r.created_at DESC
+                        LIMIT 1
+                        """,
+                        [tenant_id, req.pk],
+                    )
+                    rrow = cursor.fetchone()
+                if rrow is None:
+                    raise SignatureLifecycleError("signature_pdf_readback_invalid")
+                orig_sha, expected_signed_sha, projection_status, manifest_sha = rrow
+                _, signed_path = _resolve_erp_pdf_storage_paths(
+                    schema=schema,
+                    tenant_id=tenant_id,
+                    request_id=req.pk,
+                    using=self._using,
+                )
+                try:
+                    signed_bytes = self._pdf_store.read_bytes(signed_path)
+                except FileNotFoundError:
+                    raise SignatureLifecycleError("signature_pdf_readback_invalid") from None
+
+                audit_ev = (
+                    AuditEvent.objects.using(self._using)
+                    .filter(
+                        action="titansign.native_finalization_completed",
+                        target_type="signature_request",
+                        target_id=str(req.pk),
+                    )
+                    .order_by("-created_at")
+                    .first()
+                )
+                audit_meta = (
+                    audit_ev.metadata if audit_ev and isinstance(audit_ev.metadata, dict) else {}
+                )
+                signature_mode = str(audit_meta.get("signature_mode") or "internal_visual")
+                participants_evidence = (
+                    audit_meta.get("participants")
+                    if isinstance(audit_meta.get("participants"), list)
+                    else []
+                )
+                pades_meta = (
+                    audit_meta.get("pades_seal")
+                    if isinstance(audit_meta.get("pades_seal"), dict)
+                    else None
+                )
+                trust_roots = load_runtime_trust_roots_pem()
+                return build_independent_verification_report(
+                    request_id=req.pk,
+                    revision_id=req.revision_id,
+                    original_pdf_sha256=str(orig_sha),
+                    expected_signed_pdf_sha256=str(expected_signed_sha),
+                    signed_pdf_bytes=signed_bytes,
+                    manifest_sha256=str(manifest_sha) if manifest_sha else None,
+                    projection_status=str(projection_status) if projection_status else None,
+                    signature_mode=signature_mode,
+                    participants_evidence=participants_evidence,
+                    trust_roots_pem=trust_roots,
+                    seal_metadata=pades_meta,
+                )
 
     def finalize_request(self, *, actor: object, request_id: UUID) -> FinalizeRequestDTO:
         from apps.signatures.native_finalization import finalize_native_signature_request
