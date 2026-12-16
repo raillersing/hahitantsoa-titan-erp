@@ -86,6 +86,10 @@ from apps.signatures.trust.signer_provider import (
 _NATIVE_FINALIZATION_OUTBOX_NS = UUID("6f8d04ab-f5c9-4e1a-a2a5-549c2427d031")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 CLIENT_IDENTIFICATION_LEVEL = "counter_operator_verified_reference"
+REMOTE_CLIENT_IDENTIFICATION_LEVEL = "remote_invitation_otp_verified"
+ALLOWED_CLIENT_IDENTIFICATION_LEVELS = frozenset(
+    {CLIENT_IDENTIFICATION_LEVEL, REMOTE_CLIENT_IDENTIFICATION_LEVEL}
+)
 CLIENT_SIGNER_CAPACITY_LABELS: dict[str, str] = {
     "client_signatory": "Signataire client",
     "authorized_representative": "Représentant autorisé",
@@ -165,7 +169,10 @@ def load_and_verify_client_counter_identity(
     event = (
         AuditEvent.objects.using(using)
         .filter(
-            action="titansign.client_counter_session_issued",
+            action__in=(
+                "titansign.client_counter_session_issued",
+                "titansign.client_remote_session_issued",
+            ),
             target_type="signature_session",
             target_id=str(session_id),
         )
@@ -194,7 +201,7 @@ def load_and_verify_client_counter_identity(
         or signer_capacity not in CLIENT_SIGNER_CAPACITY_LABELS
         or not isinstance(assisted_by, str)
         or not assisted_by.startswith("employee-")
-        or ident_level != CLIENT_IDENTIFICATION_LEVEL
+        or ident_level not in ALLOWED_CLIENT_IDENTIFICATION_LEVELS
         or not isinstance(stored_sha, str)
         or not _HEX64.fullmatch(stored_sha)
     ):
@@ -687,20 +694,21 @@ def finalize_native_signature_request(
                 bounded_company = counter_identity.customer_display_name.strip()
                 if len(bounded_company) > 48:
                     bounded_company = bounded_company[:45].rstrip() + "..."
+                mode_caption = (
+                    "Signé à distance (OTP vérifié — émis par "
+                    f"{counter_identity.assisted_by_actor_ref})"
+                    if counter_identity.identification_level == REMOTE_CLIENT_IDENTIFICATION_LEVEL
+                    else f"Assisté au comptoir ({counter_identity.assisted_by_actor_ref})"
+                )
                 if (
                     counter_identity.signer_name.strip().casefold()
                     != counter_identity.customer_display_name.strip().casefold()
                 ):
                     caption_detail = (
-                        f"Pour {bounded_company} "
-                        f"({participant.signer_ref}) - Assisté au comptoir "
-                        f"({counter_identity.assisted_by_actor_ref})"
+                        f"Pour {bounded_company} ({participant.signer_ref}) - {mode_caption}"
                     )
                 else:
-                    caption_detail = (
-                        f"Client {participant.signer_ref} - Assisté au comptoir "
-                        f"({counter_identity.assisted_by_actor_ref})"
-                    )
+                    caption_detail = f"Client {participant.signer_ref} - {mode_caption}"
             visual_captures.append(
                 RoleVisualCapture(
                     role=participant.role,

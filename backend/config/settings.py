@@ -124,6 +124,13 @@ TITANSIGN_SINGLE_TENANT_ID = get_env(
 TITANSIGN_EVIDENCE_WRAPPING_KEY = get_env("TITANSIGN_EVIDENCE_WRAPPING_KEY", "")
 TITANSIGN_EVIDENCE_KEYRING_JSON = get_env("TITANSIGN_EVIDENCE_KEYRING_JSON", "")
 TITANSIGN_EVIDENCE_ACTIVE_KEY_REF = get_env("TITANSIGN_EVIDENCE_ACTIVE_KEY_REF", "")
+# Remote isolated client signature flags (strictly OFF by default; zero real SMTP/SMS).
+TITANSIGN_REMOTE_SIGNING_ENABLED = get_bool_env("TITANSIGN_REMOTE_SIGNING_ENABLED", default=False)
+TITANSIGN_REMOTE_ATTEMPT_HMAC_KEY = get_env("TITANSIGN_REMOTE_ATTEMPT_HMAC_KEY", "")
+TITANSIGN_REMOTE_PUBLIC_ORIGIN = get_env("TITANSIGN_REMOTE_PUBLIC_ORIGIN", "")
+TITANSIGN_REMOTE_SIMULATED_OTP_ECHO = get_bool_env(
+    "TITANSIGN_REMOTE_SIMULATED_OTP_ECHO", default=False
+)
 
 # TitanSign PAdES B-B organizational PDF sealing (strictly separate from evidence wrapping keys;
 # OFF by default; test/synthetic PKI only until accredited legal/CA sign-off).

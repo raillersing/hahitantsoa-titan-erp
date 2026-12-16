@@ -41,6 +41,13 @@ def is_pades_test_pki() -> bool:
     return getattr(settings, "TITANSIGN_PADES_IS_TEST_PKI", True) is not False
 
 
+def is_remote_signing_enabled() -> bool:
+    """Isolated remote client signing (strictly OFF by default; simulated OTP only)."""
+    return is_titansign_enabled() and (
+        getattr(settings, "TITANSIGN_REMOTE_SIGNING_ENABLED", False) is True
+    )
+
+
 def is_physical_wacom_enabled() -> bool:
     """Hard-locked OFF until physical Wacom hardware & licence are qualified."""
     return False
@@ -70,6 +77,7 @@ def titansign_runtime_flags() -> dict[str, bool]:
         "pades_seal_enabled": is_pades_seal_enabled(),
         "pades_seal_required": is_pades_seal_required(),
         "pades_is_test_pki": is_pades_test_pki(),
+        "remote_signing_enabled": is_remote_signing_enabled(),
         "physical_wacom_enabled": is_physical_wacom_enabled(),
         "external_provider_enabled": is_external_provider_enabled(),
         "experimental_biometrics_enabled": is_experimental_biometrics_enabled(),
