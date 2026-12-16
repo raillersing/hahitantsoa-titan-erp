@@ -389,7 +389,7 @@ def _verify_restore(restored_media_dir: Path) -> None:
             candidate = (restored_media_dir / str(rel_path).lstrip("/")).resolve()
             if restored_media_dir.resolve() not in candidate.parents or not candidate.is_file():
                 missing_media.append(str(rel_path))
-            elif expected_sha:
+            else:
                 with candidate.open("rb") as restored:
                     actual_sha = hashlib.file_digest(restored, "sha256").hexdigest()
                 if actual_sha != expected_sha:
