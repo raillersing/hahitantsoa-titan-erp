@@ -25,6 +25,13 @@ def is_paper_scan_enabled() -> bool:
     )
 
 
+def is_remote_signing_enabled() -> bool:
+    """Isolated remote client signing (strictly OFF by default; simulated OTP only)."""
+    return is_titansign_enabled() and (
+        getattr(settings, "TITANSIGN_REMOTE_SIGNING_ENABLED", False) is True
+    )
+
+
 def is_physical_wacom_enabled() -> bool:
     """Hard-locked OFF until physical Wacom hardware & licence are qualified."""
     return False
@@ -51,6 +58,7 @@ def titansign_runtime_flags() -> dict[str, bool]:
         "titansign_enabled": is_titansign_enabled(),
         "employee_capture_enabled": is_employee_capture_enabled(),
         "paper_scan_enabled": is_paper_scan_enabled(),
+        "remote_signing_enabled": is_remote_signing_enabled(),
         "physical_wacom_enabled": is_physical_wacom_enabled(),
         "external_provider_enabled": is_external_provider_enabled(),
         "experimental_biometrics_enabled": is_experimental_biometrics_enabled(),

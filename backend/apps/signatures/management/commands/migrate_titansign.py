@@ -43,7 +43,9 @@ def build_titansign_runtime_grants(schema: str, runtime_role: str) -> tuple[str,
     r = _validated_identifier(runtime_role, label="runtime role")
     grants = [
         *evidence_runtime_grant_statements(s, r),
-        *operational_runtime_grant_statements(s, r, include_paper_scan=True),
+        *operational_runtime_grant_statements(
+            s, r, include_paper_scan=True, include_remote_signing=True
+        ),
     ]
     for table in _WORKFLOW_CORE_TABLES:
         qualified = f'"{s}"."{table}"'
@@ -95,7 +97,7 @@ class Command(BaseCommand):
         parser.add_argument(
             "--target",
             default="0006_paper_scan_submission",
-            help="Target migration inside app 'signatures' (default: 0006_paper_scan_submission).",
+            help="Target migration in signatures (default: 0006_paper_scan_submission).",
         )
 
     def handle(self, *args, **options):
