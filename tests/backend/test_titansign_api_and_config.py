@@ -193,6 +193,7 @@ def test_config_flags_off_by_default_and_restricted_capabilities_hard_locked():
             "titansign_enabled": True,
             "employee_capture_enabled": True,
             "paper_scan_enabled": True,
+            "remote_signing_enabled": False,
             "physical_wacom_enabled": False,
             "external_provider_enabled": False,
             "experimental_biometrics_enabled": False,
