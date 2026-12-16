@@ -995,11 +995,6 @@ class LazyERPCommercialSignatureGateway:
                     if isinstance(audit_meta.get("pades_seal"), dict)
                     else None
                 )
-                test_pki_flag = (
-                    bool(pades_meta["is_test_pki"])
-                    if pades_meta is not None and "is_test_pki" in pades_meta
-                    else is_pades_test_pki()
-                )
                 trust_roots = load_runtime_trust_roots_pem()
                 return build_independent_verification_report(
                     request_id=req.pk,
@@ -1012,7 +1007,7 @@ class LazyERPCommercialSignatureGateway:
                     signature_mode=signature_mode,
                     participants_evidence=participants_evidence,
                     trust_roots_pem=trust_roots,
-                    is_test_pki=test_pki_flag,
+                    seal_metadata=pades_meta,
                 )
 
     def finalize_request(self, *, actor: object, request_id: UUID) -> FinalizeRequestDTO:
