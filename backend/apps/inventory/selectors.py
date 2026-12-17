@@ -41,7 +41,10 @@ def get_available_inventory_items_for_period(
         )
         summaries = inventory_stock_summaries(items, start_at=start_at, end_at=end_at)
         available_ids = [
-            item_id for item_id, summary in summaries.items() if summary["available_stock"] > 0
+            item_id
+            for item_id, summary in summaries.items()
+            if (summary["available_stock"] > 0 if summary["reservation_basis"] == "quantity"
+                else not summary["availability_blocked"])
         ]
         return items.filter(pk__in=available_ids).order_by("name", "id")
 

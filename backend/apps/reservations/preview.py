@@ -36,12 +36,16 @@ def preview_reservation_item_request(
     inventory_item_kind: str,
     start_at: datetime,
     end_at: datetime,
+    requested_quantity: int = 1,
+    exclude_owner=None,
 ) -> ReservationItemPreview:
     availability_validation = validate_reservation_item_availability_request(
         inventory_item=inventory_item,
         inventory_item_kind=inventory_item_kind,
         start_at=start_at,
         end_at=end_at,
+        requested_quantity=requested_quantity,
+        exclude_owner=exclude_owner,
     )
     details = availability_validation.details
     period = details.item_validation.period if details is not None else None

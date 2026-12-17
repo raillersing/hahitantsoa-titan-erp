@@ -68,6 +68,7 @@ class HahitantsoaSharedAvailabilityItemPreviewSerializer(serializers.Serializer)
     start_at = serializers.DateTimeField()
     end_at = serializers.DateTimeField()
     status = serializers.CharField()
+    available_quantity = serializers.IntegerField(required=False, min_value=0)
 
     @classmethod
     def from_preview(cls, preview: HahitantsoaSharedAvailabilityItemPreview):
@@ -80,6 +81,8 @@ class HahitantsoaSharedAvailabilityItemPreviewSerializer(serializers.Serializer)
                 "start_at": preview.period.start_at,
                 "end_at": preview.period.end_at,
                 "status": preview.status,
+                **({"available_quantity": preview.available_quantity}
+                   if preview.available_quantity is not None else {}),
             }
         )
 
@@ -99,6 +102,8 @@ class HahitantsoaSharedAvailabilityItemPreviewSerializer(serializers.Serializer)
                     "start_at": preview.period.start_at,
                     "end_at": preview.period.end_at,
                     "status": preview.status,
+                **({"available_quantity": preview.available_quantity}
+                   if preview.available_quantity is not None else {}),
                 }
                 for preview in previews
             ],
