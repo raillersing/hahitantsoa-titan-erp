@@ -278,24 +278,6 @@ def issue_client_remote_invitation(
                 request_expires_at=req.expires_at,
                 lifetime_seconds=lifetime_seconds,
             )
-            # Expired invitations must not monopolize the partial unique index.
-            # The request and participant are already locked in canonical order.
-            table = _invitation_table(schema)
-            with connections[using].cursor() as cur:
-                cur.execute(
-                    f"""
-                    SELECT invitation_id FROM {table}
-                    WHERE tenant_id = %s AND request_id = %s AND revision_id = %s
-                      AND participant_id = %s AND state = 'issued' AND expires_at <= %s
-                    ORDER BY invitation_id FOR UPDATE
-                    """,
-                    [tenant_id, req.pk, req.revision_id, client_part.pk, now],
-                )
-                expired_ids = [row[0] for row in cur.fetchall()]
-            for expired_id in expired_ids:
-                revoke_invitation(
-                    tenant_id=tenant_id, invitation_id=expired_id, schema=schema, using=using
-                )
             try:
                 stage_invitation(issued.invitation, schema=schema, using=using)
             except InvitationError:
