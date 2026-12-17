@@ -255,6 +255,7 @@ def test_openapi_schema_exposes_hahitantsoa_shared_availability_contract(client)
     availability_item = _resolve_schema(schema, item_reference)
 
     assert set(availability_item["properties"]) == {
+        "available_quantity",
         "inventory_item_id",
         "inventory_item_name",
         "inventory_item_description",
@@ -263,6 +264,8 @@ def test_openapi_schema_exposes_hahitantsoa_shared_availability_contract(client)
         "end_at",
         "status",
     }
+    assert availability_item["properties"]["available_quantity"]["type"] == "integer"
+    assert availability_item["properties"]["available_quantity"]["minimum"] == 0
     assert availability_item["required"] == [
         "end_at",
         "inventory_item_description",

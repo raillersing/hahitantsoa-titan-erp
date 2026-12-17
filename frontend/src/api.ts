@@ -314,8 +314,16 @@ function buildReservationPeriodQuery(startAt: string, endAt: string): string {
 export function getInventoryItems(
   signal?: AbortSignal,
   includeInactive = false,
+  period?: { startAt: string; endAt: string },
 ): Promise<InventoryItem[]> {
-  return getAuthenticatedJson(includeInactive ? "/api/v1/inventory/items/?include_inactive=true" : "/api/v1/inventory/items/", signal);
+  const query = new URLSearchParams();
+  if (includeInactive) query.set("include_inactive", "true");
+  if (period) {
+    query.set("start_at", period.startAt);
+    query.set("end_at", period.endAt);
+  }
+  const suffix = query.toString();
+  return getAuthenticatedJson(`/api/v1/inventory/items/${suffix ? `?${suffix}` : ""}`, signal);
 }
 
 export function getInventoryItem(

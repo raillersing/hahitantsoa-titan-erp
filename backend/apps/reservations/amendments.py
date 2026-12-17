@@ -14,7 +14,7 @@ from apps.documents.services import (
     revise_reservation_draft_preparation_document_for_amendment,
 )
 from apps.identity.authorization import require_reservation_sensitive_actor
-from apps.inventory.availability import get_inventory_availability_conflicts
+from apps.inventory.availability import is_inventory_item_available
 from apps.inventory.models import InventoryAvailability, InventoryAvailabilityStatus, InventoryItem
 from apps.reservations.commercial import (
     recalculate_reservation_draft_totals,
@@ -165,14 +165,18 @@ def create_reservation_draft_amendment(
             code="duplicate_amendment_line",
         )
     locked_items = {
-        item.id: item for item in InventoryItem.objects.select_for_update().filter(id__in=item_ids)
+        item.id: item
+        for item in InventoryItem.objects.select_for_update().filter(id__in=item_ids).order_by("id")
     }
     for line in line_data:
         line["inventory_item"] = locked_items[line["inventory_item"].id]
-        conflicts = get_inventory_availability_conflicts(
-            inventory_item=line["inventory_item"], start_at=start_at, end_at=end_at
-        ).exclude(reservation_draft=locked_draft)
-        if conflicts:
+        if not is_inventory_item_available(
+            inventory_item=line["inventory_item"],
+            start_at=start_at,
+            end_at=end_at,
+            requested_quantity=line["quantity"],
+            exclude_owner=("titan", locked_draft.pk),
+        ):
             raise ReservationAmendmentError(
                 f"Article indisponible pour la période modifiée: {line['inventory_item'].name}.",
                 code="amendment_unavailable",

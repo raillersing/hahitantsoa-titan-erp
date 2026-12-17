@@ -15,9 +15,14 @@ from apps.inventory.models import (
     InventoryStockMovement,
     InventoryStockMovementType,
 )
+from apps.inventory.period_capacity import residual_capacity
+from apps.inventory.quantity_availability import (
+    period_commitments,
+    quantitative_availability_enabled,
+)
 
 
-def inventory_stock_summaries(items, *, at=None, start_at=None, end_at=None):
+def inventory_stock_summaries(items, *, at=None, start_at=None, end_at=None, exclude_owner=None):
     items = list(items)
     at = at or timezone.now()
     if (start_at is None) != (end_at is None):
@@ -94,6 +99,14 @@ def inventory_stock_summaries(items, *, at=None, start_at=None, end_at=None):
         if item_ids
         else set()
     )
+    quantitative = quantitative_availability_enabled()
+    commitments = (
+        period_commitments(
+            item_ids, at=at, start_at=start_at, end_at=end_at, exclude_owner=exclude_owner
+        )
+        if quantitative
+        else {}
+    )
     summaries = {}
     for item in items:
         row = totals.get(item.pk, {})
@@ -130,6 +143,17 @@ def inventory_stock_summaries(items, *, at=None, start_at=None, end_at=None):
             else "in_stock"
         )
         is_blocked = item.pk in blocked
+        available = 0 if is_blocked else healthy
+        reserved = healthy if is_blocked else 0
+        basis = "whole_reference"
+        if quantitative and item.kind in ("article", "material"):
+            peak, hard, own_out = commitments.get(item.pk, (0, False, 0))
+            available = residual_capacity(
+                healthy=healthy, peak=peak, hard_block=hard, own_outstanding=own_out
+            )
+            reserved = healthy if hard else min(peak, healthy)
+            is_blocked = hard or (peak > 0 and available == 0)
+            basis = "quantity"
         summaries[item.pk] = {
             "reported_inventory_quantity": item.reported_inventory_quantity,
             "reported_damaged_quantity": item.reported_damaged_quantity,
@@ -137,9 +161,8 @@ def inventory_stock_summaries(items, *, at=None, start_at=None, end_at=None):
             "ledger_balance": ledger_balance,
             "stock_anomalies": anomalies,
             "healthy_stock": healthy,
-            "available_stock": 0 if is_blocked or physical_status == "inactive" else healthy,
-            # The accepted allocation model blocks a reference, not a fraction of its units.
-            "reserved_stock": healthy if is_blocked else 0,
+            "available_stock": 0 if physical_status == "inactive" else available,
+            "reserved_stock": reserved,
             "out_stock": outstanding,
             "return_stock": outstanding,
             "damaged_lost_stock": item.reported_damaged_quantity
@@ -148,7 +171,7 @@ def inventory_stock_summaries(items, *, at=None, start_at=None, end_at=None):
             "historical_out_stock": row.get("outbound") or 0,
             "historical_return_stock": row.get("returned") or 0,
             "availability_blocked": is_blocked,
-            "reservation_basis": "whole_reference",
+            "reservation_basis": basis,
             "physical_status": physical_status,
             "low_stock_threshold": threshold,
             "as_of": at.isoformat(),

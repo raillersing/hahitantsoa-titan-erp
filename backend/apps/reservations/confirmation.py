@@ -203,7 +203,7 @@ def _locked_active_reservation_draft_lines(
     return tuple(
         reservation_draft.lines.filter(is_deleted=False)
         .select_related("inventory_item")
-        .select_for_update()
+        .select_for_update(of=("self",))
         .order_by("created_at", "id")
     )
 
@@ -222,6 +222,7 @@ def _availability_revalidation_failed(
             inventory_item_kind=line.inventory_item.kind,
             start_at=reservation_draft.start_at,
             end_at=reservation_draft.end_at,
+            requested_quantity=line.quantity,
         )
         if not validation.valid or not validation.available:
             return True

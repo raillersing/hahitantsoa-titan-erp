@@ -148,6 +148,7 @@ class ReservationAvailableItemPreviewSerializer(serializers.Serializer):
     start_at = serializers.DateTimeField()
     end_at = serializers.DateTimeField()
     status = serializers.CharField()
+    available_quantity = serializers.IntegerField(required=False, min_value=0)
 
     @classmethod
     def from_preview(cls, preview: ReservationItemPreview):
@@ -159,6 +160,11 @@ class ReservationAvailableItemPreviewSerializer(serializers.Serializer):
                 "start_at": preview.period.start_at,
                 "end_at": preview.period.end_at,
                 "status": preview.status,
+                **(
+                    {"available_quantity": preview.inventory_unit_count}
+                    if preview.inventory_unit_count is not None
+                    else {}
+                ),
             }
         )
 
@@ -177,6 +183,11 @@ class ReservationAvailableItemPreviewSerializer(serializers.Serializer):
                     "start_at": preview.period.start_at,
                     "end_at": preview.period.end_at,
                     "status": preview.status,
+                    **(
+                        {"available_quantity": preview.inventory_unit_count}
+                        if preview.inventory_unit_count is not None
+                        else {}
+                    ),
                 }
                 for preview in previews
             ],
@@ -191,6 +202,7 @@ class ReservationItemAvailabilityPreviewSerializer(serializers.Serializer):
     start_at = serializers.DateTimeField()
     end_at = serializers.DateTimeField()
     status = serializers.CharField()
+    available_quantity = serializers.IntegerField(required=False, min_value=0)
     conflict_count = serializers.IntegerField()
 
     @classmethod
@@ -209,6 +221,11 @@ class ReservationItemAvailabilityPreviewSerializer(serializers.Serializer):
                 "start_at": preview.period.start_at,
                 "end_at": preview.period.end_at,
                 "status": preview.status,
+                **(
+                    {"available_quantity": preview.inventory_unit_count}
+                    if preview.inventory_unit_count is not None
+                    else {}
+                ),
                 "conflict_count": len(preview.conflicts),
             }
         )
