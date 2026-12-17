@@ -319,7 +319,9 @@ def apply_hahitantsoa_event_draft_amendment_request(
             item_ids = {line.inventory_item_id for line in requested_lines}
             locked_items = {
                 item.id: item
-                for item in InventoryItem.objects.select_for_update().filter(id__in=item_ids).order_by("id")
+                for item in InventoryItem.objects.select_for_update()
+                .filter(id__in=item_ids)
+                .order_by("id")
             }
             for line in requested_lines:
                 if line.inventory_item_id not in locked_items:
@@ -353,10 +355,13 @@ def apply_hahitantsoa_event_draft_amendment_request(
             from apps.inventory.quantity_availability import quantitative_availability_enabled
 
             if quantitative_availability_enabled():
-                _lock_inventory_items_for_active_lines(active_lines=active_lines)
+                locked_items = {
+                    item.pk: item
+                    for item in _lock_inventory_items_for_active_lines(active_lines=active_lines)
+                }
                 for line in active_lines:
                     if not is_inventory_item_available(
-                        inventory_item=line.inventory_item,
+                        inventory_item=locked_items[line.inventory_item_id],
                         start_at=start_at,
                         end_at=end_at,
                         requested_quantity=line.quantity,

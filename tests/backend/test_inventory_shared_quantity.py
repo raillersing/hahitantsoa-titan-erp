@@ -1,8 +1,11 @@
 """STOCK-SYNC: shared stock regression, exact reservation quantities and API reads."""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Barrier
 
 import pytest
+from django.db import close_old_connections, connection, transaction
 from django.test import override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -127,8 +130,11 @@ def test_peak_instead_of_sum_and_exclude_own_amendment(stock_fixture):
     allocate(stock_fixture, "hahitantsoa", 300, start=middle)
     assert available(stock_fixture)["available_stock"] == 200
     assert is_inventory_item_available(
-        inventory_item=item, start_at=start, end_at=middle,
-        requested_quantity=500, exclude_owner=("titan", owner.pk),
+        inventory_item=item,
+        start_at=start,
+        end_at=middle,
+        requested_quantity=500,
+        exclude_owner=("titan", owner.pk),
     )
 
 
@@ -136,9 +142,12 @@ def test_outbound_not_deducted_twice(stock_fixture):
     _, _, item, _, _ = stock_fixture
     owner, _ = allocate(stock_fixture, "titan", 200)
     InventoryStockMovement.objects.create(
-        inventory_item=item, reservation_draft=owner,
-        movement_type="outbound_delivery", direction="outbound",
-        quantity=200, source_label="STOCK-SYNC fixture",
+        inventory_item=item,
+        reservation_draft=owner,
+        movement_type="outbound_delivery",
+        direction="outbound",
+        quantity=200,
+        source_label="STOCK-SYNC fixture",
     )
     result = available(stock_fixture)
     assert result["current_stock"] == 300
@@ -168,3 +177,43 @@ def test_proforma_does_not_reserve_and_damaged_units_not_available(stock_fixture
     item.reported_damaged_quantity = 50
     item.save(update_fields=["reported_damaged_quantity"])
     assert available(stock_fixture)["available_stock"] == 450
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(("second_quantity", "accepted_count"), [(300, 2), (301, 1)])
+def test_shared_item_lock_serializes_quantity_claims(
+    stock_fixture, second_quantity, accepted_count
+):
+    """Exercise the same item-lock/check/block boundary as the confirmation services."""
+    if connection.vendor != "postgresql":
+        pytest.skip("Requires real PostgreSQL row locks")
+    _, _, item, start, end = stock_fixture
+    barrier = Barrier(2)
+
+    def claim(scope, quantity):
+        close_old_connections()
+        try:
+            barrier.wait(timeout=10)
+            with transaction.atomic():
+                locked = InventoryItem.objects.select_for_update().get(pk=item.pk)
+                if not is_inventory_item_available(
+                    inventory_item=locked,
+                    start_at=start,
+                    end_at=end,
+                    requested_quantity=quantity,
+                ):
+                    return False
+                allocate(stock_fixture, scope, quantity)
+                return True
+        finally:
+            close_old_connections()
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        titan = executor.submit(claim, "titan", 200)
+        event = executor.submit(claim, "hahitantsoa", second_quantity)
+        results = [titan.result(timeout=30), event.result(timeout=30)]
+    assert sum(results) == accepted_count
+    if accepted_count == 2:
+        assert available(stock_fixture)["available_stock"] == 0
+    else:
+        assert available(stock_fixture)["available_stock"] in (199, 300)

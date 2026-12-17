@@ -160,8 +160,11 @@ class ReservationAvailableItemPreviewSerializer(serializers.Serializer):
                 "start_at": preview.period.start_at,
                 "end_at": preview.period.end_at,
                 "status": preview.status,
-                **({"available_quantity": preview.inventory_unit_count}
-                   if preview.inventory_unit_count is not None else {}),
+                **(
+                    {"available_quantity": preview.inventory_unit_count}
+                    if preview.inventory_unit_count is not None
+                    else {}
+                ),
             }
         )
 
@@ -180,8 +183,11 @@ class ReservationAvailableItemPreviewSerializer(serializers.Serializer):
                     "start_at": preview.period.start_at,
                     "end_at": preview.period.end_at,
                     "status": preview.status,
-                **({"available_quantity": preview.inventory_unit_count}
-                   if preview.inventory_unit_count is not None else {}),
+                    **(
+                        {"available_quantity": preview.inventory_unit_count}
+                        if preview.inventory_unit_count is not None
+                        else {}
+                    ),
                 }
                 for preview in previews
             ],
@@ -215,8 +221,11 @@ class ReservationItemAvailabilityPreviewSerializer(serializers.Serializer):
                 "start_at": preview.period.start_at,
                 "end_at": preview.period.end_at,
                 "status": preview.status,
-                **({"available_quantity": preview.inventory_unit_count}
-                   if preview.inventory_unit_count is not None else {}),
+                **(
+                    {"available_quantity": preview.inventory_unit_count}
+                    if preview.inventory_unit_count is not None
+                    else {}
+                ),
                 "conflict_count": len(preview.conflicts),
             }
         )

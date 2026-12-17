@@ -37,20 +37,23 @@ def get_inventory_availability_conflicts(
 
 
 def available_inventory_quantity(
-    *, inventory_item: InventoryItem, start_at: datetime, end_at: datetime, exclude_owner=None
+    *,
+    inventory_item: InventoryItem,
+    start_at: datetime,
+    end_at: datetime,
+    exclude_owner=None,
 ) -> int | None:
     """Authoritative residual capacity for a shared item; None means legacy basis."""
     from apps.inventory.quantity_availability import quantitative_availability_enabled
 
-    if not quantitative_availability_enabled() or inventory_item.kind not in (
-        "article", "material"
-    ):
+    if not quantitative_availability_enabled() or inventory_item.kind not in ("article", "material"):
         return None
     from apps.inventory.stock_selectors import inventory_stock_summaries
 
-    return inventory_stock_summaries(
+    summaries = inventory_stock_summaries(
         [inventory_item], start_at=start_at, end_at=end_at, exclude_owner=exclude_owner
-    )[inventory_item.pk]["available_stock"]
+    )
+    return summaries[inventory_item.pk]["available_stock"]
 
 
 def is_inventory_item_available(
@@ -64,7 +67,9 @@ def is_inventory_item_available(
     if type(requested_quantity) is not int or requested_quantity < 1:
         return False
     quantity = available_inventory_quantity(
-        inventory_item=inventory_item, start_at=start_at, end_at=end_at,
+        inventory_item=inventory_item,
+        start_at=start_at,
+        end_at=end_at,
         exclude_owner=exclude_owner,
     )
     if quantity is not None:

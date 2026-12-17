@@ -57,9 +57,8 @@ def _confirmed_quantities(item_ids, owners):
             .annotate(total=Sum("quantity"))
         )
         for row in rows:
-            result[(row["inventory_item_id"], (scope, row[f"{owner_field}_id"]))] = row[
-                "total"
-            ]
+            key = (row["inventory_item_id"], (scope, row[f"{owner_field}_id"]))
+            result[key] = row["total"]
     return result
 
 
@@ -84,12 +83,13 @@ def _outstanding_quantities(item_ids, owners, at):
         )
     )
     balance = {}
+    outbound = {}
     for row in rows:
         owner = _owner(row["reservation_draft_id"], row["hahitantsoa_event_draft_id"])
         if owner is not None:
-            balance[(row["inventory_item_id"], owner)] = (row["outbound"] or 0) - (
-                row["returned"] or 0
-            )
+            key = (row["inventory_item_id"], owner)
+            outbound[key] = row["outbound"] or 0
+            balance[key] = outbound[key] - (row["returned"] or 0)
     breakage = Case(
         When(
             conforming_quantity=F("expected_quantity") - F("breakage_quantity"),
@@ -111,7 +111,7 @@ def _outstanding_quantities(item_ids, owners, at):
             "return_operation__reservation_draft_id",
             "return_operation__hahitantsoa_event_draft_id",
         )
-        .annotate(total=Sum(breakage))
+        .annotate(total=Sum(breakage), expected=Sum("expected_quantity"))
     )
     for row in returns:
         owner = _owner(
@@ -119,7 +119,10 @@ def _outstanding_quantities(item_ids, owners, at):
             row["return_operation__hahitantsoa_event_draft_id"],
         )
         key = (row["inventory_item_id"], owner)
-        balance[key] = balance.get(key, 0) - (row["total"] or 0)
+        balance[key] = min(
+            balance.get(key, 0) - (row["total"] or 0),
+            outbound.get(key, 0) - (row["expected"] or 0),
+        )
     return {key: max(0, value) for key, value in balance.items()}
 
 
@@ -144,12 +147,11 @@ def period_commitments(item_ids, *, at, start_at, end_at, exclude_owner=None):
             "end_at",
         )
     )
-    owners = {
-        owner
-        for row in rows
-        if (owner := _owner(row["reservation_draft_id"], row["hahitantsoa_event_draft_id"]))
-        is not None
-    }
+    owners = set()
+    for row in rows:
+        owner = _owner(row["reservation_draft_id"], row["hahitantsoa_event_draft_id"])
+        if owner is not None:
+            owners.add(owner)
     quantities = _confirmed_quantities(item_ids, owners)
     outstanding = _outstanding_quantities(item_ids, owners, at)
     intervals = defaultdict(list)
@@ -167,9 +169,7 @@ def period_commitments(item_ids, *, at, start_at, end_at, exclude_owner=None):
         if owner == exclude_owner:
             own_out[item_id] = delivered
             continue
-        intervals[item_id].append(
-            (owner, row["start_at"], row["end_at"], quantity - delivered)
-        )
+        intervals[item_id].append((owner, row["start_at"], row["end_at"], quantity - delivered))
     return {
         item_id: (
             peak_commitment(intervals[item_id], start_at=start_at, end_at=end_at),

@@ -49,9 +49,10 @@ def test_peak(intervals, expected):
     ],
 )
 def test_residual(healthy, committed, hard, own, expected):
-    assert residual_capacity(
+    result = residual_capacity(
         healthy=healthy, peak=committed, hard_block=hard, own_outstanding=own
-    ) == expected
+    )
+    assert result == expected
 
 
 def test_inconsistent_duplicate_rejected():

@@ -81,8 +81,11 @@ class HahitantsoaSharedAvailabilityItemPreviewSerializer(serializers.Serializer)
                 "start_at": preview.period.start_at,
                 "end_at": preview.period.end_at,
                 "status": preview.status,
-                **({"available_quantity": preview.available_quantity}
-                   if preview.available_quantity is not None else {}),
+                **(
+                    {"available_quantity": preview.available_quantity}
+                    if preview.available_quantity is not None
+                    else {}
+                ),
             }
         )
 
@@ -102,8 +105,11 @@ class HahitantsoaSharedAvailabilityItemPreviewSerializer(serializers.Serializer)
                     "start_at": preview.period.start_at,
                     "end_at": preview.period.end_at,
                     "status": preview.status,
-                **({"available_quantity": preview.available_quantity}
-                   if preview.available_quantity is not None else {}),
+                    **(
+                        {"available_quantity": preview.available_quantity}
+                        if preview.available_quantity is not None
+                        else {}
+                    ),
                 }
                 for preview in previews
             ],

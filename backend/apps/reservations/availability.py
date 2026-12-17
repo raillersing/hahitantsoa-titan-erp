@@ -65,9 +65,7 @@ def validate_reservation_item_availability_request(
         end_at=item_validation.period.end_at,
         exclude_owner=exclude_owner,
     )
-    available = (
-        not conflicts if quantity is None else 0 < requested_quantity <= quantity
-    )
+    available = not conflicts if quantity is None else 0 < requested_quantity <= quantity
     errors = () if available else (INVENTORY_ITEM_UNAVAILABLE_ERROR,)
 
     return ReservationItemAvailabilityValidation(
