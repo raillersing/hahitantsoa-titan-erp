@@ -50,4 +50,4 @@ def residual_capacity(*, healthy, peak, hard_block=False, own_outstanding=0):
         raise ValueError("Invalid stock quantity.")
     if hard_block:
         return 0
-    return max(healthy - peak, 0) + own_outstanding
+    return max(healthy + own_outstanding - peak, 0)

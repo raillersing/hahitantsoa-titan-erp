@@ -43,6 +43,8 @@ def test_peak(intervals, expected):
         (500, 600, False, 0, 0),
         (300, 0, False, 0, 300),
         (300, 150, False, 200, 350),
+        (100, 150, False, 200, 150),
+        (100, 350, False, 200, 0),
         (500, 0, True, 0, 0),
         (500, 0, True, 200, 0),
         (0, 0, False, 0, 0),

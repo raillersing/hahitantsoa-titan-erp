@@ -360,6 +360,7 @@ def test_confirmation_preflight_revalidates_availability_through_existing_helper
             "inventory_item_kind": line.inventory_item.kind,
             "start_at": draft.start_at,
             "end_at": draft.end_at,
+            "requested_quantity": line.quantity,
         }
     ]
 
