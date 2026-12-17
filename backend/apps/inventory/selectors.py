@@ -31,6 +31,20 @@ def get_available_inventory_items_for_period(
 ) -> QuerySet[InventoryItem]:
     validate_availability_period(start_at=start_at, end_at=end_at)
 
+    from apps.inventory.quantity_availability import quantitative_availability_enabled
+
+    if quantitative_availability_enabled():
+        from apps.inventory.stock_selectors import inventory_stock_summaries
+
+        items = InventoryItem.objects.filter(
+            is_active=True, is_deleted=False, kind__in=TITAN_AVAILABLE_ITEM_KIND_VALUES
+        )
+        summaries = inventory_stock_summaries(items, start_at=start_at, end_at=end_at)
+        available_ids = [
+            item_id for item_id, summary in summaries.items() if summary["available_stock"] > 0
+        ]
+        return items.filter(pk__in=available_ids).order_by("name", "id")
+
     conflicting_periods = InventoryAvailability.objects.filter(
         inventory_item=OuterRef("pk"),
         is_deleted=False,

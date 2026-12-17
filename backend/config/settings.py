@@ -110,6 +110,11 @@ DATABASE_ROUTERS = ["apps.signatures.db_router.TitanSignSchemaRouter"]
 
 # TitanSign dedicated schema and runtime feature flags (strictly OFF by default).
 TITANSIGN_SCHEMA = get_env("TITANSIGN_SCHEMA", "titansign")
+# Enable only after STOCK-SYNC integration and restored-data qualification.
+INVENTORY_QUANTITATIVE_AVAILABILITY_ENABLED = get_bool_env(
+    "INVENTORY_QUANTITATIVE_AVAILABILITY_ENABLED", default=False
+)
+
 TITANSIGN_ENABLED = get_bool_env("TITANSIGN_ENABLED", default=False)
 TITANSIGN_EMPLOYEE_CAPTURE_ENABLED = get_bool_env(
     "TITANSIGN_EMPLOYEE_CAPTURE_ENABLED", default=False
