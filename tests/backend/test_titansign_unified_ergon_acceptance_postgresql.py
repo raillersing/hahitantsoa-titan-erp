@@ -454,15 +454,53 @@ try:
             assert r_self.status_code == 403
 
             # Independent review approves -> real DEC-009 contract_signed_at set atomically
-            r_rev = rev_client.post(
-                f'/api/v1/signatures/requests/{req_id}/paper-scan/review/',
-                data=json.dumps({
-                    'scan_id': scan_id, 'decision': 'approved', 'note': 'Wet ink verified'
-                }),
-                content_type='application/json',
+            deferred = seal_paper and activity == 'hahitantsoa'
+            from contextlib import nullcontext
+            from unittest.mock import patch
+
+            from apps.signatures import erp_runtime_gateway
+            from apps.signatures.management.commands.process_titansign_outbox import (
+                process_unprojected_titansign_receipts,
             )
-            assert r_rev.status_code == 200, r_rev.content
-            assert r_rev.json()['projection_status'] == 'projected'
+
+            build_gateway = erp_runtime_gateway.LazyERPCommercialSignatureGateway._build_gateway
+
+            def build_deferred(self, **kwargs):
+                schema_name, tenant, gateway = build_gateway(self, **kwargs)
+                gateway._auto_project_approved_scan = False
+                return schema_name, tenant, gateway
+
+            with (
+                patch.object(
+                    erp_runtime_gateway.LazyERPCommercialSignatureGateway,
+                    '_build_gateway',
+                    build_deferred,
+                ) if deferred else nullcontext()
+            ):
+                r_rev = rev_client.post(
+                    f'/api/v1/signatures/requests/{req_id}/paper-scan/review/',
+                    data=json.dumps({
+                        'scan_id': scan_id, 'decision': 'approved', 'note': 'Wet ink verified'
+                    }),
+                    content_type='application/json',
+                )
+                assert r_rev.status_code == 200, r_rev.content
+                assert r_rev.json()['projection_status'] == (
+                    'unprojected' if deferred else 'projected'
+                )
+
+            if deferred:
+                draft.refresh_from_db()
+                assert draft.contract_signed_at is None
+                connections.close_all()
+                replay = process_unprojected_titansign_receipts(
+                    actor=reviewer, schema=schema, tenant_id=tenant_id
+                )
+                assert replay["projected"] == 1 and replay["failed"] == 0, replay
+                repeat = process_unprojected_titansign_receipts(
+                    actor=reviewer, schema=schema, tenant_id=tenant_id
+                )
+                assert repeat["scanned"] == repeat["projected"] == 0, repeat
 
             draft.refresh_from_db()
             assert draft.contract_signed_at is not None, f'{activity} contract_signed_at missing'
