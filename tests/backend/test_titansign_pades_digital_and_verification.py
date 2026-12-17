@@ -165,6 +165,33 @@ def test_pades_bb_seal_and_11_dimension_verification_report_happy_and_negative_c
     assert sealed.metadata.is_test_pki is True
     assert sealed.metadata.seal_scope == "organizational_seal"
 
+    from pypdf.generic import ArrayObject, DictionaryObject, NameObject, NumberObject
+
+    from apps.signatures.paper_sealed_artifact import verify_organizational_paper_seal
+
+    scan_writer = PdfWriter()
+    scan_writer.add_blank_page(width=595, height=842)
+    scan_writer.root_object[NameObject("/AcroForm")] = DictionaryObject(
+        {NameObject("/Fields"): ArrayObject(), NameObject("/SigFlags"): NumberObject(3)}
+    )
+    scan_file = io.BytesIO()
+    scan_writer.write(scan_file)
+    scan = scan_file.getvalue()
+    sealed_scan = seal_pdf_pades_bb(scan, signer_provider=signer, tenant_id=tenant_id)
+    verify_organizational_paper_seal(
+        scan,
+        sealed_scan.signed_pdf_bytes,
+        trust_roots_pem=(pki.ca_cert_pem,),
+        expected_cert_sha256=sealed_scan.metadata.cert_sha256,
+    )
+    with pytest.raises(SignatureLifecycleError):
+        verify_organizational_paper_seal(
+            scan,
+            sealed_scan.signed_pdf_bytes,
+            trust_roots_pem=(pki.ca_cert_pem,),
+            expected_cert_sha256="0" * 64,
+        )
+
     # Already-signed PDF MUST be refused before re-stamping
     with pytest.raises(SignatureLifecycleError) as exc_already:
         assert_pdf_has_no_embedded_signatures(sealed.signed_pdf_bytes)

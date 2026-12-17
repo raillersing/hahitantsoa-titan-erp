@@ -31,6 +31,7 @@ from apps.signatures.api_views import (
 from apps.signatures.config import is_remote_signing_enabled
 from apps.signatures.employee_capture_http import WireError, _bounded_body
 from apps.signatures.remote.invitation import InvitationError
+from apps.signatures.remote.reception_gate import reception_ready
 from apps.signatures.remote.service import (
     download_remote_final_pdf,
     get_request_remote_invitation_status,
@@ -60,7 +61,7 @@ class StaffRemoteInvitationsView(_TitanSignAPIView):
 
     def get(self, request, request_id: UUID):
         self._require_enabled()
-        if not is_remote_signing_enabled():
+        if not is_remote_signing_enabled() or not reception_ready() or not self.request.is_secure():
             raise WireError(503, "signature_remote_unavailable")
         if not _valid_uuid(request_id):
             raise WireError(400, "signature_invalid_request")
@@ -69,7 +70,7 @@ class StaffRemoteInvitationsView(_TitanSignAPIView):
 
     def post(self, request, request_id: UUID):
         self._require_enabled()
-        if not is_remote_signing_enabled():
+        if not is_remote_signing_enabled() or not reception_ready() or not self.request.is_secure():
             raise WireError(503, "signature_remote_unavailable")
         if not _valid_uuid(request_id):
             raise WireError(400, "signature_invalid_request")
@@ -112,7 +113,7 @@ class StaffRevokeRemoteInvitationView(_TitanSignAPIView):
 
     def post(self, request, request_id: UUID, invitation_id: UUID):
         self._require_enabled()
-        if not is_remote_signing_enabled():
+        if not is_remote_signing_enabled() or not reception_ready() or not self.request.is_secure():
             raise WireError(503, "signature_remote_unavailable")
         if not _valid_uuid(request_id) or not _valid_uuid(invitation_id):
             raise WireError(400, "signature_invalid_request")
@@ -144,7 +145,7 @@ class _PublicRemoteSignAPIView(APIView):
         return response
 
     def _require_enabled(self) -> None:
-        if not is_remote_signing_enabled():
+        if not is_remote_signing_enabled() or not reception_ready() or not self.request.is_secure():
             raise WireError(503, "signature_remote_unavailable")
 
     def handle_exception(self, exc):
@@ -213,6 +214,8 @@ class PublicRemoteOriginalPDFView(_PublicRemoteSignAPIView):
             tenant_id=tenant_id,
             invitation_id=invitation_id,
             token=token,
+            otp_id=_parse_uuid(payload.get("otp_id")),
+            remote_session=payload.get("remote_session", ""),
         )
         resp = HttpResponse(pdf_bytes, content_type="application/pdf", status=200)
         resp["Content-Disposition"] = f'inline; filename="document-{str(invitation_id)[:8]}.pdf"'
@@ -237,6 +240,7 @@ class PublicRemoteSignSubmitView(_PublicRemoteSignAPIView):
             tenant_id=tenant_id,
             invitation_id=invitation_id,
             token=token,
+            remote_session=payload.get("remote_session", ""),
             otp_id=otp_id,
             consent_sha256=consent_sha256,
             visual_payload_bytes=visual_bytes,
@@ -257,6 +261,8 @@ class PublicRemoteFinalPDFView(_PublicRemoteSignAPIView):
             tenant_id=tenant_id,
             invitation_id=invitation_id,
             token=token,
+            otp_id=_parse_uuid(payload.get("otp_id")),
+            remote_session=payload.get("remote_session", ""),
         )
         resp = HttpResponse(pdf_bytes, content_type="application/pdf", status=200)
         resp["Content-Disposition"] = (

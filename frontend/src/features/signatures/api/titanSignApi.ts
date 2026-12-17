@@ -5,12 +5,20 @@
  * bytes for server-side SHA-256 verification, and never exposes permanent public URLs.
  */
 
+import {
+  remoteInvitationPath,
+  type RemoteInvitationApi,
+  type RemoteInvitationIssued,
+  type RemoteInvitationRow,
+} from './remoteInvitation';
+
 export type TitanSignActivity = 'titan' | 'hahitantsoa';
 
 export interface TitanSignRuntimeFlags {
   titansign_enabled: boolean;
   employee_capture_enabled: boolean;
   paper_scan_enabled: boolean;
+  remote_signing_enabled?: boolean;
   physical_wacom_enabled: boolean;
   external_provider_enabled: boolean;
   experimental_biometrics_enabled: boolean;
@@ -257,7 +265,7 @@ export class TitanSignApiError extends Error {
   }
 }
 
-export interface TitanSignApiClient {
+export interface TitanSignApiClient extends RemoteInvitationApi {
   getStatus(): Promise<TitanSignRuntimeFlags>;
   issueRequest(input: {
     activity: TitanSignActivity;
@@ -368,6 +376,17 @@ export function createTitanSignApiClient(
   }
 
   return {
+    async listRemoteInvitations(requestId) {
+      const result = await requestJson<{ invitations: RemoteInvitationRow[] }>(remoteInvitationPath(requestId));
+      if (!Array.isArray(result.invitations)) throw new Error('signature_invalid_response');
+      return result.invitations;
+    },
+    issueRemoteInvitation(requestId, input) {
+      return requestJson<RemoteInvitationIssued>(remoteInvitationPath(requestId), { method: 'POST', body: input });
+    },
+    revokeRemoteInvitation(requestId, invitationId) {
+      return requestJson<{ invitation_id: string; state: string }>(remoteInvitationPath(requestId, invitationId), { method: 'POST', body: {} });
+    },
     async getStatus() {
       const data = await requestJson<{ flags: TitanSignRuntimeFlags }>('/status/');
       return data.flags;

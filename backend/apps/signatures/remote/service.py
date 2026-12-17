@@ -89,10 +89,12 @@ from apps.signatures.remote.invitation_store import (
 )
 from apps.signatures.remote.otp import (
     consume_verified_otp,
-    has_verified_unconsumed_otp,
     issue_remote_otp,
     verify_remote_otp,
 )
+from apps.signatures.remote.reception_gate import validated_https_origin
+from apps.signatures.remote.session_grant import mint_grant
+from apps.signatures.remote.session_store import require_session
 from apps.signatures.session_issuance import issue_native_session
 
 _ERROR = "remote_invitation_unavailable"
@@ -114,7 +116,10 @@ def _remote_capabilities_sha256() -> str:
 
 
 def _public_origin() -> str:
-    return str(getattr(settings, "TITANSIGN_REMOTE_PUBLIC_ORIGIN", "") or "").rstrip("/")
+    try:
+        return validated_https_origin(getattr(settings, "TITANSIGN_REMOTE_PUBLIC_ORIGIN", ""))
+    except ValueError:
+        raise SignatureLifecycleError("signature_remote_unavailable") from None
 
 
 def _require_remote_enabled() -> None:
@@ -178,6 +183,9 @@ def issue_client_remote_invitation(
     ):
         raise SignatureLifecycleError("signature_invalid_request")
 
+    if not isinstance(recipient_contact, str) or len(recipient_contact) > 160:
+        raise SignatureLifecycleError("signature_invalid_request")
+    origin = _public_origin()
     clean_signer_name = " ".join(signer_name.split())
     masked_contact = mask_recipient_contact(recipient_contact)
     schema = _runtime_schema()
@@ -270,6 +278,24 @@ def issue_client_remote_invitation(
                 request_expires_at=req.expires_at,
                 lifetime_seconds=lifetime_seconds,
             )
+            # Expired invitations must not monopolize the partial unique index.
+            # The request and participant are already locked in canonical order.
+            table = _invitation_table(schema)
+            with connections[using].cursor() as cur:
+                cur.execute(
+                    f"""
+                    SELECT invitation_id FROM {table}
+                    WHERE tenant_id = %s AND request_id = %s AND revision_id = %s
+                      AND participant_id = %s AND state = 'issued' AND expires_at <= %s
+                    ORDER BY invitation_id FOR UPDATE
+                    """,
+                    [tenant_id, req.pk, req.revision_id, client_part.pk, now],
+                )
+                expired_ids = [row[0] for row in cur.fetchall()]
+            for expired_id in expired_ids:
+                revoke_invitation(
+                    tenant_id=tenant_id, invitation_id=expired_id, schema=schema, using=using
+                )
             try:
                 stage_invitation(issued.invitation, schema=schema, using=using)
             except InvitationError:
@@ -277,8 +303,7 @@ def issue_client_remote_invitation(
 
             expires_iso = issued.invitation.expires_at.astimezone(UTC).isoformat()
             signing_path = f"/sign/remote/{tenant_id}/{invitation_id}#token={issued.token}"
-            origin = _public_origin()
-            signing_url = f"{origin}{signing_path}" if origin else signing_path
+            signing_url = f"{origin}{signing_path}"
 
             # Log the invitation ID, masked contact and signer identity.
             AuditEvent.objects.using(using).create(
@@ -363,10 +388,27 @@ def revoke_client_remote_invitation(
                 using=using,
             )
             _require_dossier_write_actor(actor, document_type=doc.document_type)
-            SignatureRequest.objects.using(using).select_for_update().filter(
-                pk=request_id, tenant_id=tenant_id
-            ).first()
+            req = (
+                SignatureRequest.objects.using(using)
+                .select_for_update()
+                .filter(pk=request_id, tenant_id=tenant_id)
+                .first()
+            )
+            if req is None:
+                raise SignatureLifecycleError("signature_operational_target_invalid")
             try:
+                invitation = _load_invitation_row(
+                    connections[using],
+                    _invitation_table(schema),
+                    tenant_id,
+                    invitation_id,
+                    lock=True,
+                )
+                if (
+                    invitation.scope.request_id != req.pk
+                    or invitation.scope.revision_id != req.revision_id
+                ):
+                    raise InvitationError(_ERROR)
                 new_state = revoke_invitation(
                     tenant_id=tenant_id,
                     invitation_id=invitation_id,
@@ -490,36 +532,11 @@ def inspect_remote_invitation(
                 token=token,
                 using=using,
             )
-            meta = _load_invitation_audit_meta(invitation_id, using=using)
-            policy, _ = load_request_policy(
-                tenant_id=tenant_id, request_id=inv.scope.request_id, using=using
-            )
-            consent_text, consent_sha = consent_for_role(
-                "client", consent_version=policy.consent_version
-            )
-            if not hmac.compare_digest(consent_sha, inv.scope.consent_sha256):
-                raise InvitationError(_ERROR)
-            otp_ok = has_verified_unconsumed_otp(
-                schema=schema, tenant_id=tenant_id, invitation_id=invitation_id, using=using
-            )
             return {
                 "invitation_id": str(invitation_id),
                 "state": inv.state,
                 "expires_at": inv.expires_at.astimezone(UTC).isoformat(),
-                "document_sha256": inv.scope.document_sha256,
-                "customer_display_name": str(meta.get("customer_display_name") or ""),
-                "signer_name": str(meta.get("client_signer_name") or ""),
-                "signer_capacity": str(meta.get("client_signer_capacity") or "client_signatory"),
-                "masked_recipient": str(meta.get("masked_recipient") or ""),
-                "consent_text": consent_text,
-                "consent_version": policy.consent_version,
-                "consent_sha256": consent_sha,
                 "otp_required": True,
-                "otp_verified": otp_ok,
-                "isolation_notice": (
-                    "Espace de signature client isolé Ergon : aucun accès ERP ni consultation "
-                    "d'autres dossiers."
-                ),
             }
 
 
@@ -609,11 +626,61 @@ def verify_remote_otp_public(
             )
     if verified_at is None:
         raise InvitationError(_ERROR)
-    return {"otp_id": str(otp_id), "verified": True, "verified_at": verified_at.isoformat()}
+    # Failed attempts have already committed; only a successful code can obtain the grant.
+    with transaction.atomic(using=using):
+        with _titansign_search_path(schema=schema, using=using):
+            inv = _load_valid_open_invitation(
+                schema=schema,
+                tenant_id=tenant_id,
+                invitation_id=invitation_id,
+                token=token,
+                using=using,
+            )
+            grant = mint_grant(
+                key=_attempt_hmac_key(),
+                tenant_id=tenant_id,
+                invitation_id=invitation_id,
+                otp_id=otp_id,
+                token_digest=inv.token_sha256,
+                verified_at=verified_at,
+            )
+            require_session(
+                schema=schema,
+                inv=inv,
+                otp_id=otp_id,
+                remote_session=grant,
+                key=_attempt_hmac_key(),
+                using=using,
+            )
+            meta = _load_invitation_audit_meta(invitation_id, using=using)
+            policy, _ = load_request_policy(
+                tenant_id=tenant_id, request_id=inv.scope.request_id, using=using
+            )
+            consent_text, consent_sha = consent_for_role(
+                "client", consent_version=policy.consent_version
+            )
+            if not hmac.compare_digest(consent_sha, inv.scope.consent_sha256):
+                raise InvitationError(_ERROR)
+            return {
+                "otp_id": str(otp_id),
+                "verified": True,
+                "remote_session": grant,
+                "document_sha256": inv.scope.document_sha256,
+                "consent_text": consent_text,
+                "consent_sha256": consent_sha,
+                "signer_name": str(meta.get("client_signer_name") or ""),
+            }
 
 
 def preview_remote_original_pdf(
-    *, peer: str, tenant_id: UUID, invitation_id: UUID, token: str, using: str = "default"
+    *,
+    peer: str,
+    tenant_id: UUID,
+    invitation_id: UUID,
+    token: str,
+    otp_id: UUID,
+    remote_session: str,
+    using: str = "default",
 ) -> tuple[bytes, str]:
     """Stream exact frozen original PDF for the single invited document after OTP verification."""
     _check_public_attempt_gate(
@@ -629,10 +696,64 @@ def preview_remote_original_pdf(
                 token=token,
                 using=using,
             )
-            if not has_verified_unconsumed_otp(
-                schema=schema, tenant_id=tenant_id, invitation_id=invitation_id, using=using
+            # Recheck current target before granting private PDF access.
+            rev = _load_canonical_revision_by_id(
+                schema=schema, tenant_id=tenant_id, revision_id=inv.scope.revision_id, using=using
+            )
+            draft = _lock_dossier_orm(activity=rev.activity, dossier_id=rev.dossier_id, using=using)
+            doc = _lock_document_orm(
+                activity=rev.activity,
+                dossier_id=rev.dossier_id,
+                document_id=rev.document_id,
+                using=using,
+            )
+            req = (
+                SignatureRequest.objects.using(using)
+                .select_for_update()
+                .filter(pk=inv.scope.request_id, tenant_id=tenant_id)
+                .first()
+            )
+            now = timezone.now()
+            if (
+                req is None
+                or req.revision_id != inv.scope.revision_id
+                or req.state
+                not in (
+                    RequestState.READY.value,
+                    RequestState.IN_PROGRESS.value,
+                    RequestState.PARTIALLY_SIGNED.value,
+                )
+                or req.expires_at <= now
+                or req.document_sha256 != inv.scope.document_sha256
+                or req.policy_sha256 != inv.scope.policy_sha256
+                or doc.pdf_content_checksum != inv.scope.document_sha256
+                or (doc.valid_until is not None and doc.valid_until <= now)
             ):
                 raise InvitationError(_ERROR)
+            _assert_provenance_matches(
+                template_key=doc.template_key,
+                effective_app_id=_default_erp_sync_provenance_resolver(
+                    draft=draft, document=doc, using=using
+                ),
+                bound_app_id=rev.application_id,
+                document=doc,
+            )
+            # Core locks precede OTP lock. Re-read invitation after Core locks.
+            inv = _load_valid_open_invitation(
+                schema=schema,
+                tenant_id=tenant_id,
+                invitation_id=invitation_id,
+                token=token,
+                using=using,
+            )
+            require_session(
+                schema=schema,
+                inv=inv,
+                otp_id=otp_id,
+                remote_session=remote_session,
+                key=_attempt_hmac_key(),
+                using=using,
+            )
             op_rev = _load_operational_revision_with_bytes(
                 schema=schema,
                 tenant_id=tenant_id,
@@ -652,6 +773,7 @@ def redeem_and_sign_remote(
     invitation_id: UUID,
     token: str,
     otp_id: UUID,
+    remote_session: str,
     consent_sha256: str,
     visual_payload_bytes: bytes,
     idempotency_key: UUID,
@@ -739,6 +861,8 @@ def redeem_and_sign_remote(
         )
         if issuer_user is None:
             raise InvitationError(_ERROR)
+        # The issuer may have lost commercial access since the link was created.
+        _require_dossier_write_actor(issuer_user, document_type=doc.document_type)
         policy, page_count = load_request_policy(
             tenant_id=scope.tenant_id, request_id=req.pk, using=alias
         )
@@ -747,6 +871,28 @@ def redeem_and_sign_remote(
         )
         if read_pdf_page_count_pypdf(op_rev.pdf_bytes) != page_count:
             raise InvitationError(_ERROR)
+        # Check the bearer against the exact durable challenge before consumption.
+        inv = _load_valid_open_invitation(
+            schema=schema,
+            tenant_id=scope.tenant_id,
+            invitation_id=scope.invitation_id,
+            token=token,
+            using=alias,
+        )
+        if (
+            inv.scope != scope
+            or req.revision_id != scope.revision_id
+            or req.policy_sha256 != scope.policy_sha256
+        ):
+            raise InvitationError(_ERROR)
+        require_session(
+            schema=schema,
+            inv=inv,
+            otp_id=otp_id,
+            remote_session=remote_session,
+            key=key,
+            using=alias,
+        )
         # Consume verified OTP inside the exact same transaction as redemption
         consume_verified_otp(
             schema=schema,
@@ -852,12 +998,14 @@ def redeem_and_sign_remote(
             raw_obj = _json.loads(visual_payload_bytes.decode("utf-8"))
         except Exception:
             raise InvitationError(_ERROR) from None
-        if not isinstance(raw_obj, dict):
+        if (
+            not isinstance(raw_obj, dict)
+            or raw_obj.get("session_id") != str(scope.invitation_id)
+            or not isinstance(raw_obj.get("document_sha256"), str)
+            or not hmac.compare_digest(raw_obj["document_sha256"], req.document_sha256)
+        ):
             raise InvitationError(_ERROR)
         raw_obj["session_id"] = str(session_id)
-        submitted_sha = raw_obj.get("document_sha256")
-        if not isinstance(submitted_sha, str) or submitted_sha != req.document_sha256:
-            raise InvitationError(_ERROR)
         bound_body = _json.dumps(raw_obj, separators=(",", ":")).encode("utf-8")
 
         now = timezone.now()
@@ -966,7 +1114,14 @@ def redeem_and_sign_remote(
 
 
 def download_remote_final_pdf(
-    *, peer: str, tenant_id: UUID, invitation_id: UUID, token: str, using: str = "default"
+    *,
+    peer: str,
+    tenant_id: UUID,
+    invitation_id: UUID,
+    token: str,
+    otp_id: UUID,
+    remote_session: str,
+    using: str = "default",
 ) -> tuple[bytes, str]:
     """Allow immediate post-signature download of the signed PDF within 15 min of redemption."""
     _check_public_attempt_gate(
@@ -992,6 +1147,69 @@ def download_remote_final_pdf(
             expected_digest = _token_digest(inv.scope, inv.issued_at, inv.expires_at, token)
             if not hmac.compare_digest(expected_digest, inv.token_sha256):
                 raise InvitationError(_ERROR)
+            require_session(
+                schema=schema,
+                inv=inv,
+                otp_id=otp_id,
+                remote_session=remote_session,
+                key=_attempt_hmac_key(),
+                using=using,
+                final=True,
+            )
+            req = (
+                SignatureRequest.objects.using(using)
+                .filter(
+                    pk=inv.scope.request_id,
+                    tenant_id=tenant_id,
+                    revision_id=inv.scope.revision_id,
+                    state=RequestState.COMPLETED.value,
+                )
+                .first()
+            )
+            if req is None or req.document_sha256 != inv.scope.document_sha256:
+                raise InvitationError(_ERROR)
+            from apps.signatures.models import SignatureConsumptionReceipt
+
+            # The redeemed invitation must point to its own consumed capture session.
+            if (
+                not SignatureConsumptionReceipt.objects.using(using)
+                .filter(
+                    session_id=inv.session_id,
+                    session__participant_id=inv.scope.participant_id,
+                    session__participant__request_id=req.pk,
+                    session__state="consumed",
+                    session__consumed_at__isnull=False,
+                )
+                .exists()
+            ):
+                raise InvitationError(_ERROR)
+            from apps.audit.models import AuditEvent
+
+            # Bind the consumed OTP to the exact session recorded during redemption.
+            if (
+                not AuditEvent.objects.using(using)
+                .filter(
+                    action="titansign.client_remote_session_issued",
+                    target_type="signature_session",
+                    target_id=str(inv.session_id),
+                    metadata__invitation_id=str(invitation_id),
+                    metadata__otp_id=str(otp_id),
+                    metadata__request_id=str(req.pk),
+                    metadata__revision_id=str(req.revision_id),
+                )
+                .exists()
+            ):
+                raise InvitationError(_ERROR)
+            from apps.signatures.erp_sync_adapter import _load_immutable_receipt_for_request
+
+            receipt = _load_immutable_receipt_for_request(
+                schema=schema, tenant_id=tenant_id, request_id=inv.scope.request_id, using=using
+            )
+            if (
+                receipt.revision_id != inv.scope.revision_id
+                or receipt.original_pdf_sha256 != inv.scope.document_sha256
+            ):
+                raise InvitationError(_ERROR)
             _, signed_path = _resolve_erp_pdf_storage_paths(
                 schema=schema,
                 tenant_id=tenant_id,
@@ -999,4 +1217,7 @@ def download_remote_final_pdf(
                 using=using,
             )
             pdf_bytes = pdf_store.read_bytes(signed_path)
-            return pdf_bytes, hashlib.sha256(pdf_bytes).hexdigest()
+            digest = hashlib.sha256(pdf_bytes).hexdigest()
+            if not hmac.compare_digest(digest, receipt.signed_pdf_sha256):
+                raise InvitationError(_ERROR)
+            return pdf_bytes, digest

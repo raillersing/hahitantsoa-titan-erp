@@ -127,14 +127,19 @@ def build_independent_verification_report(
         test_pki_flag = None
     seal_scope = "organizational_seal" if verified_seal else "unknown"
 
-    if not sig_present:
+    inspection_indeterminate = not sig_present and pyhanko_res.reason != "no_embedded_signature"
+    if inspection_indeterminate:
+        final_rev_status = crypto_status = trust_status = time_status = "indeterminate"
+        revocation_status = tsa_status = "indeterminate"
+        cert_identity: dict[str, Any] | None = None
+    elif not sig_present:
         final_rev_status = "not_applicable"
         crypto_status = "not_present"
         trust_status = "not_present"
         time_status = "not_present"
         revocation_status = "not_applicable"
         tsa_status = "not_present"
-        cert_identity: dict[str, Any] | None = None
+        cert_identity = None
     else:
         assert primary is not None
         final_rev_status = (
@@ -209,6 +214,7 @@ def build_independent_verification_report(
         },
         "digital_signature_presence": {
             "present": sig_present,
+            "inspection_indeterminate": inspection_indeterminate,
             "signature_count": pyhanko_res.signature_count,
             "profile": ("PAdES-B-B" if verified_seal else "unknown") if sig_present else "none",
             "overall_offline_pades_status": "verified"
@@ -229,6 +235,7 @@ def build_independent_verification_report(
         "trust_chain": {
             "status": trust_status,
             "trust_roots_configured": bool(trust_roots_pem),
+            "assessment": "current_configured_roots",
             "trusted_by_configured_root": bool(primary.trusted) if primary else False,
             "is_test_or_lab_pki": test_pki_flag,
         },

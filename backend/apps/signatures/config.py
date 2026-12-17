@@ -70,6 +70,8 @@ def is_saas_enabled() -> bool:
 
 def titansign_runtime_flags() -> dict[str, bool]:
     """Return read-only runtime capability flags for authenticated diagnostics."""
+    from apps.signatures.remote.reception_gate import reception_ready
+
     return {
         "titansign_enabled": is_titansign_enabled(),
         "employee_capture_enabled": is_employee_capture_enabled(),
@@ -77,7 +79,7 @@ def titansign_runtime_flags() -> dict[str, bool]:
         "pades_seal_enabled": is_pades_seal_enabled(),
         "pades_seal_required": is_pades_seal_required(),
         "pades_is_test_pki": is_pades_test_pki(),
-        "remote_signing_enabled": is_remote_signing_enabled(),
+        "remote_signing_enabled": reception_ready(),
         "physical_wacom_enabled": is_physical_wacom_enabled(),
         "external_provider_enabled": is_external_provider_enabled(),
         "experimental_biometrics_enabled": is_experimental_biometrics_enabled(),

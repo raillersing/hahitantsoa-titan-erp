@@ -19,6 +19,7 @@ import { encodeNativeVisualSubmission } from '../capture/nativeVisualSubmission'
 import { bindVisualCapture } from '../capture/pointerCapture';
 import type { CaptureSnapshot } from '../capture/visualCapture';
 import { paintVisualInk } from '../capture/visualInk';
+import { RemoteInvitationPanel } from './RemoteInvitationPanel';
 
 export interface CommercialSignaturePanelProps {
   api: TitanSignApiClient;
@@ -571,6 +572,18 @@ export function CommercialSignaturePanel({
                 </li>
               ))}
             </ul>
+          ) : null}
+
+          {flags.remote_signing_enabled === true && clientParticipant ? (
+            <RemoteInvitationPanel
+              key={activeRequest.request_id}
+              api={api}
+              requestId={activeRequest.request_id}
+              customerName={customer?.display_name ?? ''}
+              canIssue={Boolean(customer?.id && operatorParticipant?.signed && !clientParticipant.signed &&
+                ['ready', 'in_progress', 'partially_signed'].includes(activeRequest.state) && !busy && !captureChallenge)}
+              onChanged={onStateMutated}
+            />
           ) : null}
 
           {flags.employee_capture_enabled && operatorParticipant ? (

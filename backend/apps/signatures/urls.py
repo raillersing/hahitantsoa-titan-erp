@@ -106,10 +106,14 @@ def build_erp_runtime_urlpatterns() -> list:
         LazyERPCommercialSignatureGateway,
         LazyERPEmployeeCaptureGateway,
     )
+    from apps.signatures.remote.reception_urls import build_remote_reception_urlpatterns
 
-    return build_signature_urlpatterns(
-        commercial_gateway=LazyERPCommercialSignatureGateway(),
-        capture_gateway=LazyERPEmployeeCaptureGateway(),
+    return (
+        build_signature_urlpatterns(
+            commercial_gateway=LazyERPCommercialSignatureGateway(),
+            capture_gateway=LazyERPEmployeeCaptureGateway(),
+        )
+        + build_remote_reception_urlpatterns()
     )
 
 

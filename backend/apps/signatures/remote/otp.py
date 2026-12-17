@@ -102,7 +102,7 @@ def verify_remote_otp(
     otp_id: UUID,
     code: str,
     using: str = "default",
-) -> datetime:
+) -> datetime | None:
     """Verify OTP code with persistent attempt increment (even on wrong code!).
 
     Caller MUST invoke this in its own short atomic transaction so failed attempts
@@ -137,7 +137,12 @@ def verify_remote_otp(
             # Already verified once; allow idempotent check only if exact code matches
             candidate = _hash_otp(salt_hex, tenant_id, invitation_id, clean_code)
             if not hmac.compare_digest(candidate, expected_sha):
-                raise InvitationError(_ERROR)
+                cur.execute(
+                    f"UPDATE {table} SET attempts = %s WHERE tenant_id = %s "
+                    "AND invitation_id = %s AND otp_id = %s",
+                    [attempts + 1, tenant_id, invitation_id, otp_id],
+                )
+                return None
             return verified_at.astimezone(UTC)
         next_attempts = attempts + 1
         candidate = _hash_otp(salt_hex, tenant_id, invitation_id, clean_code)
@@ -161,7 +166,7 @@ def verify_remote_otp(
             [next_attempts, tenant_id, invitation_id, otp_id],
         )
     # Return outside cursor without raising so the failed attempt increment commits!
-    return None  # type: ignore[return-value]
+    return None
 
 
 def has_verified_unconsumed_otp(

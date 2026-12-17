@@ -38,7 +38,7 @@ def assert_pdf_has_no_embedded_signatures(pdf_bytes: bytes) -> None:
     try:
         from pyhanko.pdf_utils.reader import PdfFileReader
     except ImportError:
-        return
+        raise SignatureLifecycleError("signature_pades_signer_unavailable") from None
     try:
         reader = PdfFileReader(io.BytesIO(pdf_bytes), strict=False)
         existing = list(reader.embedded_signatures)

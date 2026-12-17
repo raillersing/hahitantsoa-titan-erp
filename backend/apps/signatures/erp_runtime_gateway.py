@@ -359,11 +359,12 @@ def _resolve_erp_pdf_storage_paths(
             f"""
             SELECT storage_path
             FROM {scan_table}
-            WHERE tenant_id = %s AND request_id = %s AND scan_sha256 = %s
+            WHERE tenant_id = %s AND request_id = %s AND revision_id = %s
+              AND scan_sha256 = %s AND review_status = 'approved'
             ORDER BY created_at DESC
             LIMIT 1
             """,
-            [tenant_id, request_id, signed_sha],
+            [tenant_id, request_id, revision_id, signed_sha],
         )
         srow = cursor.fetchone()
     doc = DocumentInstance.objects.using(using).filter(pk=document_id).first()
@@ -975,7 +976,10 @@ class LazyERPCommercialSignatureGateway:
                 audit_ev = (
                     AuditEvent.objects.using(self._using)
                     .filter(
-                        action="titansign.native_finalization_completed",
+                        action__in=(
+                            "titansign.native_finalization_completed",
+                            "titansign.paper_scan_review_recorded",
+                        ),
                         target_type="signature_request",
                         target_id=str(req.pk),
                     )
@@ -985,7 +989,16 @@ class LazyERPCommercialSignatureGateway:
                 audit_meta = (
                     audit_ev.metadata if audit_ev and isinstance(audit_ev.metadata, dict) else {}
                 )
-                signature_mode = str(audit_meta.get("signature_mode") or "internal_visual")
+                if audit_ev and audit_ev.action == "titansign.paper_scan_review_recorded":
+                    if (
+                        audit_meta.get("decision") != "approved"
+                        or audit_meta.get("signed_pdf_sha256", audit_meta.get("scan_sha256"))
+                        != expected_signed_sha
+                    ):
+                        raise SignatureLifecycleError("signature_pdf_readback_invalid")
+                    signature_mode = str(audit_meta.get("signature_mode") or "paper_scan_review")
+                else:
+                    signature_mode = str(audit_meta.get("signature_mode") or "internal_visual")
                 participants_evidence = (
                     audit_meta.get("participants")
                     if isinstance(audit_meta.get("participants"), list)
