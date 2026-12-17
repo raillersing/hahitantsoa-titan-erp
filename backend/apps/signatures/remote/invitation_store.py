@@ -154,11 +154,27 @@ def _update(db, table, previous, closed):
 
 
 def stage_invitation(record, *, schema, using="default"):
-    """Insert a new issued record, never silently replace an existing invitation."""
+    """Close expired invitations for this scope before inserting a new one."""
     db, table = _db(using), _table(schema)
     if type(record) is not Invitation or record.state != "issued":
         raise InvitationError(_ERROR)
     with db.cursor() as cursor:
+        scope = record.scope
+        cursor.execute(
+            f"""
+            UPDATE {table} SET state = 'expired', closed_at = %s
+            WHERE tenant_id = %s AND request_id = %s AND revision_id = %s
+              AND participant_id = %s AND state = 'issued' AND expires_at <= %s
+            """,
+            [
+                record.issued_at,
+                scope.tenant_id,
+                scope.request_id,
+                scope.revision_id,
+                scope.participant_id,
+                record.issued_at,
+            ],
+        )
         cursor.execute(
             f"INSERT INTO {table} ({_COLUMNS}) VALUES ("
             + ",".join(["%s"] * 15)

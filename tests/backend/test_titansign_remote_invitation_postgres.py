@@ -23,6 +23,7 @@ def test_invitation_postgresql():
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -65,6 +66,13 @@ try:
     scope = InvitationScope(uuid4(), uuid4(), uuid4(), uuid4(), uuid4(),
                             'a'*64, 'b'*64, 'c'*64, 'fixture-person')
     issued = issue_invitation(scope, now=now, request_expires_at=deadline)
+    expired = issue_invitation(
+        replace(scope, invitation_id=uuid4()),
+        now=now - timedelta(minutes=10),
+        request_expires_at=now - timedelta(minutes=5),
+    )
+    with transaction.atomic():
+        stage_invitation(expired.invitation, schema=schema)
     def resolve(current, alias):
         assert current == scope
         # Fixture lock models the required request-before-invitation ordering.
@@ -82,6 +90,12 @@ try:
         return session
     with transaction.atomic():
         stage_invitation(issued.invitation, schema=schema)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f'SELECT state FROM {invitations} WHERE invitation_id = %s',
+                [expired.invitation.scope.invitation_id],
+            )
+            assert cursor.fetchone() == ('expired',)
         try:
             stage_invitation(issued.invitation, schema=schema)
         except InvitationError:
