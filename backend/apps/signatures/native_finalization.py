@@ -64,6 +64,7 @@ from apps.signatures.lifecycle import (
     SessionState,
     SignatureLifecycleError,
 )
+from apps.signatures.models import SignatureRequest
 from apps.signatures.native_visual_submission import parse_visual_submission
 from apps.signatures.operational_finalization import (
     OperationalFinalizationReceipt,
@@ -80,6 +81,7 @@ from apps.signatures.trust.pyhanko_verifier import make_strict_pyhanko_callback
 from apps.signatures.trust.signer_provider import (
     PDFSignerProvider,
     build_runtime_pdf_signer_provider,
+    load_runtime_trust_roots_pem,
 )
 
 _NATIVE_FINALIZATION_OUTBOX_NS = UUID("6f8d04ab-f5c9-4e1a-a2a5-549c2427d031")
@@ -369,8 +371,9 @@ class NativeFinalizationResult:
 
 
 def _load_existing_completed_result(
-    *, schema: str, tenant_id: UUID, request_id: UUID, using: str
+    *, schema: str, request: SignatureRequest, pdf_store: PrivatePDFStore, using: str
 ) -> NativeFinalizationResult | None:
+    tenant_id, request_id = request.tenant_id, request.pk
     s = _validated_schema(schema)
     table = f'"{s}"."titansign_operational_projection_receipt"'
     with connections[using].cursor() as cursor:
@@ -405,6 +408,26 @@ def _load_existing_completed_result(
     meta = audit_ev.metadata if audit_ev and isinstance(audit_ev.metadata, dict) else {}
     sig_mode = str(meta.get("signature_mode") or "internal_visual")
     pades_meta = meta.get("pades_seal") if isinstance(meta.get("pades_seal"), dict) else {}
+    if revision_id != request.revision_id or not compare_digest(orig_sha, request.document_sha256):
+        raise SignatureLifecycleError("signature_operational_finalization_conflict")
+    original = _load_operational_revision_with_bytes(
+        schema=schema, tenant_id=tenant_id, revision_id=revision_id, using=using
+    )
+    try:
+        signed_bytes = pdf_store.read_bytes(storage_path)
+    except Exception:
+        raise SignatureLifecycleError("signature_pdf_readback_invalid") from None
+    if (
+        not compare_digest(original.pdf_sha256, orig_sha)
+        or type(signed_bytes) is not bytes
+        or not compare_digest(sha256(signed_bytes).hexdigest(), signed_sha)
+    ):
+        raise SignatureLifecycleError("signature_pdf_readback_invalid")
+    policy, _ = load_request_policy(tenant_id=tenant_id, request_id=request_id, using=using)
+    if policy.pades_seal_required or sig_mode == "internal_visual_pades_b_b":
+        verify = make_strict_pyhanko_callback(trust_roots_pem=load_runtime_trust_roots_pem())
+        verify(original.pdf_bytes, signed_bytes, original, None)
+
     return NativeFinalizationResult(
         request_id=request_id,
         revision_id=revision_id,
@@ -528,7 +551,7 @@ def finalize_native_signature_request(
         # Idempotent replay if already completed (strictly after object-level RBAC)
         if req.state == RequestState.COMPLETED.value:
             existing = _load_existing_completed_result(
-                schema=s, tenant_id=tenant_id, request_id=req.pk, using=using
+                schema=s, request=req, pdf_store=pdf_store, using=using
             )
             if existing is None:
                 raise SignatureLifecycleError("signature_operational_finalization_conflict")
@@ -779,7 +802,6 @@ def finalize_native_signature_request(
             final_pdf_bytes = seal_result.signed_pdf_bytes
             pades_seal_applied = True
             signature_mode = "internal_visual_pades_b_b"
-            projection_provider_name = "titansign_native_visual_pades"
             trust_roots = active_signer.trust_roots_for_tenant(tenant_id=str(tenant_id))
             pades_verify_cb = make_strict_pyhanko_callback(trust_roots_pem=trust_roots)
 

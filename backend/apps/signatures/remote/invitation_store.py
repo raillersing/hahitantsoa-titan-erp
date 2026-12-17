@@ -206,12 +206,16 @@ def exchange_invitation(
         return session_id
 
 
-def revoke_invitation(*, tenant_id, invitation_id, schema, using="default"):
+def revoke_invitation(
+    *, tenant_id, invitation_id, request_id, revision_id, schema, using="default"
+):
     """Caller has authorized revocation and holds the ordered Core locks."""
     from django.utils import timezone
 
     db, table = _db(using), _table(schema)
     current = _load(db, table, tenant_id, invitation_id, lock=True)
+    if current.scope.request_id != request_id or current.scope.revision_id != revision_id:
+        raise InvitationError(_ERROR)
     closed = close_invitation(current, now=timezone.now())
     _update(db, table, current, closed)
     return closed.state

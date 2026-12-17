@@ -1540,8 +1540,8 @@ class LazyERPEmployeeCaptureGateway:
                     if req.state == RequestState.COMPLETED.value:
                         existing = _load_existing_completed_result(
                             schema=schema,
-                            tenant_id=tenant_id,
-                            request_id=req.pk,
+                            request=req,
+                            pdf_store=self._pdf_store,
                             using=self._using,
                         )
                         if existing is not None:

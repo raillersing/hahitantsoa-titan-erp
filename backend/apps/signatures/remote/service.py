@@ -370,6 +370,8 @@ def revoke_client_remote_invitation(
                 new_state = revoke_invitation(
                     tenant_id=tenant_id,
                     invitation_id=invitation_id,
+                    request_id=request_id,
+                    revision_id=req_meta["revision_id"],
                     schema=schema,
                     using=using,
                 )
@@ -853,7 +855,9 @@ def redeem_and_sign_remote(
         if not isinstance(raw_obj, dict):
             raise InvitationError(_ERROR)
         raw_obj["session_id"] = str(session_id)
-        raw_obj["document_sha256"] = req.document_sha256
+        submitted_sha = raw_obj.get("document_sha256")
+        if not isinstance(submitted_sha, str) or submitted_sha != req.document_sha256:
+            raise InvitationError(_ERROR)
         bound_body = _json.dumps(raw_obj, separators=(",", ":")).encode("utf-8")
 
         now = timezone.now()

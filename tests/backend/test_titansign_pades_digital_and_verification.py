@@ -631,6 +631,20 @@ def run_full_flow(activity):
     r_dl = api.get(f"/api/v1/signatures/requests/{req_id}/pdf/signed/")
     assert r_dl.status_code == 200
     assert sha256(r_dl.content).hexdigest() == rep["pdf_integrity"]["actual_signed_pdf_sha256"]
+    finalize_url = f"/api/v1/signatures/requests/{req_id}/finalize/"
+    replay = api.post(finalize_url, data={}, format="json")
+    assert replay.status_code == 200, replay.content
+    assert replay.json()["signed_pdf_sha256"] == sha256(r_dl.content).hexdigest()
+    final_files = list(Path(media_dir).glob(f"titansign/*/*/{req_id}/final/*.pdf"))
+    assert len(final_files) == 1
+    final_file = final_files[0]
+    with final_file.open("ab") as stream:
+        stream.write(b"\n% synthetic corruption")
+    try:
+        rejected_replay = api.post(finalize_url, data={}, format="json")
+        assert rejected_replay.status_code >= 400, rejected_replay.content
+    finally:
+        final_file.write_bytes(r_dl.content)
     return req_id
 
 try:

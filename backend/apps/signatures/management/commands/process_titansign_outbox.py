@@ -168,6 +168,8 @@ def _verify_replay_pdf_bytes(
     policy, _ = load_request_policy(
         tenant_id=bind_obj.tenant_id, request_id=bind_obj.request_id, using=using
     )
+    if detail.signature_count == 0 and detail.reason != "no_embedded_signature":
+        raise SignatureLifecycleError(f"signature_pades_failed:{detail.reason}")
     if detail.signature_count > 0 or policy.pades_seal_required:
         pades_cb = make_strict_pyhanko_callback(trust_roots_pem=load_runtime_trust_roots_pem())
         pades_cb(orig_bytes, signed_bytes, rev_obj, bind_obj)
