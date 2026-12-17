@@ -133,7 +133,7 @@ try:
     with connection.cursor() as cursor:
         cursor.execute(f'SELECT count(*) FROM {sessions}')
         assert cursor.fetchone() == (0,)
-        cursor.execute(f'SELECT state FROM {invitations}')
+        cursor.execute(f'SELECT state FROM {invitations} WHERE invitation_id = %s', [scope.invitation_id])
         assert cursor.fetchone() == ('issued',)
     def worker(_):
         try:
@@ -150,7 +150,7 @@ try:
     with connection.cursor() as cursor:
         cursor.execute(f'SELECT id FROM {sessions}')
         assert cursor.fetchall() == [(winners[0],)]
-        cursor.execute(f'SELECT state, session_id FROM {invitations}')
+        cursor.execute(f'SELECT state, session_id FROM {invitations} WHERE invitation_id = %s', [scope.invitation_id])
         assert cursor.fetchone() == ('redeemed', winners[0])
     for statement in (
         f"UPDATE {invitations} SET state = 'issued', closed_at = NULL, session_id = NULL",
