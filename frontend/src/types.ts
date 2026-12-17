@@ -30,7 +30,7 @@ export type InventoryItem = {
     historical_out_stock?: number;
     historical_return_stock?: number;
     availability_blocked?: boolean;
-    reservation_basis?: "whole_reference";
+    reservation_basis?: "whole_reference" | "quantity";
     physical_status?: "inactive" | "out_of_stock" | "low" | "in_stock";
     low_stock_threshold?: number;
     as_of?: string;
@@ -265,6 +265,7 @@ export type ReservationAvailableItemPreview = {
   start_at: string;
   end_at: string;
   status: "available";
+  available_quantity?: number;
 };
 
 export type ReservationItemAvailabilityStatus =
@@ -280,6 +281,7 @@ export type ReservationItemAvailabilityPreview = {
   end_at: string;
   status: ReservationItemAvailabilityStatus;
   conflict_count: number;
+  available_quantity?: number;
 };
 
 export type ReservationDraftLineInput = {

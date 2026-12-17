@@ -9,16 +9,16 @@ from apps.inventory.availability import (
     UNAVAILABLE_AVAILABILITY_STATUSES,
     validate_availability_period,
 )
-from apps.inventory.period_capacity import residual_capacity
-from apps.inventory.quantity_availability import (
-    period_commitments,
-    quantitative_availability_enabled,
-)
 from apps.inventory.models import (
     InventoryAvailability,
     InventoryReturnOperationLine,
     InventoryStockMovement,
     InventoryStockMovementType,
+)
+from apps.inventory.period_capacity import residual_capacity
+from apps.inventory.quantity_availability import (
+    period_commitments,
+    quantitative_availability_enabled,
 )
 
 
