@@ -227,9 +227,10 @@ def test_organizational_seal_verification_control_flow(monkeypatch, scenario):
 
     reader.PdfFileReader = read
     monkeypatch.setitem(sys.modules, "pyhanko.pdf_utils.reader", reader)
-    diff_module = ModuleType("pyhanko.sign.diff_analysis.policies")
+    diff_module = ModuleType("apps.signatures.trust.paper_diff")
 
-    def review_file(final_reader, base_revision):
+    def review_file(final_reader, base_revision, field_name):
+        assert field_name == "ErgonOrgSeal"
         assert base_revision == 0
         if scenario == "unknown_diff":
             return object()
@@ -242,8 +243,8 @@ def test_organizational_seal_verification_control_flow(monkeypatch, scenario):
             else {"ErgonOrgSeal"},
         )
 
-    diff_module.DEFAULT_DIFF_POLICY = SimpleNamespace(review_file=review_file)
-    monkeypatch.setitem(sys.modules, "pyhanko.sign.diff_analysis.policies", diff_module)
+    diff_module.review_paper_seal_delta = review_file
+    monkeypatch.setitem(sys.modules, "apps.signatures.trust.paper_diff", diff_module)
     verifier = ModuleType("apps.signatures.trust.pyhanko_verifier")
     verifier.verify_pdf_pades_strict = lambda *a, **k: SimpleNamespace(
         verified=scenario != "invalid_crypto",

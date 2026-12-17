@@ -116,9 +116,13 @@ def verify_organizational_paper_seal(
     """
     from apps.signatures.trust.pyhanko_verifier import verify_pdf_pades_strict
 
+    if not final_bytes.startswith(scan_bytes) or len(final_bytes) <= len(scan_bytes):
+        raise SignatureLifecycleError("signature_pades_paper_delta_invalid")
+
     try:
         from pyhanko.pdf_utils.reader import PdfFileReader
-        from pyhanko.sign.diff_analysis.policies import DEFAULT_DIFF_POLICY
+
+        from apps.signatures.trust.paper_diff import review_paper_seal_delta
 
         scan_reader = PdfFileReader(io.BytesIO(scan_bytes), strict=True)
         final_reader = PdfFileReader(io.BytesIO(final_bytes), strict=True)
@@ -140,7 +144,7 @@ def verify_organizational_paper_seal(
             or (final_reader.xrefs.total_revisions != base_count + 1)
         ):
             raise SignatureLifecycleError("signature_pades_paper_delta_invalid")
-        diff = DEFAULT_DIFF_POLICY.review_file(final_reader, base_count - 1)
+        diff = review_paper_seal_delta(final_reader, base_count - 1, sig.field_name)
         level = getattr(getattr(diff, "modification_level", None), "name", None)
         changed_fields = getattr(diff, "changed_form_fields", None)
         if (

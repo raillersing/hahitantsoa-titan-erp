@@ -192,6 +192,10 @@ def test_pades_bb_seal_and_11_dimension_verification_report_happy_and_negative_c
             expected_cert_sha256="0" * 64,
         )
 
+    verify_organizational_paper_seal(
+        pdf_bytes, sealed.signed_pdf_bytes, trust_roots_pem=(pki.ca_cert_pem,)
+    )
+
     # Already-signed PDF MUST be refused before re-stamping
     with pytest.raises(SignatureLifecycleError) as exc_already:
         assert_pdf_has_no_embedded_signatures(sealed.signed_pdf_bytes)
@@ -730,3 +734,109 @@ finally:
             admin.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(db_name)))
     assert res.returncode == 0, f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     assert "PADES_E2E_PG_TITAN_HAHITANTSOA_RBAC_OFF_OK" in res.stdout
+
+
+@pytest.mark.parametrize("mutation", ["/Contents", "/Resources", "/Annots"])
+def test_paper_seal_rejects_unauthorized_page_changes_even_when_resigned(monkeypatch, mutation):
+    from pyhanko.pdf_utils import generic, incremental_writer
+
+    from apps.signatures.paper_sealed_artifact import verify_organizational_paper_seal
+
+    pki = generate_synthetic_test_pki(org_name="Ergon paper fixture")
+    roots = (pki.ca_cert_pem,)
+    signer = LocalPEMSignerProvider(
+        cert_pem=pki.signer_cert_pem,
+        key_pem=pki.signer_key_pem,
+        trust_roots_pem=roots,
+        org_name="Ergon paper fixture",
+        is_test_pki=True,
+    )
+    scan = _make_pdf()
+    writer_class = incremental_writer.IncrementalPdfFileWriter
+
+    def modified_writer(*args, **kwargs):
+        writer = writer_class(*args, **kwargs)
+        page_ref, _ = writer.find_page_for_modification(0)
+        page = page_ref.get_object()
+        key = generic.pdf_name(mutation)
+        if mutation == "/Contents":
+            value = writer.add_object(generic.StreamObject(stream_data=b"0 0 25 25 re f"))
+        elif mutation == "/Resources":
+            value = generic.DictionaryObject(
+                {generic.pdf_name("/ProcSet"): generic.ArrayObject([generic.pdf_name("/PDF")])}
+            )
+        else:
+            annotation = generic.DictionaryObject(
+                {
+                    generic.pdf_name("/Subtype"): generic.pdf_name("/Text"),
+                    generic.pdf_name("/Rect"): generic.ArrayObject(
+                        [generic.NumberObject(x) for x in (0, 0, 20, 20)]
+                    ),
+                }
+            )
+            value = generic.ArrayObject([writer.add_object(annotation)])
+        page[key] = value
+        writer.mark_update(page_ref)
+        return writer
+
+    monkeypatch.setattr(incremental_writer, "IncrementalPdfFileWriter", modified_writer)
+    signed = seal_pdf_pades_bb(scan, signer_provider=signer, tenant_id=str(uuid4()))
+    assert signed.signed_pdf_bytes.startswith(scan)
+    with pytest.raises(SignatureLifecycleError, match="signature_pades_paper_delta_invalid"):
+        verify_organizational_paper_seal(scan, signed.signed_pdf_bytes, trust_roots_pem=roots)
+
+
+@pytest.mark.parametrize("stream_xrefs", [False, True], ids=["xref-table", "xref-stream"])
+def test_first_paper_seal_on_multipage_image_scan(stream_xrefs):
+    from pyhanko.pdf_utils import generic
+    from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
+    from pyhanko.pdf_utils.writer import PageObject, PdfFileWriter
+
+    from apps.signatures.paper_sealed_artifact import verify_organizational_paper_seal
+
+    writer = PdfFileWriter(stream_xrefs=stream_xrefs)
+    image = generic.StreamObject(stream_data=b"\x80")
+    for name, value in {
+        "/Type": generic.pdf_name("/XObject"),
+        "/Subtype": generic.pdf_name("/Image"),
+        "/Width": generic.NumberObject(1),
+        "/Height": generic.NumberObject(1),
+        "/ColorSpace": generic.pdf_name("/DeviceGray"),
+        "/BitsPerComponent": generic.NumberObject(8),
+    }.items():
+        image[generic.pdf_name(name)] = value
+    image_ref = writer.add_object(image)
+    for _ in range(2):
+        contents = writer.add_object(
+            generic.StreamObject(stream_data=b"q 50 0 0 50 0 0 cm /Scan Do Q")
+        )
+        resources = generic.DictionaryObject(
+            {
+                generic.pdf_name("/XObject"): generic.DictionaryObject(
+                    {generic.pdf_name("/Scan"): image_ref}
+                )
+            }
+        )
+        writer.insert_page(PageObject(contents, (0, 0, 100, 100), resources))
+    raw = io.BytesIO()
+    writer.write(raw)
+    scan = raw.getvalue()
+    pki = generate_synthetic_test_pki(org_name="Ergon Image CI")
+    roots = (pki.ca_cert_pem,)
+    signer = LocalPEMSignerProvider(
+        cert_pem=pki.signer_cert_pem,
+        key_pem=pki.signer_key_pem,
+        trust_roots_pem=roots,
+        org_name="Ergon Image CI",
+        is_test_pki=True,
+    )
+    signed = seal_pdf_pades_bb(scan, signer_provider=signer, tenant_id=str(uuid4()))
+    verify_organizational_paper_seal(scan, signed.signed_pdf_bytes, trust_roots_pem=roots)
+
+    extra = IncrementalPdfFileWriter(io.BytesIO(signed.signed_pdf_bytes))
+    extra.root[generic.pdf_name("/Lang")] = generic.TextStringObject("fr")
+    extra.update_root()
+    modified = io.BytesIO()
+    extra.write(modified)
+    with pytest.raises(SignatureLifecycleError):
+        verify_organizational_paper_seal(scan, modified.getvalue(), trust_roots_pem=roots)

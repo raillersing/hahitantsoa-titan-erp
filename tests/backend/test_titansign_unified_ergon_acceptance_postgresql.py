@@ -25,7 +25,8 @@ import sys
 import pytest
 
 
-def test_unified_ergon_titansign_http_and_postgresql_acceptance():
+@pytest.mark.parametrize("seal_paper", [False, True], ids=["plain-paper", "sealed-paper"])
+def test_unified_ergon_titansign_http_and_postgresql_acceptance(seal_paper):
     port = os.environ.get("TITANSIGN_TEST_POSTGRES_PORT", "5432")
     if (
         os.environ.get("POSTGRES_DB") != "titansign_ci_schema"
@@ -315,12 +316,23 @@ try:
         )
         assert r_kill.status_code == 503
 
+    seal_paper = os.environ["TS_TEST_SEAL_PAPER"] == "1"
+    from apps.signatures.trust.signer_provider import generate_synthetic_test_pki
+    from apps.signatures.paper_sealed_artifact import verify_organizational_paper_seal
+
+    pki = generate_synthetic_test_pki(org_name="Ergon Paper CI") if seal_paper else None
     # 2. ON mode: complete Titan + Hahitantsoa real HTTP + PostgreSQL + DEC-009 journeys
     with override_settings(
         TITANSIGN_ENABLED=True,
         TITANSIGN_EMPLOYEE_CAPTURE_ENABLED=True,
         TITANSIGN_PAPER_SCAN_ENABLED=True,
         TITANSIGN_OPERATIONAL_FREEZE_ENABLED=True,
+        TITANSIGN_PADES_SEAL_ENABLED=seal_paper,
+        TITANSIGN_PADES_SEAL_REQUIRED=seal_paper,
+        TITANSIGN_PAPER_PADES_ENABLED=seal_paper,
+        TITANSIGN_PADES_CERT_PEM=pki.signer_cert_pem if pki else "",
+        TITANSIGN_PADES_KEY_PEM=pki.signer_key_pem if pki else "",
+        TITANSIGN_PADES_TRUST_ROOTS_PEM=(pki.ca_cert_pem,) if pki else (),
         TITANSIGN_EVIDENCE_WRAPPING_KEY='ergon-test-only-wrapping-key-32bytes-0001',
     ):
         r_status = op_client.get('/api/v1/signatures/status/')
@@ -459,13 +471,24 @@ try:
             r_meta = rev_client.get(f'/api/v1/signatures/requests/{req_id}/verified-pdf/')
             assert r_meta.status_code == 200
             assert r_meta.json()['original_pdf_sha256'] == sha256(orig_pdf).hexdigest()
-            assert r_meta.json()['signed_pdf_sha256'] == sha256(signed_pdf).hexdigest()
 
             for kind, expected_bytes in (('original', orig_pdf), ('signed', signed_pdf)):
                 r_dl = rev_client.get(f'/api/v1/signatures/requests/{req_id}/pdf/{kind}/')
                 assert r_dl.status_code == 200
-                assert r_dl.content == expected_bytes
-                assert r_dl['X-TitanSign-PDF-SHA256'] == sha256(expected_bytes).hexdigest()
+                actual_sha = sha256(r_dl.content).hexdigest()
+                assert r_dl['X-TitanSign-PDF-SHA256'] == actual_sha
+                if kind == 'signed':
+                    assert r_meta.json()['signed_pdf_sha256'] == actual_sha
+                if kind == 'signed' and seal_paper:
+                    assert r_dl.content.startswith(signed_pdf) and r_dl.content != signed_pdf
+                    verify_organizational_paper_seal(
+                        signed_pdf, r_dl.content, trust_roots_pem=(pki.ca_cert_pem,),
+                    )
+                    assert sum(
+                        f.read_bytes() == signed_pdf for f in Path(media_dir).rglob('*.pdf')
+                    ) == 1
+                else:
+                    assert r_dl.content == expected_bytes
 
             # Chronological dossier history contains projected receipt
             r_hist = rev_client.get(f'/api/v1/signatures/dossiers/{activity}/{draft.pk}/history/')
@@ -489,7 +512,7 @@ finally:
             capture_output=True,
             text=True,
             timeout=180,
-            env=os.environ.copy(),
+            env={**os.environ, "TS_TEST_SEAL_PAPER": "1" if seal_paper else "0"},
         )
     except subprocess.TimeoutExpired as exc:
         raw_out = exc.stdout or ""
