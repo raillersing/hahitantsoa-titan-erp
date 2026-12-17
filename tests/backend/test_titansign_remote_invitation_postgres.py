@@ -48,7 +48,7 @@ from apps.signatures.remote.invitation import (
     issue_invitation,
 )
 from apps.signatures.remote.invitation_store import (
-    exchange_invitation, invitation_schema_statements, stage_invitation,
+    exchange_invitation, invitation_schema_statements, revoke_invitation, stage_invitation,
 )
 schema = 'ts_remote_' + uuid4().hex
 invitations = f'"{schema}"."titansign_remote_invitation"'
@@ -88,6 +88,21 @@ try:
             pass
         else:
             raise AssertionError('Duplicate invitation accepted')
+    for tenant, request, revision in (
+        (uuid4(), scope.request_id, scope.revision_id),
+        (scope.tenant_id, uuid4(), scope.revision_id),
+        (scope.tenant_id, scope.request_id, uuid4()),
+    ):
+        try:
+            with transaction.atomic():
+                revoke_invitation(
+                    tenant_id=tenant, request_id=request, revision_id=revision,
+                    invitation_id=scope.invitation_id, schema=schema,
+                )
+        except InvitationError:
+            pass
+        else:
+            raise AssertionError('Invitation revoked outside its scope')
     args = dict(tenant_id=scope.tenant_id, invitation_id=scope.invitation_id,
                 token=issued.token, schema=schema, resolve_current_access=resolve,
                 create_capture_session=create)

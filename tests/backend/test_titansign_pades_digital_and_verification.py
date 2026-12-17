@@ -642,7 +642,7 @@ def run_full_flow(activity):
         stream.write(b"\n% synthetic corruption")
     try:
         rejected_replay = api.post(finalize_url, data={}, format="json")
-        assert rejected_replay.status_code >= 400, rejected_replay.content
+        assert 400 <= rejected_replay.status_code < 500, rejected_replay.content
     finally:
         final_file.write_bytes(r_dl.content)
     return req_id
