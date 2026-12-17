@@ -152,6 +152,7 @@ export interface VerificationReport {
   };
   digital_signature_presence: {
     present: boolean;
+    inspection_indeterminate?: boolean;
     signature_count: number;
     profile: string;
     overall_offline_pades_status: string;

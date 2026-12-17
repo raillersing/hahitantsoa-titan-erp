@@ -88,7 +88,9 @@ export function VerificationReportPanel({ report, onClose }: VerificationReportP
             <strong>2. Signature numérique embarquée (PAdES)</strong>
           </dt>
           <dd>
-            {report.digital_signature_presence.present
+            {report.digital_signature_presence.inspection_indeterminate
+              ? "Inspection cryptographique indéterminée"
+              : report.digital_signature_presence.present
               ? `Présente (${report.digital_signature_presence.signature_count}, profil ${report.digital_signature_presence.profile === "unknown" ? "indéterminé" : report.digital_signature_presence.profile})`
               : 'Aucune signature cryptographique embarquée (signature visuelle électronique seule)'}
           </dd>
@@ -136,7 +138,7 @@ export function VerificationReportPanel({ report, onClose }: VerificationReportP
 
         <div>
           <dt>
-            <strong>6. Chaîne de confiance</strong>
+            <strong>6. Chaîne de confiance selon les racines actuelles</strong>
           </dt>
           <dd>{formatStatus(report.trust_chain.status)}</dd>
         </div>
