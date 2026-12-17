@@ -19,6 +19,7 @@ from apps.signatures.api_views import (
     PaperScanReviewView,
     PaperScanUploadView,
     TitanSignStatusView,
+    VerificationReportView,
     VerifiedSignedPDFMetadataView,
 )
 from apps.signatures.employee_capture_http import (
@@ -87,6 +88,11 @@ def build_signature_urlpatterns(
             name="titansign-verified-pdf",
         ),
         path(
+            "requests/<uuid:request_id>/verification-report/",
+            VerificationReportView.as_view(gateway=commercial_gateway),
+            name="titansign-verification-report",
+        ),
+        path(
             "requests/<uuid:request_id>/pdf/<str:kind>/",
             AuthorizedPDFDownloadView.as_view(gateway=commercial_gateway),
             name="titansign-authorized-pdf-download",
@@ -100,10 +106,14 @@ def build_erp_runtime_urlpatterns() -> list:
         LazyERPCommercialSignatureGateway,
         LazyERPEmployeeCaptureGateway,
     )
+    from apps.signatures.remote.reception_urls import build_remote_reception_urlpatterns
 
-    return build_signature_urlpatterns(
-        commercial_gateway=LazyERPCommercialSignatureGateway(),
-        capture_gateway=LazyERPEmployeeCaptureGateway(),
+    return (
+        build_signature_urlpatterns(
+            commercial_gateway=LazyERPCommercialSignatureGateway(),
+            capture_gateway=LazyERPEmployeeCaptureGateway(),
+        )
+        + build_remote_reception_urlpatterns()
     )
 
 

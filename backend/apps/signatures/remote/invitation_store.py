@@ -154,11 +154,27 @@ def _update(db, table, previous, closed):
 
 
 def stage_invitation(record, *, schema, using="default"):
-    """Insert a new issued record, never silently replace an existing invitation."""
+    """Close expired invitations for this scope before inserting a new one."""
     db, table = _db(using), _table(schema)
     if type(record) is not Invitation or record.state != "issued":
         raise InvitationError(_ERROR)
     with db.cursor() as cursor:
+        scope = record.scope
+        cursor.execute(
+            f"""
+            UPDATE {table} SET state = 'expired', closed_at = %s
+            WHERE tenant_id = %s AND request_id = %s AND revision_id = %s
+              AND participant_id = %s AND state = 'issued' AND expires_at <= %s
+            """,
+            [
+                record.issued_at,
+                scope.tenant_id,
+                scope.request_id,
+                scope.revision_id,
+                scope.participant_id,
+                record.issued_at,
+            ],
+        )
         cursor.execute(
             f"INSERT INTO {table} ({_COLUMNS}) VALUES ("
             + ",".join(["%s"] * 15)
@@ -206,12 +222,16 @@ def exchange_invitation(
         return session_id
 
 
-def revoke_invitation(*, tenant_id, invitation_id, schema, using="default"):
+def revoke_invitation(
+    *, tenant_id, invitation_id, request_id, revision_id, schema, using="default"
+):
     """Caller has authorized revocation and holds the ordered Core locks."""
     from django.utils import timezone
 
     db, table = _db(using), _table(schema)
     current = _load(db, table, tenant_id, invitation_id, lock=True)
+    if current.scope.request_id != request_id or current.scope.revision_id != revision_id:
+        raise InvitationError(_ERROR)
     closed = close_invitation(current, now=timezone.now())
     _update(db, table, current, closed)
     return closed.state

@@ -38,7 +38,7 @@ from hmac import compare_digest
 from importlib import import_module
 from types import MappingProxyType
 from typing import Protocol
-from uuid import UUID, uuid5
+from uuid import UUID
 
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import connections, transaction
@@ -61,7 +61,6 @@ from apps.signatures.erp_sync_bridge import (
     load_dossier_evidence_history,
 )
 from apps.signatures.finalization_manifest import (
-    ExpectedRoleEvidence,
     FinalizationBinding,
     finalization_manifest,
 )
@@ -78,11 +77,21 @@ from apps.signatures.operational_finalization import (
 from apps.signatures.operational_issuance import OperationalTarget
 from apps.signatures.operational_revision_store import OperationalRevision
 from apps.signatures.outbox_store import OutboxCandidate, stage_outbox_candidate
+from apps.signatures.paper_finalization_binding import (
+    PAPER_SCAN_OUTBOX_NS,
+    build_paper_finalization_binding,
+    paper_review_outbox_event_id,
+)
 from apps.signatures.paper_scan_store import (
     MAX_PAPER_SCAN_BYTES,
     finalize_paper_scan_review_pg,
     lock_paper_scan_submission_pg,
     record_paper_scan_upload_pg,
+)
+from apps.signatures.paper_sealed_artifact import PAPER_SEALED_PROVIDER
+from apps.signatures.paper_sealed_runtime import (
+    prepare_reviewed_paper_artifact,
+    verify_paper_projection,
 )
 from apps.signatures.pdf_limits import PDFLimitError, has_basic_pdf_envelope, resolve_pdf_limit
 from apps.signatures.policies import SignaturePolicySnapshot
@@ -90,7 +99,7 @@ from apps.signatures.request_issuance import ParticipantIdentity
 from apps.signatures.trust.pyhanko_verifier import verify_pdf_pades_strict
 
 _SCHEMA = re.compile(r"[a-z_][a-z0-9_]{0,62}")
-_PAPER_SCAN_OUTBOX_NS = UUID("8d6e8f14-75de-41c8-8789-4c9df63b7a01")
+_PAPER_SCAN_OUTBOX_NS = PAPER_SCAN_OUTBOX_NS
 _CONTRACT_DOCUMENT_TYPES = frozenset({"contract", "material_contract"})
 _AMENDMENT_DOCUMENT_TYPES = frozenset({"amendment", "material_amendment", "contract_amendment"})
 _LOGISTICS_DOCUMENT_TYPES = frozenset({"delivery_note", "return_note"})
@@ -365,6 +374,7 @@ def _default_erp_sync_amendment_service(
     amendment_context: Mapping[str, object] | None = None,
     signed_pdf_bytes: bytes | None = None,
     signature_provider: str = "",
+    sealed_paper_scan: tuple[bytes, str] | None = None,
 ) -> None:
     """Invoke the REAL ERP-SYNC signed amendment application service (R01/LOT F, fail-closed)."""
     if receipt.activity == "titan":
@@ -419,13 +429,62 @@ def _default_erp_sync_amendment_service(
     raw_op_id = ctx.get("operation_id") or receipt.outbox_event_id
     op_uuid = raw_op_id if isinstance(raw_op_id, UUID) else UUID(str(raw_op_id))
 
+    reviewed_sha = (
+        sealed_paper_scan[1] if sealed_paper_scan is not None else receipt.signed_pdf_sha256
+    )
     reviews = review_model.objects.using(using).filter(
-        proposal_id=proposal_id, approved=True, scan_sha256=receipt.signed_pdf_sha256
+        proposal_id=proposal_id, approved=True, scan_sha256=reviewed_sha
     )
     explicit_review_id = ctx.get("review_id")
     if explicit_review_id is not None:
         reviews = reviews.filter(pk=explicit_review_id)
     review = reviews.order_by("-reviewed_at", "pk").first()
+    if signature_provider == PAPER_SEALED_PROVIDER:
+        # Preserve ERP-SYNC's independent approval of the *original* paper scan.
+        # The derived PDF must have been verified by the server projection bridge.
+        if (
+            sealed_paper_scan is None
+            or review is None
+            or apply_verified_fn is None
+            or type(signed_pdf_bytes) is not bytes
+            or not compare_digest(sha256(signed_pdf_bytes).hexdigest(), receipt.signed_pdf_sha256)
+            or reviews.count() != 1
+            or op_uuid != receipt.outbox_event_id
+        ):
+            raise SignatureLifecycleError("signature_amendment_review_required")
+        from apps.documents.contract_scan_review import resolve_approved_paper_scan
+
+        try:
+            reviewed_claims, reviewed_bytes = resolve_approved_paper_scan(
+                scope=receipt.activity,
+                dossier_id=draft.pk,
+                proposal_id=proposal_id,
+                review_id=review.pk,
+                actor=actor,
+            )
+            if (
+                reviewed_bytes != sealed_paper_scan[0]
+                or reviewed_claims.get("signed_pdf_sha256") != reviewed_sha
+            ):
+                raise SignatureLifecycleError("signature_pdf_readback_invalid")
+            apply_verified_fn(
+                dossier_id=draft.pk,
+                proposal_id=proposal_id,
+                verified_claims={
+                    **target,
+                    "provider": PAPER_SEALED_PROVIDER,
+                    "proof_id": str(receipt.outbox_event_id),
+                    "signed_pdf_sha256": receipt.signed_pdf_sha256,
+                },
+                signed_pdf_bytes=signed_pdf_bytes,
+                operation_id=op_uuid,
+                actor=actor,
+            )
+        except SignatureLifecycleError:
+            raise
+        except ValueError, ObjectDoesNotExist:
+            raise SignatureLifecycleError("signature_operational_target_invalid") from None
+        return
     if review is not None:
         try:
             apply_approved_fn(
@@ -822,6 +881,7 @@ def project_erp_signed_document_atomic(
     signed_document_storage_path: str = "",
     signed_pdf_bytes: bytes | None = None,
     signature_provider: str = "",
+    paper_pdf_store: PrivatePDFStore | None = None,
     using: str = "default",
 ) -> None:
     """Apply authoritative ERP-SYNC business services inside the caller's PostgreSQL transaction.
@@ -900,6 +960,29 @@ def project_erp_signed_document_atomic(
         document=doc,
     )
 
+    sealed_paper_scan = None
+    has_derived_paper = any(
+        role.key_ref == "paper_scan_review_v1" and role.manifest_sha256 != receipt.signed_pdf_sha256
+        for role in receipt.roles
+    )
+    if has_derived_paper or signature_provider == PAPER_SEALED_PROVIDER:
+        if not has_derived_paper or signature_provider != PAPER_SEALED_PROVIDER:
+            raise SignatureLifecycleError("signature_operational_finalization_conflict")
+        # Local import avoids the runtime gateway -> adapter import cycle.
+        from apps.signatures.erp_runtime_gateway import DjangoDefaultStoragePDFStore
+
+        scan, scan_sha, path = verify_paper_projection(
+            schema=s,
+            receipt=receipt,
+            signed_pdf_bytes=signed_pdf_bytes,
+            store=paper_pdf_store
+            if paper_pdf_store is not None
+            else DjangoDefaultStoragePDFStore(),
+            using=using,
+        )
+        if signed_document_storage_path != path:
+            raise SignatureLifecycleError("signature_pdf_readback_invalid")
+        sealed_paper_scan = (scan, scan_sha)
     if doc.document_type in _CONTRACT_DOCUMENT_TYPES:
         if draft.contract_revision_proposals.using(using).exists():
             from apps.documents.contract_initial_application import apply_initial_verified_contract
@@ -955,6 +1038,8 @@ def project_erp_signed_document_atomic(
 
             mark_hahitantsoa_event_draft_contract_signed(event_draft=draft, actor=actor)
     elif doc.document_type in _AMENDMENT_DOCUMENT_TYPES:
+        if sealed_paper_scan is not None and callable(apply_amendment_service):
+            raise SignatureLifecycleError("signature_amendment_service_unavailable")
         if callable(apply_amendment_service):
             apply_amendment_service(
                 draft=draft, document=doc, receipt=receipt, actor=actor, using=using
@@ -969,6 +1054,7 @@ def project_erp_signed_document_atomic(
                 amendment_context=amendment_context,
                 signed_pdf_bytes=signed_pdf_bytes,
                 signature_provider=signature_provider,
+                sealed_paper_scan=sealed_paper_scan,
             )
     elif doc.document_type in _LOGISTICS_DOCUMENT_TYPES:
         if draft.status != "confirmed" or receipt.event_id is None:
@@ -1536,6 +1622,7 @@ class DjangoCommercialSignatureGateway:
             outbox_event_id_str: str | None = None
             manifest_sha_str: str | None = None
 
+            artifact = None
             if finalized.review_status == "approved":
                 participants = tuple(
                     SignatureParticipant.objects.using(self._using)
@@ -1545,32 +1632,29 @@ class DjangoCommercialSignatureGateway:
                 if not participants:
                     raise SignatureLifecycleError("signature_operational_finalization_invalid")
 
-                role_evidence = tuple(
-                    ExpectedRoleEvidence(
-                        participant_id=p.pk,
-                        role=p.role,
-                        evidence_id=(
-                            finalized.review_id
-                            if len(participants) == 1
-                            else uuid5(_PAPER_SCAN_OUTBOX_NS, f"{finalized.review_id}:{p.pk}")
-                        ),
-                        manifest_sha256=finalized.scan_sha256,
-                        key_ref="paper_scan_review_v1",
-                    )
-                    for p in participants
+                artifact = prepare_reviewed_paper_artifact(
+                    tenant_id=self._tenant_id,
+                    request_id=req.pk,
+                    revision_id=rev.revision_id,
+                    finalized=finalized,
+                    raw=raw,
+                    store=self._pdf_store,
+                    using=self._using,
                 )
-                binding = FinalizationBinding(
+                binding = build_paper_finalization_binding(
                     tenant_id=self._tenant_id,
                     request_id=req.pk,
                     revision_id=rev.revision_id,
                     original_sha256=rev.pdf_sha256,
                     policy_sha256=req.policy_sha256,
-                    final_sha256=finalized.scan_sha256,
-                    roles=role_evidence,
+                    review_id=finalized.review_id,
+                    scan_sha256=finalized.scan_sha256,
+                    final_sha256=artifact.digest,
+                    participants=tuple((p.pk, p.role) for p in participants),
                 )
                 manifest_sha = finalization_manifest(binding)
-                outbox_event_id = uuid5(
-                    _PAPER_SCAN_OUTBOX_NS, f"{self._tenant_id}:{req.pk}:{finalized.review_id}"
+                outbox_event_id = paper_review_outbox_event_id(
+                    tenant_id=self._tenant_id, request_id=req.pk, review_id=finalized.review_id
                 )
                 candidate = OutboxCandidate(
                     event_id=outbox_event_id,
@@ -1578,7 +1662,7 @@ class DjangoCommercialSignatureGateway:
                     request_id=req.pk,
                     revision_id=rev.revision_id,
                     original_sha256=rev.pdf_sha256,
-                    final_sha256=finalized.scan_sha256,
+                    final_sha256=artifact.digest,
                     manifest_sha256=manifest_sha,
                 )
                 stage_outbox_candidate(candidate, schema=self._schema, using=self._using)
@@ -1608,9 +1692,14 @@ class DjangoCommercialSignatureGateway:
                             resolve_provenance=self._resolve_provenance,
                             apply_amendment_service=self._apply_amendment_service,
                             amendment_context=amend_ctx,
-                            signed_document_storage_path=finalized.storage_path,
-                            signed_pdf_bytes=raw,
-                            signature_provider="titansign_paper_scan_review",
+                            signed_document_storage_path=artifact.path,
+                            signed_pdf_bytes=artifact.raw,
+                            paper_pdf_store=self._pdf_store,
+                            signature_provider=(
+                                PAPER_SEALED_PROVIDER
+                                if artifact.seal_metadata
+                                else "titansign_paper_scan_review"
+                            ),
                             using=alias,
                         )
                         _mark_outbox_delivered_in_tx(
@@ -1626,7 +1715,7 @@ class DjangoCommercialSignatureGateway:
                     revision=op_revision,
                     binding=binding,
                     candidate=candidate,
-                    signed_pdf_bytes=raw,
+                    signed_pdf_bytes=artifact.raw,
                     verify_signed_pdf=self._verify_signed_pdf,
                     apply_erp_projection=apply_cb,
                     using=self._using,
@@ -1648,6 +1737,13 @@ class DjangoCommercialSignatureGateway:
                     "scan_id": str(finalized.scan_id),
                     "review_id": str(finalized.review_id),
                     "scan_sha256": finalized.scan_sha256,
+                    "signature_mode": (
+                        "paper_scan_pades_b_b"
+                        if artifact is not None and artifact.seal_metadata
+                        else "paper_scan_review"
+                    ),
+                    "pades_seal": (artifact.seal_metadata if artifact is not None else None),
+                    "signed_pdf_sha256": (artifact.digest if artifact is not None else None),
                     "decision": finalized.review_status,
                     "note": finalized.review_note,
                     "uploader_actor_id": str(finalized.uploader_actor_id),

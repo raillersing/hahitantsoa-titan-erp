@@ -5,16 +5,27 @@
  * bytes for server-side SHA-256 verification, and never exposes permanent public URLs.
  */
 
+import {
+  remoteInvitationPath,
+  type RemoteInvitationApi,
+  type RemoteInvitationIssued,
+  type RemoteInvitationRow,
+} from './remoteInvitation';
+
 export type TitanSignActivity = 'titan' | 'hahitantsoa';
 
 export interface TitanSignRuntimeFlags {
   titansign_enabled: boolean;
   employee_capture_enabled: boolean;
   paper_scan_enabled: boolean;
+  remote_signing_enabled?: boolean;
   physical_wacom_enabled: boolean;
   external_provider_enabled: boolean;
   experimental_biometrics_enabled: boolean;
   saas_enabled: boolean;
+  pades_seal_enabled?: boolean;
+  pades_seal_required?: boolean;
+  pades_is_test_pki?: boolean;
 }
 
 export interface IssuedSignatureRequest {
@@ -113,6 +124,84 @@ export interface VerifiedPdfMetadata {
   pades_reason: string;
 }
 
+export interface VerificationReportCertificateIdentity {
+  subject: string;
+  issuer: string;
+  serial_hex: string;
+  sha256: string;
+  not_before_utc: string | null;
+  not_after_utc: string | null;
+  is_self_signed: boolean;
+  seal_scope: string;
+  is_test_or_lab_pki: boolean | null;
+}
+
+export interface VerificationReport {
+  report_version: string;
+  verified_at_utc: string;
+  request_id: string;
+  revision_id: string;
+  verifier_engine: string;
+  pdf_integrity: {
+    status: string;
+    pdf_envelope_valid: boolean;
+    original_pdf_sha256: string;
+    expected_signed_pdf_sha256: string;
+    actual_signed_pdf_sha256: string;
+    matches_immutable_receipt: boolean;
+  };
+  digital_signature_presence: {
+    present: boolean;
+    inspection_indeterminate?: boolean;
+    signature_count: number;
+    profile: string;
+    overall_offline_pades_status: string;
+  };
+  final_revision_coverage: {
+    status: string;
+    covers_whole_document: boolean;
+    modification_level: string;
+  };
+  certificate_identity: VerificationReportCertificateIdentity | null;
+  cryptographic_validity: {
+    status: string;
+    intact: boolean;
+    valid: boolean;
+  };
+  trust_chain: {
+    status: string;
+    trust_roots_configured: boolean;
+    trusted_by_configured_root: boolean;
+    is_test_or_lab_pki: boolean | null;
+  };
+  time_validity: {
+    status: string;
+    signer_reported_time_utc: string | null;
+    cert_not_before_utc: string | null;
+    cert_not_after_utc: string | null;
+  };
+  revocation: {
+    status: string;
+    checked_online: boolean;
+  };
+  tsa: {
+    status: string;
+    present: boolean;
+    time_utc: string | null;
+  };
+  titansign_electronic_evidence: {
+    present: boolean;
+    signature_mode: string;
+    manifest_sha256: string | null;
+    projection_status: string | null;
+    participants_count: number;
+    identification_levels: string[];
+  };
+  identification_limits: string;
+  disclaimers: string[];
+  legal_qualification_claimed: boolean;
+}
+
 export interface AuthorizedPdfDownload {
   blob: Blob;
   sha256: string;
@@ -177,7 +266,7 @@ export class TitanSignApiError extends Error {
   }
 }
 
-export interface TitanSignApiClient {
+export interface TitanSignApiClient extends RemoteInvitationApi {
   getStatus(): Promise<TitanSignRuntimeFlags>;
   issueRequest(input: {
     activity: TitanSignActivity;
@@ -214,6 +303,7 @@ export interface TitanSignApiClient {
     dossierId: string,
   ): Promise<DossierEvidenceEntry[]>;
   getVerifiedPdfMetadata(requestId: string): Promise<VerifiedPdfMetadata>;
+  getVerificationReport?(requestId: string): Promise<VerificationReport>;
   downloadAuthorizedPdf(
     requestId: string,
     kind: 'original' | 'signed',
@@ -287,6 +377,17 @@ export function createTitanSignApiClient(
   }
 
   return {
+    async listRemoteInvitations(requestId) {
+      const result = await requestJson<{ invitations: RemoteInvitationRow[] }>(remoteInvitationPath(requestId));
+      if (!Array.isArray(result.invitations)) throw new Error('signature_invalid_response');
+      return result.invitations;
+    },
+    issueRemoteInvitation(requestId, input) {
+      return requestJson<RemoteInvitationIssued>(remoteInvitationPath(requestId), { method: 'POST', body: input });
+    },
+    revokeRemoteInvitation(requestId, invitationId) {
+      return requestJson<{ invitation_id: string; state: string }>(remoteInvitationPath(requestId, invitationId), { method: 'POST', body: {} });
+    },
     async getStatus() {
       const data = await requestJson<{ flags: TitanSignRuntimeFlags }>('/status/');
       return data.flags;
@@ -376,6 +477,11 @@ export function createTitanSignApiClient(
     getVerifiedPdfMetadata(requestId) {
       return requestJson<VerifiedPdfMetadata>(
         `/requests/${encodeURIComponent(requestId)}/verified-pdf/`,
+      );
+    },
+    getVerificationReport(requestId) {
+      return requestJson<VerificationReport>(
+        `/requests/${encodeURIComponent(requestId)}/verification-report/`,
       );
     },
     async downloadAuthorizedPdf(requestId, kind) {

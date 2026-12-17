@@ -373,7 +373,9 @@ test('Hahitantsoa : contrat et décharge, signature avant versement et confirmat
   const invoiceCard = page.getByText('Facture Officielle', { exact: true }).locator('xpath=../..');
   const deliveryCard = page.getByText('Bon de Livraison / Sortie', { exact: true }).locator('xpath=../..');
   await expect(invoiceCard.getByRole('button', { name: /Aperçu$/ })).toBeDisabled();
-  await expect(invoiceCard.locator('button[title^="La facture définitive"]')).toBeDisabled();
+  const invoiceActions = invoiceCard.getByRole('button');
+  await expect(invoiceActions).toHaveCount(2);
+  await expect(invoiceActions.nth(1)).toBeDisabled();
   await expect(deliveryCard.getByRole('button', { name: /Générer$/ })).toBeDisabled();
   const beforeSettlement = await readDocuments();
   expect(issued(beforeSettlement, invoiceKey)).toBeUndefined();
@@ -398,7 +400,8 @@ test('Hahitantsoa : contrat et décharge, signature avant versement et confirmat
   await expect(paymentDialog.getByText(/Versement enregistré et confirmé avec succès/)).toBeVisible();
   // The payment callback generates the final invoice after full settlement.
   await expect.poll(async () => Boolean(issued(await readDocuments(), invoiceKey)), { timeout: 20_000 }).toBe(true);
-  await paymentDialog.getByRole('button', { name: 'Fermer', exact: true }).click();
+  await paymentDialog.locator('button[aria-label="Fermer"]').click();
+  await expect(paymentDialog).toBeHidden();
   await page.reload();
   await expect(invoiceCard.getByRole('button', { name: /Aperçu$/ })).toBeEnabled();
   expect(issued(await readDocuments(), deliveryKey)).toBeUndefined();
