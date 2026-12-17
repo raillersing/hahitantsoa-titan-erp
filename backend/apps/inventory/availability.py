@@ -46,7 +46,9 @@ def available_inventory_quantity(
     """Authoritative residual capacity for a shared item; None means legacy basis."""
     from apps.inventory.quantity_availability import quantitative_availability_enabled
 
-    if not quantitative_availability_enabled() or inventory_item.kind not in ("article", "material"):
+    if not quantitative_availability_enabled():
+        return None
+    if inventory_item.kind not in ("article", "material"):
         return None
     from apps.inventory.stock_selectors import inventory_stock_summaries
 
