@@ -22,6 +22,9 @@ _PROJECTION_TABLE = "titansign_operational_projection_receipt"
 _OFFLINE_REPLAY_TABLE = "titansign_offline_ticket_consumption"
 _REVISION_TABLE = "titansign_operational_revision"
 _PAPER_SCAN_TABLE = "titansign_paper_scan_submission"
+_REMOTE_INVITATION_TABLE = "titansign_remote_invitation"
+_REMOTE_ATTEMPT_TABLE = "titansign_remote_attempt"
+_REMOTE_OTP_TABLE = "titansign_remote_otp_challenge"
 
 _PROJECTION_INSERT_COLUMNS = (
     "tenant_id",
@@ -94,6 +97,39 @@ _PAPER_SCAN_UPDATE_COLUMNS = (
     "review_note",
     "reviewed_at",
 )
+_REMOTE_INVITATION_INSERT_COLUMNS = (
+    "invitation_id",
+    "tenant_id",
+    "request_id",
+    "revision_id",
+    "participant_id",
+    "document_sha256",
+    "policy_sha256",
+    "consent_sha256",
+    "recipient_ref",
+    "token_sha256",
+    "issued_at",
+    "expires_at",
+    "state",
+    "closed_at",
+    "session_id",
+)
+_REMOTE_INVITATION_UPDATE_COLUMNS = ("state", "closed_at", "session_id")
+_REMOTE_ATTEMPT_INSERT_COLUMNS = ("bucket_sha256", "window_start", "hits")
+_REMOTE_ATTEMPT_UPDATE_COLUMNS = ("hits",)
+_REMOTE_OTP_INSERT_COLUMNS = (
+    "otp_id",
+    "tenant_id",
+    "invitation_id",
+    "salt_hex",
+    "code_sha256",
+    "delivery_channel",
+    "attempts",
+    "max_attempts",
+    "issued_at",
+    "expires_at",
+)
+_REMOTE_OTP_UPDATE_COLUMNS = ("attempts", "verified_at", "consumed_at")
 
 
 def _validate_identifier(value: object, *, label: str) -> str:
@@ -175,8 +211,36 @@ def paper_scan_grant_statements(schema: str, runtime_role: str) -> tuple[str, ..
     )
 
 
+def remote_signing_grant_statements(schema: str, runtime_role: str) -> tuple[str, ...]:
+    """Least-privilege grants for isolated remote invitation, attempt throttle & OTP tables."""
+    s = _validate_identifier(schema, label="schema")
+    r = _validate_identifier(runtime_role, label="role")
+    role = f'"{r}"'
+    inv = f'"{s}"."{_REMOTE_INVITATION_TABLE}"'
+    att = f'"{s}"."{_REMOTE_ATTEMPT_TABLE}"'
+    otp = f'"{s}"."{_REMOTE_OTP_TABLE}"'
+    return (
+        f"REVOKE ALL PRIVILEGES ON TABLE {inv} FROM PUBLIC, {role}",
+        f"GRANT SELECT ON TABLE {inv} TO {role}",
+        f"GRANT INSERT ({', '.join(_REMOTE_INVITATION_INSERT_COLUMNS)}) ON TABLE {inv} TO {role}",
+        f"GRANT UPDATE ({', '.join(_REMOTE_INVITATION_UPDATE_COLUMNS)}) ON TABLE {inv} TO {role}",
+        f"REVOKE ALL PRIVILEGES ON TABLE {att} FROM PUBLIC, {role}",
+        f"GRANT SELECT ON TABLE {att} TO {role}",
+        f"GRANT INSERT ({', '.join(_REMOTE_ATTEMPT_INSERT_COLUMNS)}) ON TABLE {att} TO {role}",
+        f"GRANT UPDATE ({', '.join(_REMOTE_ATTEMPT_UPDATE_COLUMNS)}) ON TABLE {att} TO {role}",
+        f"REVOKE ALL PRIVILEGES ON TABLE {otp} FROM PUBLIC, {role}",
+        f"GRANT SELECT ON TABLE {otp} TO {role}",
+        f"GRANT INSERT ({', '.join(_REMOTE_OTP_INSERT_COLUMNS)}) ON TABLE {otp} TO {role}",
+        f"GRANT UPDATE ({', '.join(_REMOTE_OTP_UPDATE_COLUMNS)}) ON TABLE {otp} TO {role}",
+    )
+
+
 def operational_runtime_grant_statements(
-    schema: str, runtime_role: str, *, include_paper_scan: bool = False
+    schema: str,
+    runtime_role: str,
+    *,
+    include_paper_scan: bool = False,
+    include_remote_signing: bool = False,
 ) -> tuple[str, ...]:
     """Complete least-privilege PostgreSQL runtime grant bundle for operational tables."""
     s = _validate_identifier(schema, label="schema")
@@ -191,6 +255,8 @@ def operational_runtime_grant_statements(
     ]
     if include_paper_scan:
         grants.extend(paper_scan_grant_statements(s, r))
+    if include_remote_signing:
+        grants.extend(remote_signing_grant_statements(s, r))
     return tuple(grants)
 
 

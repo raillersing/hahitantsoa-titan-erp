@@ -1,3 +1,5 @@
+import { computeMultiPackPricing, expandPackageDemand, findInsufficientPackageComponent, type SelectedPackageRef } from "./reservationPackageCapacity";
+import { MultiPackSelector } from "../features/materialPacks/MultiPackSelector";
 import { validateWizardSnapshot } from "./wizardSnapshot";
 import { WizardServerRecovery } from "./wizardServerRecovery";
 import { getWizardSessions, getWizardSession, downloadWizardFile } from "../api";
@@ -271,6 +273,7 @@ interface CatalogItem {
   available: number;
   price: number;
   kind: InventoryItemKind;
+  quantitative?: boolean;
 }
 function mapPreviewToCatalogItem(
   p: ReservationAvailableItemPreview,
@@ -281,7 +284,10 @@ function mapPreviewToCatalogItem(
     id: p.inventory_item_id,
     name: inventoryItem?.name || p.inventory_item_name,
     category: inventoryItem?.section || inventoryItem?.kind || p.inventory_item_kind,
-    available: stock?.available_stock ?? inventoryItem?.reported_inventory_quantity ?? 0,
+    available: p.available_quantity !== undefined
+      ? Math.min(p.available_quantity, stock?.available_stock ?? p.available_quantity)
+      : stock?.available_stock ?? inventoryItem?.reported_inventory_quantity ?? 0,
+    quantitative: p.available_quantity !== undefined || stock?.reservation_basis === "quantity",
     price: Number(inventoryItem?.rental_price ?? 0),
     kind: inventoryItem?.kind || p.inventory_item_kind,
   };
@@ -586,6 +592,7 @@ export function calculateReservationTotals({
   domain,
   hDetails,
   selectedMaterials,
+  selectedPackages = [],
   selectedServices,
   packages,
   catalog,
@@ -596,6 +603,7 @@ export function calculateReservationTotals({
   domain: DomainType;
   hDetails: Pick<HahitantsoaDetails, "rentalType" | "venuePrice" | "logisticsPrice" | "packageMode" | "packageId">;
   selectedMaterials: SelectedMaterial[];
+  selectedPackages?: SelectedPackageRef[];
   selectedServices: SelectedService[];
   packages: MaterialPackage[];
   catalog: CatalogItem[];
@@ -619,7 +627,15 @@ export function calculateReservationTotals({
   let packageTotal = 0;
   let packageDeltaTotal = 0;
   let complementaryMaterialsTotal = 0;
-  if (selectedPackage) {
+  if (selectedPackages.length > 0) {
+    const multi = computeMultiPackPricing({
+      selectedPackages,
+      packages,
+      individualMaterials: selectedMaterials,
+    });
+    packageTotal = multi.packageSubtotal;
+    complementaryMaterialsTotal = multi.complementarySubtotal;
+  } else if (selectedPackage) {
     packageTotal = selectedPackage.price;
     packageDeltaTotal = selectedPackage.lines.reduce((sum, packageLine) => {
       const selected = selectedById.get(packageLine.inventory_item);
@@ -868,6 +884,7 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
   }, []);
   
   const [selectedMaterials, setSelectedMaterials] = useState<SelectedMaterial[]>([]);
+  const [selectedPackages, setSelectedPackages] = useState<SelectedPackageRef[]>([]);
   const [selectedServices, setSelectedServices] = useState<SelectedService[]>([]);
   const [serviceCategoryFilter, setServiceCategoryFilter] = useState<string>("all");
   const [serviceSearch, setServiceSearch] = useState("");
@@ -901,33 +918,48 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
       setAvailableCatalogItems([]); setLoadingCatalog(false); setErrorCatalog(null); return;
     }
 
-    let cancelled = false;
+    const controller = new AbortController();
     setLoadingCatalog(true);
     setErrorCatalog(null);
     Promise.all([
-      getReservationAvailableItemPreviews(startAt, endAt),
-      getInventoryItems(),
+      getReservationAvailableItemPreviews(startAt, endAt, controller.signal),
+      getInventoryItems(controller.signal, false, { startAt, endAt }),
     ])
       .then(([previews, inventoryItems]) => {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           const inventoryById = new Map(inventoryItems.map(item => [item.id, item]));
-          setAvailableCatalogItems(
-            previews.map(preview => mapPreviewToCatalogItem(
+          const items = previews
+            .filter(preview => domain !== "hahitantsoa" || preview.inventory_item_kind !== "material_pack")
+            .map(preview => mapPreviewToCatalogItem(
               preview,
               inventoryById.get(preview.inventory_item_id),
-            )),
-          );
+            ));
+          const seen = new Set(items.map(item => item.id));
+          // A shared reference without residual capacity remains visible but disabled.
+          for (const item of inventoryItems) {
+            if (seen.has(item.id) || item.stock_summary?.reservation_basis !== "quantity") continue;
+            items.push({
+              id: item.id,
+              name: item.name,
+              category: item.section || item.kind,
+              available: 0, // no positive preview for this period: never infer capacity
+              price: Number(item.rental_price ?? 0),
+              kind: item.kind,
+              quantitative: true,
+            });
+          }
+          setAvailableCatalogItems(items);
         }
       })
       .catch(err => {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setErrorCatalog(err?.message || "Erreur de chargement du catalogue");
         }
       })
       .finally(() => {
-        if (!cancelled) setLoadingCatalog(false);
+        if (!controller.signal.aborted) setLoadingCatalog(false);
       });
-    return () => { cancelled = true; };
+    return () => controller.abort();
   }, [domain, hDetails.startDate, hDetails.startTime, hDetails.endDate, hDetails.endTime, tDetails.startDate, tDetails.startTime, tDetails.endDate, tDetails.endTime]);
 
   const applyParamRouting = (targetParam: string | undefined) => {
@@ -1145,6 +1177,7 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
     setUseCustomReference(false); setCustomPublicReference("");
     setEditingDraftContext({ isEditing: false, draftId: "", domain: null, publicReference: "", loading: false, error: null });
     setSelectedMaterials([]);
+    setSelectedPackages([]);
     setSelectedServices([]);
     setSelectedClientId("");
     setNewClient({ name: "", phone: "", email: "", additionalEmails: [], additionalPhones: [], type: "Particulier", notes: "", civilite: "", idType: "CIN" });
@@ -1288,6 +1321,7 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
     step >= 3 ||
     maxReachedStep >= 3 ||
     selectedMaterials.length > 0 ||
+    selectedPackages.length > 0 ||
     selectedServices.length > 0 ||
     (domain && (hDetails.startDate || tDetails.startDate))
   );
@@ -1299,7 +1333,7 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
       deliveryModifiedManually, returnModifiedManually, lastCalculatedDelivery, lastCalculatedReturn,
       useCustomReference, customPublicReference, depositRecordingKey: depositRecordingKeyRef.current, customerCreationKey: customerCreationKeyRef.current,
       path, step, maxReachedStep, clientMode, selectedClientId, newClient, domain,
-      hDetails, tDetails, selectedMaterials, selectedServices, deliveryFee, payment,
+      hDetails, tDetails, selectedMaterials, selectedPackages, selectedServices, deliveryFee, payment,
       clientAttachments: clientAttachments.map(({ file: _file, ...attachment }) => attachment),
       dedicatedAttachments: Object.fromEntries(Object.entries(dedicatedAttachments).map(([category, pages]) => [category, (pages || []).map(({ file: _file, ...rest }) => rest)])),
       paymentAttachments: paymentAttachments.map(({ file: _file, ...attachment }) => attachment),
@@ -1350,19 +1384,19 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
     if (hasDraftContent) {
       saveDraft();
     }
-  }, [hasDraftContent, step, path, maxReachedStep, clientMode, selectedClientId, newClient, domain, hDetails, tDetails, selectedMaterials, selectedServices, deliveryFee, payment, clientAttachments, dedicatedAttachments, paymentAttachments, recordedPayments, discountValue, discountIsPercentage, discountReason, prospectProformaEmission, documentReference, issuedProspectProformaId, proformaGenerated, proformaValidity, deliveryModifiedManually, returnModifiedManually, lastCalculatedDelivery, lastCalculatedReturn, useCustomReference, customPublicReference, isEditingClient, draftKey]);
+  }, [hasDraftContent, step, path, maxReachedStep, clientMode, selectedClientId, newClient, domain, hDetails, tDetails, selectedMaterials, selectedPackages, selectedServices, deliveryFee, payment, clientAttachments, dedicatedAttachments, paymentAttachments, recordedPayments, discountValue, discountIsPercentage, discountReason, prospectProformaEmission, documentReference, issuedProspectProformaId, proformaGenerated, proformaValidity, deliveryModifiedManually, returnModifiedManually, lastCalculatedDelivery, lastCalculatedReturn, useCustomReference, customPublicReference, isEditingClient, draftKey]);
 
   useEffect(() => {
     if (!hasDraftContent || checkingRecovery || draftInitializingRef.current || draftClosedRef.current || restoringDraft || recoveryConflict) return;
     const timer = setTimeout(() => { void persistRecovery().catch(() => undefined); }, 700);
     return () => clearTimeout(timer);
-  }, [hasDraftContent, checkingRecovery, step, path, maxReachedStep, clientMode, selectedClientId, newClient, domain, hDetails, tDetails, selectedMaterials, selectedServices, deliveryFee, payment, clientAttachments, dedicatedAttachments, paymentAttachments, recordedPayments, discountValue, discountIsPercentage, discountReason, prospectProformaEmission, documentReference, issuedProspectProformaId, proformaGenerated, restoringDraft, recoveryConflict]);
+  }, [hasDraftContent, checkingRecovery, step, path, maxReachedStep, clientMode, selectedClientId, newClient, domain, hDetails, tDetails, selectedMaterials, selectedPackages, selectedServices, deliveryFee, payment, clientAttachments, dedicatedAttachments, paymentAttachments, recordedPayments, discountValue, discountIsPercentage, discountReason, prospectProformaEmission, documentReference, issuedProspectProformaId, proformaGenerated, restoringDraft, recoveryConflict]);
 
   useEffect(() => {
     const handleBeforeUnload = () => { if (hasDraftContent) saveDraft(); };
     window.addEventListener("beforeunload", handleBeforeUnload);
     return () => window.removeEventListener("beforeunload", handleBeforeUnload);
-  }, [hasDraftContent, step, path, maxReachedStep, clientMode, selectedClientId, newClient, domain, hDetails, tDetails, selectedMaterials, selectedServices, deliveryFee, payment, clientAttachments, dedicatedAttachments, paymentAttachments, recordedPayments, discountValue, discountIsPercentage, discountReason, prospectProformaEmission, documentReference, issuedProspectProformaId, proformaGenerated, proformaValidity, deliveryModifiedManually, returnModifiedManually, lastCalculatedDelivery, lastCalculatedReturn, useCustomReference, customPublicReference, draftKey]);
+  }, [hasDraftContent, step, path, maxReachedStep, clientMode, selectedClientId, newClient, domain, hDetails, tDetails, selectedMaterials, selectedPackages, selectedServices, deliveryFee, payment, clientAttachments, dedicatedAttachments, paymentAttachments, recordedPayments, discountValue, discountIsPercentage, discountReason, prospectProformaEmission, documentReference, issuedProspectProformaId, proformaGenerated, proformaValidity, deliveryModifiedManually, returnModifiedManually, lastCalculatedDelivery, lastCalculatedReturn, useCustomReference, customPublicReference, draftKey]);
 
   useEffect(() => {
     if (!hasDraftContent || draftClosedRef.current || restoringDraft) return;
@@ -1456,7 +1490,9 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
       if ([restoredH.startDate, restoredH.endDate, restoredT.startDate, restoredT.endDate].some(value => value && !restoredDate(value))) setDraftWarning("Les informations sont conservées. Corrigez les dates incomplètes du brouillon pour continuer.");
       setHDetails({ ...hDetails, ...restoredH, startDate: restoredDate(restoredH.startDate), endDate: restoredDate(restoredH.endDate), bareRentalComposition: data.hDetails?.bareRentalComposition ?? (persistedSnapshot && "bare_rental_composition" in persistedSnapshot ? persistedSnapshot.bare_rental_composition : hDetails.bareRentalComposition) });
       setTDetails({ ...tDetails, ...restoredT, startDate: restoredDate(restoredT.startDate), endDate: restoredDate(restoredT.endDate), pickupDate: restoredDate(restoredT.pickupDate), returnDate: restoredDate(restoredT.returnDate), startTime: restoredT.startTime || "08:00", endTime: restoredT.endTime || "22:00" });
-      setSelectedMaterials(Array.isArray(data.selectedMaterials) ? data.selectedMaterials : []); setSelectedServices(Array.isArray(data.selectedServices) ? data.selectedServices : []);
+      setSelectedMaterials(Array.isArray(data.selectedMaterials) ? data.selectedMaterials : []);
+      setSelectedPackages(Array.isArray(data.selectedPackages) ? data.selectedPackages : []);
+      setSelectedServices(Array.isArray(data.selectedServices) ? data.selectedServices : []);
       setDeliveryFee(data.deliveryFee || ""); setPayment(data.payment || { method: "Espèces", amount: "", percent: (TITAN_DEFAULT_ADVANCE_RATE * 100).toString() });
       setClientAttachments((data.clientAttachments || []).map(restorePage));
       setDedicatedAttachments(Object.fromEntries(Object.entries(data.dedicatedAttachments || {}).map(([category, pages]) => [category, (Array.isArray(pages) ? pages : pages ? [pages] : []).map(restorePage)])));
@@ -1578,6 +1614,7 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
     domain,
     hDetails,
     selectedMaterials,
+    selectedPackages,
     selectedServices,
     packages,
     catalog,
@@ -1586,7 +1623,7 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
     discountIsPercentage,
   });
 
-  const offerFingerprint = JSON.stringify({ domain, selectedClientId, clientMode, newClient, hDetails, tDetails, selectedMaterials, selectedServices, deliveryFee, discountValue, discountIsPercentage, discountReason, proformaValidity });
+  const offerFingerprint = JSON.stringify({ domain, selectedClientId, clientMode, newClient, hDetails, tDetails, selectedMaterials, selectedPackages, selectedServices, deliveryFee, discountValue, discountIsPercentage, discountReason, proformaValidity });
   useEffect(() => {
     if (lastOfferRef.current !== null && lastOfferRef.current !== offerFingerprint && !restoringDraft) {
       setProspectProformaEmission(current => current?.draftId ? { ...current, previousDocumentId: current.documentId || current.previousDocumentId, needsRevision: true, revisionKey: undefined, revisionSourceId: undefined, documentId: undefined, htmlGenerated: false, documentPdfGenerated: false } : current);
@@ -1627,8 +1664,8 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
     if (!details.startDate || !details.startTime || !details.endDate || !details.endTime) {
       throw new Error("Renseignez les dates et heures avant d’enregistrer le dossier.");
     }
-    if (domain === "titan" && selectedMaterials.length === 0) {
-      throw new Error("Ajoutez au moins un article Titan avant d’enregistrer le dossier.");
+    if (domain === "titan" && selectedMaterials.length === 0 && selectedPackages.length === 0) {
+      throw new Error("Ajoutez au moins un article ou un pack Titan avant d’enregistrer le dossier.");
     }
 
     const periodError = reservationPeriodError(details.startDate, details.startTime, details.endDate, details.endTime);
@@ -1665,6 +1702,7 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
           guest_count: Number(hDetails.guests || 0),
           notes: formatHahitantsoaNotes(hDetails),
           lines,
+          ...(selectedPackages.length > 0 ? { package_selections: selectedPackages } : {}),
         };
         const draft = emission.draftId
           ? await updateHahitantsoaEventDraft(emission.draftId, payload)
@@ -1681,6 +1719,7 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
           discount_amount: discountAmount,
           discount_reason: discountAmount > 0 ? discountReason.trim() : "",
           lines,
+          ...(selectedPackages.length > 0 ? { package_selections: selectedPackages } : {}),
         };
         const draft = emission.draftId
           ? await updateReservationDraft(emission.draftId, payload)
@@ -1713,7 +1752,8 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
     }
     navigationSavingRef.current = true;
     try {
-      if (currentUserId && step > 0) await persistRecovery();
+      // The period step only navigates. Its next-step snapshot already includes the period.
+      if (currentUserId && step > 0 && step !== 3) await persistRecovery();
       if (step === clientStep) {
         setServerDraftSaving(true);
         await ensureCustomerId();
@@ -2015,6 +2055,7 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
           guest_count: Number(hDetails.guests || 0),
           notes: formatHahitantsoaNotes(hDetails),
           lines,
+          ...(selectedPackages.length > 0 ? { package_selections: selectedPackages } : {}),
         });
       } else {
         const updated = await updateReservationDraft(emission.draftId, {
@@ -2027,6 +2068,7 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
           discount_amount: discountAmount,
           discount_reason: discountAmount > 0 ? discountReason.trim() : "",
           lines,
+          ...(selectedPackages.length > 0 ? { package_selections: selectedPackages } : {}),
         });
         if (updated.required_deposit_amount !== undefined) {
           emission = { ...emission, requiredDepositAmount: Number(updated.required_deposit_amount) };
@@ -3296,6 +3338,26 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
         qty = 0;
       }
 
+      if (qty > 0 && selectedPackages.length > 0 && catalog.some(item => item.quantitative)) {
+        const nextIndividual = [
+          ...selectedMaterials.filter(m => m.id !== mat.id).map(m => ({ id: m.id, quantity: m.quantity })),
+          { id: mat.id, quantity: qty },
+        ];
+        const activeSelections = selectedPackages
+          .map(sel => {
+            const pkg = packages.find(p => p.id === sel.package_id);
+            return pkg && sel.quantity > 0 ? { quantity: sel.quantity, lines: pkg.lines } : null;
+          })
+          .filter((entry): entry is { quantity: number; lines: MaterialPackage["lines"] } => entry !== null);
+        const demand = expandPackageDemand(activeSelections, nextIndividual);
+        const unavailable = findInsufficientPackageComponent(demand, catalog);
+        if (unavailable) {
+          const itemName = catalog.find(c => c.id === unavailable.id)?.name ?? unavailable.id;
+          setQuantityFeedback(`${itemName} : ${unavailable.quantity} requis (packs + individuel), ${unavailable.available} disponible(s).`);
+          return;
+        }
+      }
+
       if (qty <= 0) {
         setSelectedMaterials(selectedMaterials.filter(m => m.id !== mat.id));
       } else {
@@ -3309,23 +3371,23 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
     };
 
     const handlePackageSelect = (pkgId: string) => {
-      setHDetails({...hDetails, packageMode: 'package', packageId: pkgId});
       const pkg = packages.find(p => p.id === pkgId);
-      if (pkg) {
-        // Only reset if empty or switching package entirely. Let's merge or reset.
-        const newMaterials = pkg.lines.map(art => {
-            const catItem = catalog.find(c => c.id === art.inventory_item);
-          return {
-            id: art.inventory_item,
-            name: catItem ? catItem.name : "Article Inconnu",
-            price: catItem ? catItem.price : 0,
-            quantity: art.quantity
-          };
-        });
-        setSelectedMaterials(newMaterials);
-      } else {
-        setSelectedMaterials([]);
+      const demand = pkg ? expandPackageDemand([{ lines: pkg.lines, quantity: 1 }]) : [];
+      if (pkg && catalog.some(item => item.quantitative)) {
+        const unavailable = findInsufficientPackageComponent(demand, catalog);
+        if (unavailable) {
+          const name = pkg.lines.find(line => line.inventory_item === unavailable.id)?.inventory_item_name;
+          setQuantityFeedback(
+            `${name || "Composant du pack"} : ${unavailable.quantity} requis, ${unavailable.available} disponible(s).`,
+          );
+          return;
+        }
       }
+      setHDetails({ ...hDetails, packageMode: 'package', packageId: pkgId });
+      setSelectedMaterials(demand.map(({ id, quantity }) => {
+        const item = catalog.find(candidate => candidate.id === id);
+        return { id, name: item?.name ?? "Article Inconnu", price: item?.price ?? 0, quantity };
+      }));
     };
 
     const switchToFreeCatalog = () => {
@@ -3462,7 +3524,25 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
 
           {catalogSubStep === 1 && (
             <div className="mb-6 animate-fade-in">
-              <label className="block text-sm font-medium text-slate-700 mb-2">Packages disponibles</label>
+              <MultiPackSelector
+                packages={packages}
+                selectedPackages={selectedPackages}
+                individualMaterials={selectedMaterials.map((m) => ({ id: m.id, quantity: m.quantity }))}
+                catalog={catalog}
+                onChange={(next) => {
+                  setSelectedPackages(next);
+                  if (next.length > 0) {
+                    setHDetails((prev) => ({ ...prev, packageMode: 'free', packageId: undefined }));
+                  }
+                }}
+                onFeedback={setQuantityFeedback}
+              />
+              {quantityFeedback && (
+                <div role="alert" className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+                  {quantityFeedback}
+                </div>
+              )}
+              <label className="block text-sm font-medium text-slate-700 mb-2">Packages disponibles (mode simple)</label>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {packages.map(p => (
                   <div key={p.id} className={`border rounded-xl p-4 cursor-pointer transition-colors ${hDetails.packageId === p.id ? 'border-indigo-500 bg-indigo-50 shadow-sm' : 'border-slate-200 hover:border-indigo-300'}`} onClick={() => handlePackageSelect(p.id)}>
@@ -3553,7 +3633,7 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
                         <h4 className="font-bold text-slate-800 text-sm mb-1">{item.name}</h4>
                         <div className="flex justify-between items-center text-xs text-slate-500 mb-2">
                           <span>{item.category}</span>
-                          <span className="bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded-full">{item.available} dispo</span>
+                          <span className={`${item.available > 0 ? "bg-emerald-100 text-emerald-700" : "bg-red-100 text-red-700"} px-2 py-0.5 rounded-full`}>{item.available > 0 ? `${item.available} dispo` : "Indisponible"}</span>
                         </div>
                         <div className="flex justify-between items-center mt-2">
                           <span className="font-bold text-indigo-600 text-sm">{item.price.toLocaleString('fr-FR')} Ar</span>
@@ -3615,6 +3695,17 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
           </button>
         )}
         {renderCatalogToolbar()}
+
+        {(domain === "titan" || (domain === "hahitantsoa" && hDetails.rentalType === "Location + logistique")) && (
+          <MultiPackSelector
+            packages={packages}
+            selectedPackages={selectedPackages}
+            individualMaterials={selectedMaterials.map((m) => ({ id: m.id, quantity: m.quantity }))}
+            catalog={catalog}
+            onChange={setSelectedPackages}
+            onFeedback={setQuantityFeedback}
+          />
+        )}
         
         {quantityFeedback && (
           <div className="mb-4 p-3 bg-amber-50 text-amber-700 border border-amber-200 rounded-lg text-sm flex items-center gap-2 animate-fade-in">
@@ -3656,7 +3747,7 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
                     <h4 className="font-bold text-slate-800 text-sm mb-1">{item.name}</h4>
                     <div className="flex justify-between items-center text-xs text-slate-500 mb-2">
                       <span>{item.category}</span>
-                      <span className="bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded-full">{item.available} dispo</span>
+                      <span className={`${item.available > 0 ? "bg-emerald-100 text-emerald-700" : "bg-red-100 text-red-700"} px-2 py-0.5 rounded-full`}>{item.available > 0 ? `${item.available} dispo` : "Indisponible"}</span>
                     </div>
                     <div className="flex justify-between items-center mt-2">
                       <span className="font-bold text-indigo-600 text-sm">{item.price.toLocaleString('fr-FR')} Ar</span>
@@ -4208,6 +4299,23 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
           </div>
         )}
 
+        {selectedPackages.length > 0 && (
+          <div className="mb-4 rounded-lg border border-indigo-100 bg-indigo-50/40 p-3">
+            <h5 className="mb-2 text-xs font-bold uppercase text-indigo-900">Packs sélectionnés (sans double facturation)</h5>
+            <ul className="space-y-1 text-sm">
+              {selectedPackages.map((sel) => {
+                const pkg = packages.find((p) => p.id === sel.package_id);
+                if (!pkg) return null;
+                return (
+                  <li key={sel.package_id} className="flex justify-between">
+                    <span>{sel.quantity} × {pkg.name}</span>
+                    <span className="font-semibold">{(pkg.price * sel.quantity).toLocaleString("fr-FR")} Ar</span>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
         {!(domain === 'hahitantsoa' && hDetails.packageId && hDetails.packageMode !== 'free') && (
           selectedMaterials.length === 0 ? (
             <p className="text-sm text-slate-500 italic">Aucun matériel sélectionné.</p>

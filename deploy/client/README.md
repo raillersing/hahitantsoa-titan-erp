@@ -63,3 +63,18 @@ les volumes de données.
   ajoutées dans les lots dédiés ;
 - une sauvegarde PostgreSQL doit être réalisée avant chaque mise à jour applicative ;
 - cette instance pilote ne remplace pas encore une architecture de production centralisée.
+
+## Sauvegarde, vérification et retour arrière
+
+```sh
+# 1. Sauvegarde cohérente quiescée (PostgreSQL + médias PDF/scans + secrets/clés TitanSign chiffrés)
+deploy/client/backup-macos.sh
+
+# 2. Vérification non destructive dans une base éphémère isolée
+deploy/client/restore-verify-macos.sh backups/client/client-backup-<horodatage>
+
+# 3. Retour arrière sécurisé (vérifie la cible, crée d'abord une sauvegarde de sécurité, puis restaure)
+deploy/client/rollback-macos.sh backups/client/client-backup-<horodatage> --confirm-rollback
+```
+
+La clé de chiffrement est conservée hors dépôt (`~/.config/hahitantsoa-titan-erp/backup.key`, `chmod 0600`) et doit être archivée séparément des sauvegardes. En cas de retour arrière sur une migration antérieure, redéployer l'image correspondant au `GIT_SHA` indiqué dans `MANIFEST.env`.

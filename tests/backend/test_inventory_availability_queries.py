@@ -28,7 +28,7 @@ def _request_period():
 
 
 def _create_inventory_item(name: str = "Camera", kind: str = "material") -> InventoryItem:
-    return InventoryItem.objects.create(name=name, kind=kind)
+    return InventoryItem.objects.create(name=name, kind=kind, reported_inventory_quantity=100)
 
 
 def _create_availability(

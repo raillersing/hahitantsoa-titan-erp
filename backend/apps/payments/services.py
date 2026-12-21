@@ -10,6 +10,7 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.db import transaction
+from django.db.models import Exists, OuterRef
 from django.utils import timezone
 
 from apps.audit.services import record_audit_event_on_commit
@@ -502,17 +503,34 @@ def _assert_new_reservation_payment_contract(
     *, draft: ReservationDraft | HahitantsoaEventDraft, template_key: str
 ) -> None:
     """Validate the latest contract while the caller holds the dossier row lock."""
+    from apps.documents.preconfirmation_revision import has_active_preconfirmation_revision
+
+    scope = "titan" if isinstance(draft, ReservationDraft) else "hahitantsoa"
+    if draft.status == "draft" and has_active_preconfirmation_revision(
+        scope=scope, dossier_id=draft.pk
+    ):
+        raise PaymentLifecycleError(
+            "Une proposition de révision du contrat est en cours.",
+            code="preconfirmation_revision_active",
+        )
     if draft.status == "draft" and draft.contract_signed_at is None:
         raise PaymentLifecycleError(
             "Le contrat doit être signé avant tout enregistrement de paiement.",
             code="contract_signature_required_before_payment",
         )
+    from apps.documents.models import PreconfirmationRevisionIssuance
+
+    unapplied_issuance = PreconfirmationRevisionIssuance.objects.filter(
+        issued_document_id=OuterRef("pk"),
+        application__isnull=True,
+    )
     latest_contract = (
         draft.document_instances.select_for_update()
         .filter(
             template_key=template_key,
             status__in=(DocumentInstanceStatus.GENERATED, DocumentInstanceStatus.ISSUED),
         )
+        .filter(~Exists(unapplied_issuance))
         .order_by("-created_at", "-id")
         .first()
     )

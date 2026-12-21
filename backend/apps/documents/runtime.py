@@ -382,10 +382,65 @@ def _build_hahitantsoa_contract_runtime_context(
     lines = (venue_line, *service_lines, *material_lines)
 
     venue_amount = Decimal(str(linked_event_draft.space_rental_amount or 0))
-    materials_total = sum(
-        (Decimal(str(line.unit_rental_price * line.quantity)) for line in event_lines),
-        Decimal("0"),
+    package_rows = ()
+    persisted_selections = (
+        list(
+            linked_event_draft.package_selections.select_related("package").order_by(
+                "package_name", "id"
+            )
+        )
+        if getattr(linked_event_draft, "pk", None)
+        else []
     )
+    if persisted_selections:
+        from apps.material_package.projection import dossier_package_billing_breakdown
+
+        event_lines_list = list(event_lines)
+        breakdown = dossier_package_billing_breakdown(
+            selections=persisted_selections, lines=event_lines_list
+        )
+        materials_total = breakdown.materials_total
+        package_rows = tuple(
+            {
+                "inventory_item_name": sel.package_name or sel.package.name,
+                "inventory_item_kind": "material_pack",
+                "quantity": sel.quantity,
+                "notes": "Pack matériel",
+                "sub_items": (),
+                "unit_price": _format_ariary_amount(sel.unit_price),
+                "total_price": _format_ariary_amount(Decimal(sel.unit_price) * sel.quantity),
+                "breakage_price": None,
+            }
+            for sel in persisted_selections
+        )
+        if document_instance.document_type in {
+            "proforma",
+            "contract",
+            "contract_amendment",
+            "invoice",
+        }:
+            # Show frozen packs + complementary individual quantities to avoid double billing.
+            billable_material_lines = tuple(
+                {
+                    **row,
+                    "quantity": breakdown.extra_quantities.get(line.inventory_item_id, 0),
+                    "total_price": _format_ariary_amount(
+                        line.unit_rental_price
+                        * breakdown.extra_quantities.get(line.inventory_item_id, 0)
+                    ),
+                    "notes": f"Complément hors pack ({row['notes']})"
+                    if row["notes"]
+                    else "Complément hors pack",
+                }
+                for line, row in zip(event_lines_list, material_lines)
+                if breakdown.extra_quantities.get(line.inventory_item_id, 0) > 0
+            )
+            lines = (venue_line, *service_lines, *package_rows, *billable_material_lines)
+    else:
+        materials_total = sum(
+            (Decimal(str(line.unit_rental_price * line.quantity)) for line in event_lines),
+            Decimal("0"),
+        )
     services_total = parse_hahitantsoa_services_total(linked_event_draft.service_notes)
     calculated_total = (venue_amount + materials_total + services_total).quantize(Decimal("0.01"))
     if calculated_total == Decimal("0.00") and linked_event_draft.total_amount:
@@ -484,7 +539,9 @@ def _build_hahitantsoa_contract_runtime_context(
     }
 
 
-def preview_hahitantsoa_event_draft_document_html(*, event_draft, template_key: str) -> str:
+def preview_hahitantsoa_event_draft_document_html(
+    *, event_draft, template_key: str, candidate=None
+) -> str:
     """Render an official Hahitantsoa document with live draft data without persisting it."""
     if template_key not in HAHITANTSOA_EVENT_DRAFT_PREVIEW_TEMPLATE_KEYS:
         raise DocumentRuntimeGenerationError(
@@ -503,7 +560,9 @@ def preview_hahitantsoa_event_draft_document_html(*, event_draft, template_key: 
             notes="",
         )
     )
-    context = _build_hahitantsoa_contract_runtime_context(document_instance=preview_instance)
+    context = _build_hahitantsoa_contract_runtime_context(
+        document_instance=preview_instance, candidate=candidate
+    )
     template_path = resolve_document_template_path(template_key)
     if template_path is None:
         raise DocumentRuntimeGenerationError(
@@ -603,7 +662,9 @@ def preview_hahitantsoa_event_draft_document_html(*, event_draft, template_key: 
     return html_content
 
 
-def preview_reservation_draft_document_html(*, reservation_draft, template_key: str) -> str:
+def preview_reservation_draft_document_html(
+    *, reservation_draft, template_key: str, candidate=None
+) -> str:
     """Render an official Titan document with live draft data without persisting it."""
     if template_key not in TITAN_RESERVATION_DRAFT_PREVIEW_TEMPLATE_KEYS:
         raise DocumentRuntimeGenerationError(
@@ -629,7 +690,9 @@ def preview_reservation_draft_document_html(*, reservation_draft, template_key: 
         )
     )
     preview_instance.reservation_draft = reservation_draft
-    runtime_context = _reservation_document_context(document_instance=preview_instance)
+    runtime_context = _reservation_document_context(
+        document_instance=preview_instance, candidate=candidate
+    )
     template_path = resolve_document_template_path(template_key)
     if template_path is None:
         template_path = context.template.template_path
@@ -856,6 +919,7 @@ def generate_document_instance_html(
     force: bool = False,
     capture_contract_revision: bool = False,
     contract_candidate=None,
+    preconfirmation_revision_candidate: bool = False,
 ) -> DocumentGenerationResult:
     if not capture_contract_revision:
         from apps.documents.contract_workflow import (
@@ -888,6 +952,13 @@ def generate_document_instance_html(
             "titan.material_amendment.v1": document_instance.reservation_draft_id,
             "hahitantsoa.contract_amendment.v1": document_instance.hahitantsoa_event_draft_id,
         }
+        if preconfirmation_revision_candidate:
+            owner_by_template.update(
+                {
+                    "titan.material_contract.v1": document_instance.reservation_draft_id,
+                    "hahitantsoa.contract.v1": document_instance.hahitantsoa_event_draft_id,
+                }
+            )
         if (
             not capture_contract_revision
             or force

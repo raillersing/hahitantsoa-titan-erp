@@ -23,6 +23,7 @@ def test_invitation_postgresql():
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -48,7 +49,7 @@ from apps.signatures.remote.invitation import (
     issue_invitation,
 )
 from apps.signatures.remote.invitation_store import (
-    exchange_invitation, invitation_schema_statements, stage_invitation,
+    exchange_invitation, invitation_schema_statements, revoke_invitation, stage_invitation,
 )
 schema = 'ts_remote_' + uuid4().hex
 invitations = f'"{schema}"."titansign_remote_invitation"'
@@ -65,6 +66,13 @@ try:
     scope = InvitationScope(uuid4(), uuid4(), uuid4(), uuid4(), uuid4(),
                             'a'*64, 'b'*64, 'c'*64, 'fixture-person')
     issued = issue_invitation(scope, now=now, request_expires_at=deadline)
+    expired = issue_invitation(
+        replace(scope, invitation_id=uuid4()),
+        now=now - timedelta(minutes=10),
+        request_expires_at=now - timedelta(minutes=5),
+    )
+    with transaction.atomic():
+        stage_invitation(expired.invitation, schema=schema)
     def resolve(current, alias):
         assert current == scope
         # Fixture lock models the required request-before-invitation ordering.
@@ -82,12 +90,33 @@ try:
         return session
     with transaction.atomic():
         stage_invitation(issued.invitation, schema=schema)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f'SELECT state FROM {invitations} WHERE invitation_id = %s',
+                [expired.invitation.scope.invitation_id],
+            )
+            assert cursor.fetchone() == ('expired',)
         try:
             stage_invitation(issued.invitation, schema=schema)
         except InvitationError:
             pass
         else:
             raise AssertionError('Duplicate invitation accepted')
+    for tenant, request, revision in (
+        (uuid4(), scope.request_id, scope.revision_id),
+        (scope.tenant_id, uuid4(), scope.revision_id),
+        (scope.tenant_id, scope.request_id, uuid4()),
+    ):
+        try:
+            with transaction.atomic():
+                revoke_invitation(
+                    tenant_id=tenant, request_id=request, revision_id=revision,
+                    invitation_id=scope.invitation_id, schema=schema,
+                )
+        except InvitationError:
+            pass
+        else:
+            raise AssertionError('Invitation revoked outside its scope')
     args = dict(tenant_id=scope.tenant_id, invitation_id=scope.invitation_id,
                 token=issued.token, schema=schema, resolve_current_access=resolve,
                 create_capture_session=create)
@@ -104,7 +133,10 @@ try:
     with connection.cursor() as cursor:
         cursor.execute(f'SELECT count(*) FROM {sessions}')
         assert cursor.fetchone() == (0,)
-        cursor.execute(f'SELECT state FROM {invitations}')
+        cursor.execute(
+            f'SELECT state FROM {invitations} WHERE invitation_id = %s',
+            [scope.invitation_id],
+        )
         assert cursor.fetchone() == ('issued',)
     def worker(_):
         try:
@@ -121,7 +153,10 @@ try:
     with connection.cursor() as cursor:
         cursor.execute(f'SELECT id FROM {sessions}')
         assert cursor.fetchall() == [(winners[0],)]
-        cursor.execute(f'SELECT state, session_id FROM {invitations}')
+        cursor.execute(
+            f'SELECT state, session_id FROM {invitations} WHERE invitation_id = %s',
+            [scope.invitation_id],
+        )
         assert cursor.fetchone() == ('redeemed', winners[0])
     for statement in (
         f"UPDATE {invitations} SET state = 'issued', closed_at = NULL, session_id = NULL",

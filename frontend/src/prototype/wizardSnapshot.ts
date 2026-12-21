@@ -37,6 +37,12 @@ export function validateWizardSnapshot(value: unknown, expectedStep?: number): v
     if (!record(state.dedicatedAttachments)) fail();
     for (const pages of Object.values(state.dedicatedAttachments as Record<string, unknown>)) attachments(Array.isArray(pages) ? pages : [pages]);
   }
+  if (state.selectedPackages !== undefined) {
+    if (!Array.isArray(state.selectedPackages)) fail();
+    for (const row of state.selectedPackages as unknown[]) {
+      if (!record(row) || typeof row.package_id !== "string" || typeof row.quantity !== "number" || !Number.isInteger(row.quantity) || row.quantity < 1) fail();
+    }
+  }
   for (const key of ["selectedMaterials", "selectedServices", "recordedPayments"]) {
     if (state[key] === undefined) continue;
     if (!Array.isArray(state[key])) fail();

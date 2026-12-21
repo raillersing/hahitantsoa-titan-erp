@@ -30,7 +30,7 @@ export type InventoryItem = {
     historical_out_stock?: number;
     historical_return_stock?: number;
     availability_blocked?: boolean;
-    reservation_basis?: "whole_reference";
+    reservation_basis?: "whole_reference" | "quantity";
     physical_status?: "inactive" | "out_of_stock" | "low" | "in_stock";
     low_stock_threshold?: number;
     as_of?: string;
@@ -265,6 +265,7 @@ export type ReservationAvailableItemPreview = {
   start_at: string;
   end_at: string;
   status: "available";
+  available_quantity?: number;
 };
 
 export type ReservationItemAvailabilityStatus =
@@ -280,12 +281,27 @@ export type ReservationItemAvailabilityPreview = {
   end_at: string;
   status: ReservationItemAvailabilityStatus;
   conflict_count: number;
+  available_quantity?: number;
 };
 
 export type ReservationDraftLineInput = {
   inventory_item_id: string;
   quantity: number;
   notes?: string;
+};
+
+export type DossierPackageSelectionInput = {
+  package_id: string;
+  quantity: number;
+};
+
+export type DossierPackageSelection = {
+  package_id: string;
+  package_name: string;
+  quantity: number;
+  unit_price: string;
+  line_total: string;
+  composition: { inventory_item: string; quantity: number }[];
 };
 
 export type ReservationDraftCreatePayload = {
@@ -298,6 +314,7 @@ export type ReservationDraftCreatePayload = {
   discount_amount?: number;
   discount_reason?: string;
   lines: ReservationDraftLineInput[];
+  package_selections?: DossierPackageSelectionInput[];
 };
 
 export type ReservationDraftUpdatePayload = {
@@ -310,6 +327,7 @@ export type ReservationDraftUpdatePayload = {
   discount_amount?: number;
   discount_reason?: string;
   lines?: ReservationDraftLineInput[];
+  package_selections?: DossierPackageSelectionInput[];
 };
 
 export type ReservationDraftLine = {
@@ -350,6 +368,7 @@ export type ReservationDraft = {
   cancelled_at: string | null;
   cancelled_by_id: string | null;
   lines: ReservationDraftLine[];
+  package_selections?: DossierPackageSelection[];
   created_at: string;
   updated_at: string;
   created_by_id?: string | null;
@@ -413,6 +432,7 @@ export type HahitantsoaEventDraftCreatePayload = {
   end_at: string;
   notes?: string;
   lines: HahitantsoaEventDraftLineInput[];
+  package_selections?: DossierPackageSelectionInput[];
 };
 
 export type HahitantsoaCommercialTerms = {
@@ -466,6 +486,7 @@ export type HahitantsoaEventDraftUpdatePayload = {
   end_at?: string;
   notes?: string;
   lines?: HahitantsoaEventDraftLineInput[];
+  package_selections?: DossierPackageSelectionInput[];
 };
 
 export type HahitantsoaEventDraftLine = {
@@ -511,6 +532,7 @@ export type HahitantsoaEventDraft = {
   end_at: string;
   notes: string;
   lines: HahitantsoaEventDraftLine[];
+  package_selections?: DossierPackageSelection[];
   created_at: string;
   updated_at: string;
   created_by_id?: string | null;

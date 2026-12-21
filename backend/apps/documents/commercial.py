@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 
 from apps.documents.formatting import (
     _format_ariary_amount,
@@ -354,6 +355,62 @@ def build_reservation_draft_commercial_document_context(
         if selected_lines is None
         else tuple(selected_lines)
     )
+    rendered_lines = tuple(_build_line_context(line=line) for line in active_lines)
+    persisted_selections = (
+        list(
+            reservation_draft.package_selections.select_related("package").order_by(
+                "package_name", "id"
+            )
+        )
+        if getattr(reservation_draft, "pk", None)
+        else []
+    )
+    if persisted_selections and template_definition.document_type in {
+        "proforma",
+        "material_contract",
+        "material_amendment",
+        "invoice",
+    }:
+        from apps.material_package.projection import dossier_package_billing_breakdown
+
+        breakdown = dossier_package_billing_breakdown(
+            selections=persisted_selections, lines=active_lines
+        )
+        pack_lines = tuple(
+            CommercialDocumentLineContext(
+                reservation_draft_line_id=sel.id,
+                inventory_item_id=sel.package_id,
+                inventory_item_name=sel.package_name or sel.package.name,
+                inventory_item_kind="material_pack",
+                inventory_item_description=sel.package.description or "",
+                quantity=sel.quantity,
+                unit_rental_price=Decimal(sel.unit_price),
+                total_amount=(Decimal(sel.unit_price) * sel.quantity).quantize(Decimal("0.01")),
+                notes="Pack matériel",
+            )
+            for sel in persisted_selections
+        )
+        extra_lines = tuple(
+            CommercialDocumentLineContext(
+                reservation_draft_line_id=line.id,
+                inventory_item_id=line.inventory_item_id,
+                inventory_item_name=line.inventory_item.name,
+                inventory_item_kind=line.inventory_item.kind,
+                inventory_item_description=line.inventory_item.description or "",
+                quantity=breakdown.extra_quantities[line.inventory_item_id],
+                unit_rental_price=Decimal(line.unit_rental_price),
+                total_amount=(
+                    Decimal(line.unit_rental_price)
+                    * breakdown.extra_quantities[line.inventory_item_id]
+                ).quantize(Decimal("0.01")),
+                notes=(
+                    f"Complément hors pack ({line.notes})" if line.notes else "Complément hors pack"
+                ),
+            )
+            for line in active_lines
+            if breakdown.extra_quantities.get(line.inventory_item_id, 0) > 0
+        )
+        rendered_lines = (*pack_lines, *extra_lines)
 
     return CommercialDocumentContext(
         template=CommercialDocumentTemplateContext.from_definition(template_definition),
@@ -365,7 +422,7 @@ def build_reservation_draft_commercial_document_context(
             start_at=reservation_draft.start_at,
             end_at=reservation_draft.end_at,
             notes=reservation_draft.notes or "",
-            lines=tuple(_build_line_context(line=line) for line in active_lines),
+            lines=rendered_lines,
             created_at=reservation_draft.created_at,
             updated_at=reservation_draft.updated_at,
             subtotal_amount=str(reservation_draft.subtotal_amount),

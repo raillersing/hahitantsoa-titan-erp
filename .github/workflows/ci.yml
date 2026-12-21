@@ -155,10 +155,14 @@ jobs:
           bash scripts/dev/test-erp-logged-run
 
   browser-runtime-acceptance:
-    name: Browser runtime acceptance
+    name: Browser runtime acceptance (stock ${{ matrix.stock_mode }})
     if: github.event_name == 'workflow_dispatch' && inputs.run_browser_runtime_acceptance
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        stock_mode: ["off", "on"]
 
     services:
       postgres:
@@ -186,6 +190,8 @@ jobs:
           --health-retries 5
 
     env:
+      INVENTORY_QUANTITATIVE_AVAILABILITY_ENABLED: ${{ matrix.stock_mode }}
+      PLAYWRIGHT_COMPILED_FRONTEND: "1"
       POSTGRES_DB: hahitantsoa_titan_erp_ci
       POSTGRES_USER: hahitantsoa_titan_erp_ci
       POSTGRES_PASSWORD: hahitantsoa_titan_erp_ci
@@ -225,6 +231,9 @@ jobs:
           npm --prefix frontend ci
           npm --prefix frontend exec playwright -- install --with-deps chromium
 
+      - name: Build frontend for browser acceptance
+        run: npm --prefix frontend run build
+
       - name: Provision isolated acceptance data
         env:
           DJANGO_DEV_USERNAME: phase1b-e2e
@@ -238,6 +247,10 @@ jobs:
           DJANGO_ADMIN_USERNAME=runtime-titan DJANGO_ADMIN_EMAIL=runtime-titan@example.test python backend/manage.py seed_dev_admin
           DJANGO_ADMIN_USERNAME=runtime-hahit DJANGO_ADMIN_EMAIL=runtime-hahit@example.test python backend/manage.py seed_dev_admin
           python backend/manage.py seed_dev_user
+
+      - name: Check effective browser acceptance stock mode
+        run: |
+          python backend/manage.py shell -c 'import os; from django.conf import settings; actual = settings.INVENTORY_QUANTITATIVE_AVAILABILITY_ENABLED; expected = os.environ["INVENTORY_QUANTITATIVE_AVAILABILITY_ENABLED"] == "on"; assert actual is expected, (actual, expected); print(f"Quantitative stock: {actual}")'
 
       - name: Run backend for browser acceptance
         run: |
@@ -257,19 +270,29 @@ jobs:
           # leaking across unrelated browser scenarios.
           run_group() {
             echo "Browser group: $*"
-            python -c 'import socket; s=socket.create_connection(("localhost", 6379), timeout=5); s.sendall(b"*1\r\n$8\r\nFLUSHALL\r\n"); r=s.recv(1024); s.close(); assert r.startswith(b"+OK"), r'
+            python -c 'import socket; s=socket.create_connection(("localhost", 6379), timeout=5); s.sendall(b"*1\r\n$8\r\nFLUSHALL\r\n"); r=s.recv(1024); s.close(); assert r.startswith(b"+OK"), r' || return $?
             timeout 180s npm exec playwright -- test "$@" --project='Desktop Chrome'
           }
-          run_group e2e/auth-session.spec.ts
-          run_group e2e/phase1f-real-backend.spec.ts
-          run_group e2e/phase1f-real-roles.spec.ts
-          run_group e2e/lifecycle-write-titan.spec.ts
+          result=0
+          if [ "$INVENTORY_QUANTITATIVE_AVAILABILITY_ENABLED" = "off" ]; then
+            run_group e2e/auth-session.spec.ts || result=1
+            run_group e2e/phase1f-real-backend.spec.ts || result=1
+            run_group e2e/phase1f-real-roles.spec.ts || result=1
+          fi
+          run_group e2e/lifecycle-write-titan.spec.ts || result=1
+          if [ "$INVENTORY_QUANTITATIVE_AVAILABILITY_ENABLED" = "on" ]; then
+            run_group e2e/stock-sync-shared-catalogue.spec.ts || result=1
+            for scenario in SS-E2E-01 SS-E2E-02 SS-E2E-03 SS-E2E-04; do
+              run_group e2e/stock-sync-cross-activity.spec.ts --grep "$scenario" || result=1
+            done
+          fi
+          exit "$result"
 
       - name: Upload browser diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: browser-runtime-acceptance-artifacts
+          name: browser-runtime-acceptance-artifacts-${{ matrix.stock_mode }}
           path: |
             reports/6g-r6b-browser-validation/
             backend-runtime.log

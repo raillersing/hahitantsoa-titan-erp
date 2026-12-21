@@ -30,7 +30,8 @@ import sys
 import pytest
 
 
-def test_full_commercial_lifecycle_titan_and_hahitantsoa_postgresql():
+@pytest.mark.parametrize("pades", [False, True], ids=["visual-and-paper", "pades"])
+def test_full_commercial_lifecycle_titan_and_hahitantsoa_postgresql(pades):
     port = os.environ.get("TITANSIGN_TEST_POSTGRES_PORT", "5432")
     if (
         os.environ.get("POSTGRES_DB") != "titansign_ci_schema"
@@ -313,8 +314,21 @@ try:
     rev_client = APIClient()
     rev_client.force_authenticate(user=rev_user)
 
+    from apps.signatures.paper_sealed_artifact import (
+        PAPER_SEALED_PROVIDER, verify_organizational_paper_seal,
+    )
+    from apps.signatures.trust.signer_provider import generate_synthetic_test_pki
+
+    pades = os.environ["TS_TEST_AMENDMENT_PADES"] == "1"
+    pki = generate_synthetic_test_pki(org_name="Ergon Revision CI") if pades else None
     with override_settings(
         TITANSIGN_ENABLED=True,
+        TITANSIGN_PADES_SEAL_ENABLED=pades,
+        TITANSIGN_PADES_SEAL_REQUIRED=pades,
+        TITANSIGN_PAPER_PADES_ENABLED=pades,
+        TITANSIGN_PADES_CERT_PEM=pki.signer_cert_pem if pki else "",
+        TITANSIGN_PADES_KEY_PEM=pki.signer_key_pem if pki else "",
+        TITANSIGN_PADES_TRUST_ROOTS_PEM=(pki.ca_cert_pem,) if pki else (),
         TITANSIGN_EMPLOYEE_CAPTURE_ENABLED=True,
         TITANSIGN_PAPER_SCAN_ENABLED=True,
         TITANSIGN_OPERATIONAL_FREEZE_ENABLED=True,
@@ -586,6 +600,10 @@ try:
             v2_app = ContractRevisionApplication.objects.get(**owner, revision_number=2)
             assert v2_app.predecessor_application_id == v1_app.pk
             assert v2_app.provider == "titansign_native_visual"
+            assert v2_app.signed_pdf_sha256 == v2_fin["signed_pdf_sha256"]
+            if pades:
+                assert v2_fin["signature_mode"] == "internal_visual_pades_b_b"
+                assert v1_fin["signature_mode"] == "internal_visual_pades_b_b"
             draft.refresh_from_db()
             assert draft.total_amount == Decimal("1000000.00")
 
@@ -737,7 +755,14 @@ try:
 
             v3_app = ContractRevisionApplication.objects.get(**owner, revision_number=3)
             assert v3_app.predecessor_application_id == v2_app.pk
-            assert v3_app.provider == "manual_paper_scan"
+            assert v3_app.provider == (PAPER_SEALED_PROVIDER if pades else "manual_paper_scan")
+            if pades:
+                pdf = rev_client.get(f"/api/v1/signatures/requests/{v3_req_id}/pdf/signed/")
+                assert pdf.status_code == 200
+                assert sha256(pdf.content).hexdigest() == v3_app.signed_pdf_sha256
+                verify_organizational_paper_seal(
+                    v3_scan, pdf.content, trust_roots_pem=(pki.ca_cert_pem,)
+                )
             assert ContractRevisionApplication.objects.filter(**owner).count() == 3
             draft.refresh_from_db()
             assert draft.total_amount == Decimal("1000000.00")  # Same-amount swap preserved!
@@ -933,7 +958,7 @@ finally:
         capture_output=True,
         text=True,
         timeout=180,
-        env=os.environ.copy(),
+        env={**os.environ, "TS_TEST_AMENDMENT_PADES": "1" if pades else "0"},
     )
     assert result.returncode == 0, f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
     assert "FULL_COMMERCIAL_UAT_TITAN_AND_HAHITANTSOA_OK" in result.stdout

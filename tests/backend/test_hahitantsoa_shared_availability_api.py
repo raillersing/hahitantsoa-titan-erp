@@ -50,6 +50,7 @@ def _create_inventory_item(*, name: str, kind: str, description: str = "") -> In
     return InventoryItem.objects.create(
         name=name,
         kind=kind,
+        reported_inventory_quantity=1,
         description=description,
         is_active=True,
         is_deleted=False,
@@ -77,7 +78,11 @@ def test_hahitantsoa_shared_availability_rejects_unauthenticated_user(client) ->
     assert response.status_code in {401, 403}
 
 
-def test_authenticated_user_can_read_hahitantsoa_shared_availability(authenticated_client) -> None:
+@pytest.mark.parametrize("quantitative", [False, True])
+def test_authenticated_user_can_read_hahitantsoa_shared_availability(
+    authenticated_client, settings, quantitative
+) -> None:
+    settings.INVENTORY_QUANTITATIVE_AVAILABILITY_ENABLED = quantitative
     start_at, end_at = _valid_period_bounds()
     material = _create_inventory_item(name="Alpha material", kind="material", description="A")
     article = _create_inventory_item(name="Beta article", kind="article", description="B")
@@ -103,8 +108,13 @@ def test_authenticated_user_can_read_hahitantsoa_shared_availability(authenticat
     ]
     assert [item["inventory_item_description"] for item in payload["items"]] == ["A", "B"]
     for item in payload["items"]:
-        assert set(item) == EXPECTED_ITEM_FIELDS
+        expected_fields = (
+            EXPECTED_ITEM_FIELDS | {"available_quantity"} if quantitative else EXPECTED_ITEM_FIELDS
+        )
+        assert set(item) == expected_fields
         assert item["status"] == "available"
+        if quantitative:
+            assert item["available_quantity"] == 1
 
 
 def test_hahitantsoa_shared_availability_excludes_material_pack_and_unavailable_items(

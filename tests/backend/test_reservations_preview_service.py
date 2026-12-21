@@ -17,6 +17,12 @@ from apps.reservations.services import preview_reservation_item_service
 pytestmark = pytest.mark.django_db
 
 
+@pytest.fixture(autouse=True)
+def _force_binary_availability_mode(settings):
+    """These tests verify the legacy whole-reference (flag OFF) contract."""
+    settings.INVENTORY_QUANTITATIVE_AVAILABILITY_ENABLED = False
+
+
 def _valid_period_bounds() -> tuple[datetime, datetime]:
     start_at = timezone.now().replace(microsecond=0)
     end_at = start_at + timedelta(hours=2)

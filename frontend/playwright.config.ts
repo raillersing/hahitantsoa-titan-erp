@@ -7,6 +7,7 @@ if (!/^\d+$/.test(configuredFrontendPort) || Number(configuredFrontendPort) < 10
 }
 
 const frontendPort = Number(configuredFrontendPort);
+const frontendCommand = process.env.PLAYWRIGHT_COMPILED_FRONTEND === '1' ? 'preview' : 'dev';
 const baseURL = process.env.PLAYWRIGHT_BASE_URL ?? `http://127.0.0.1:${frontendPort}`;
 
 export default defineConfig({
@@ -43,7 +44,7 @@ export default defineConfig({
     }
   ],
   webServer: {
-    command: `npm run dev -- --host 127.0.0.1 --port ${frontendPort} --strictPort`,
+    command: `npm run ${frontendCommand} -- --host 127.0.0.1 --port ${frontendPort} --strictPort`,
     url: baseURL,
     reuseExistingServer: false,
     timeout: 30000,

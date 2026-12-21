@@ -120,7 +120,9 @@ def test_classified_breakage_closes_return_expectation_without_double_deduction(
 
 
 @pytest.mark.parametrize("domain", ["titan", "hahitantsoa", "manual"])
-def test_period_blocks_reference_only_in_requested_half_open_period(domain):
+@pytest.mark.parametrize("quantitative", [False, True])
+def test_period_blocks_reference_only_in_requested_half_open_period(domain, quantitative, settings):
+    settings.INVENTORY_QUANTITATIVE_AVAILABILITY_ENABLED = quantitative
     stock_item = item()
     now = timezone.now()
     start = now + timedelta(days=1)
@@ -142,7 +144,7 @@ def test_period_blocks_reference_only_in_requested_half_open_period(domain):
     result = summary(stock_item, at=now, start_at=start, end_at=end)
     assert result["available_stock"] == 0
     assert result["reserved_stock"] == 10
-    assert result["reservation_basis"] == "whole_reference"
+    assert result["reservation_basis"] == ("quantity" if quantitative else "whole_reference")
     assert result["physical_status"] == "in_stock"
     assert (
         summary(stock_item, at=now, start_at=end, end_at=end + timedelta(hours=1))[
@@ -170,11 +172,16 @@ def test_stock_status_separates_inactive_low_and_empty():
     assert summary(stock_item)["physical_status"] == "out_of_stock"
 
 
-def test_stock_list_batches_queries_independent_of_item_count(django_assert_num_queries):
+@pytest.mark.parametrize(("quantitative", "queries"), [(False, 3), (True, 4)])
+def test_stock_list_batches_queries_independent_of_item_count(
+    django_assert_num_queries, quantitative, queries, settings
+):
+    settings.INVENTORY_QUANTITATIVE_AVAILABILITY_ENABLED = quantitative
     items = [item(name=f"Chaise {number}") for number in range(12)]
-    with django_assert_num_queries(3):
-        result = InventoryItemSerializer(items, many=True).data
-    assert len(result) == 12
+    for selection in (items[:1], items):
+        with django_assert_num_queries(queries):
+            result = InventoryItemSerializer(selection, many=True).data
+        assert len(result) == len(selection)
 
 
 @pytest.mark.parametrize(

@@ -29,7 +29,7 @@ def _create_inventory_item(
     name: str,
     kind: str = "material",
 ) -> InventoryItem:
-    return InventoryItem.objects.create(name=name, kind=kind)
+    return InventoryItem.objects.create(name=name, kind=kind, reported_inventory_quantity=1)
 
 
 def test_available_items_options_service_never_returns_forbidden_kinds() -> None:

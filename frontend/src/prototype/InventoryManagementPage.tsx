@@ -737,7 +737,7 @@ export default function InventoryManagementPage({ onNavigate }: { onNavigate: (s
                       )}
                     </td>
                   )}
-                  {isColumnVisible("reserved") && <td className="p-4 text-blue-600 font-medium text-right" title="Stock bloqué par référence sur la période, sans nouvelle soustraction au stock physique">{item.reservedStock}</td>}
+                  {isColumnVisible("reserved") && <td className="p-4 text-blue-600 font-medium text-right" title="Quantité engagée encore présente en stock sur la période ; blocage intégral pour les références non quantifiées">{item.reservedStock}</td>}
                   {isColumnVisible("out") && <td className="p-4 text-purple-600 font-medium text-right">{item.outStock}</td>}
                   {isColumnVisible("return") && <td className="p-4 text-amber-600 font-medium text-right">{item.expectedReturnStock}</td>}
                   {isColumnVisible("damaged") && <td className="p-4 text-red-600 font-medium text-right">{item.brokenLostStock}</td>}

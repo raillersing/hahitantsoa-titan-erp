@@ -2,6 +2,7 @@ from django.contrib import admin
 from django.urls import include, path
 from drf_spectacular.views import SpectacularAPIView, SpectacularRedocView, SpectacularSwaggerView
 
+from apps.signatures.remote.mobile_views import mobile_asset, mobile_page
 from apps.signatures.urls import build_erp_runtime_urlpatterns
 from config.health import healthz, readyz
 from config.metrics import metrics
@@ -32,6 +33,12 @@ urlpatterns = [
     path("api/v1/reports/", include("apps.common.urls")),
     path("api/v1/numbering/", include("apps.common.numbering_urls")),
     path("api/v1/signatures/", include(build_erp_runtime_urlpatterns())),
+    path("sign/remote/assets/<str:filename>", mobile_asset, name="titansign-remote-asset"),
+    path(
+        "sign/remote/<uuid:tenant_id>/<uuid:invitation_id>",
+        mobile_page,
+        name="titansign-remote-mobile",
+    ),
     path("readyz/", readyz, name="readyz"),
     path("metrics/", metrics, name="metrics"),
     path("api-auth/", include("rest_framework.urls", namespace="rest_framework")),

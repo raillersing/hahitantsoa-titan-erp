@@ -57,6 +57,7 @@ import { ProformaVersionHistoryModal } from "../components/ProformaVersionHistor
 import { buildProformaVersionHistory } from "../proformaVersionHistory";
 import { hasContractSignature } from "../syncContractEvidence";
 import { DossierCommercialSignatureSection } from "../features/signatures/components/DossierCommercialSignatureSection";
+import { PreconfirmationRevisionPanel } from "../features/contractRevision/PreconfirmationRevisionPanel";
 import { formatOperationalRevision, listFiscalDocuments, selectFiscalArtifact } from "../syncFiscalDocuments";
 import {
   DraftConflictResolutionModal,
@@ -307,6 +308,8 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
   const canWriteFinancials = caps ? (caps.canManageFinance || caps.canSensitiveWrite) : true;
 
   const [draft, setDraft] = useState<HahitantsoaEventDraft | null>(null);
+  const [signatureRefreshKey, setSignatureRefreshKey] = useState(0);
+  const [revisionRefreshKey, setRevisionRefreshKey] = useState(0);
   const [customer, setCustomer] = useState<Customer | null>(null);
   const [preflight, setPreflight] = useState<HahitantsoaEventDraftConfirmationPreflight | null>(null);
   const [documents, setDocuments] = useState<DocumentInstance[]>([]);
@@ -3545,7 +3548,22 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                 </div>
               </div>
 
-              <DossierCommercialSignatureSection activity="hahitantsoa" dossierId={draft.id} />
+              <DossierCommercialSignatureSection
+                activity="hahitantsoa"
+                dossierId={draft.id}
+                refreshKey={signatureRefreshKey}
+                onStateMutated={() => setRevisionRefreshKey((value) => value + 1)}
+              />
+                {canSensitiveWrite && draft.contract_signed_at && (
+                  <PreconfirmationRevisionPanel
+                    key={`preconfirmation-${draft.id}`}
+                    scope="hahitantsoa"
+                    dossierId={draft.id}
+                    refreshKey={revisionRefreshKey}
+                    onSignatureTargetChanged={() => setSignatureRefreshKey((value) => value + 1)}
+                    onRevisionApplied={() => void load()}
+                  />
+                )}
 
               {/* Historique des versements avec bouton reçu de paiement officiel */}
               <div className="mt-6 rounded-xl border border-slate-200 bg-white p-5">

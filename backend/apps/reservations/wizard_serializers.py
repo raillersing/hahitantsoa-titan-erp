@@ -22,7 +22,8 @@ routeParam editingDraftContext isEditingClient documentReference issuedProspectP
 proformaGenerated proformaValidity deliveryModifiedManually returnModifiedManually
 lastCalculatedDelivery lastCalculatedReturn useCustomReference customPublicReference
  depositRecordingKey customerCreationKey path step maxReachedStep clientMode selectedClientId
-newClient domain hDetails tDetails selectedMaterials selectedServices deliveryFee payment
+newClient domain hDetails tDetails selectedMaterials selectedPackages selectedServices
+deliveryFee payment
 clientAttachments dedicatedAttachments paymentAttachments recordedPayments discountValue
  discountIsPercentage discountReason prospectProformaEmission
 """.split()

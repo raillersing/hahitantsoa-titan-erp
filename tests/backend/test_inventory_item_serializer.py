@@ -85,7 +85,8 @@ def test_inventory_item_serializer_rejects_disallowed_kinds_without_exposing_val
     assert kind not in str(serializer.errors["kind"])
 
 
-def test_inventory_item_serializer_serializes_unsaved_instance() -> None:
+def test_inventory_item_serializer_serializes_unsaved_instance(settings) -> None:
+    settings.INVENTORY_QUANTITATIVE_AVAILABILITY_ENABLED = False
     item = InventoryItem(name="Camera", kind="material", description="4K camera")
     item.code = "CAM-01"
     item.section = "Photo"

@@ -19,17 +19,21 @@ class Command(BaseCommand):
             )
             return
 
+        self.seed_item(FIXTURE_ITEM_NAME, "E2E-TITAN-AVAILABLE", 1)
+        self.seed_item("E2E-STOCK-SYNC-500", "E2E-STOCK-SYNC-500", 500)
+
+    def seed_item(self, name, code, quantity):
         item, created = InventoryItem.objects.get_or_create(
-            name=FIXTURE_ITEM_NAME,
+            name=name,
             defaults={"kind": InventoryItemKind.MATERIAL.value},
         )
         item.kind = InventoryItemKind.MATERIAL.value
         item.description = "Fixture éphémère de recette navigateur Titan."
-        item.code = "E2E-TITAN-AVAILABLE"
+        item.code = code
         item.unit = "unité"
         item.rental_price = Decimal("100000.00")
         item.breakage_price = Decimal("200000.00")
-        item.reported_inventory_quantity = 1
+        item.reported_inventory_quantity = quantity
         item.reported_damaged_quantity = 0
         item.is_active = True
         item.is_deleted = False

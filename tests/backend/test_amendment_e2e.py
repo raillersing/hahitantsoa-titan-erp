@@ -126,6 +126,7 @@ def test_hahitantsoa_logistics_amendment_on_confirmed_event(auth_client, api_use
         name="Chaise Napoléon",
         kind="material",
         rental_price=Decimal("2500.00"),
+        reported_inventory_quantity=500,
         created_by=api_user,
     )
     start_at = timezone.now() + timedelta(days=10)
@@ -212,6 +213,7 @@ def test_hahitantsoa_unconfirmed_draft_patch_update(auth_client, api_user):
         name="Table Ronde",
         kind="material",
         rental_price=Decimal("15000.00"),
+        reported_inventory_quantity=500,
         created_by=api_user,
     )
     start_at = timezone.now() + timedelta(days=10)
@@ -270,6 +272,7 @@ def test_titan_amendment_on_confirmed_reservation(auth_client, api_user):
         name="Tente 10x10",
         kind="material",
         rental_price=Decimal("500000.00"),
+        reported_inventory_quantity=500,
         created_by=api_user,
     )
     start_at = timezone.now() + timedelta(days=10)
@@ -430,7 +433,11 @@ def test_hahitantsoa_invalid_amendment_data_is_controlled_and_rolls_back(auth_cl
 def test_titan_amendment_pdf_failure_is_controlled_and_rolls_back(auth_client, api_user):
     customer = Customer.objects.create(display_name="Client Titan PDF", created_by=api_user)
     item = InventoryItem.objects.create(
-        name="Tente PDF", kind="material", rental_price=Decimal("500000.00"), created_by=api_user
+        name="Tente PDF",
+        kind="material",
+        rental_price=Decimal("500000.00"),
+        reported_inventory_quantity=500,
+        created_by=api_user,
     )
     start_at = timezone.now() + timedelta(days=10)
     end_at = start_at + timedelta(hours=8)

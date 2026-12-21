@@ -30,7 +30,7 @@ def _create_inventory_item(
     name: str = "Camera",
     kind: str = "material",
 ) -> InventoryItem:
-    return InventoryItem.objects.create(name=name, kind=kind)
+    return InventoryItem.objects.create(name=name, kind=kind, reported_inventory_quantity=100)
 
 
 def _create_availability(
@@ -61,6 +61,7 @@ def _create_availability(
 )
 def test_validate_reservation_item_availability_request_accepts_available_allowed_kind(
     inventory_item_kind: str,
+    settings,
 ) -> None:
     item = _create_inventory_item(kind=inventory_item_kind)
     start_at, end_at = _valid_period_bounds()
@@ -75,7 +76,13 @@ def test_validate_reservation_item_availability_request_accepts_available_allowe
     assert validation.valid is True
     assert validation.available is True
     assert validation.errors == ()
-    assert validation.inventory_unit_count is None
+    expected_count = (
+        100
+        if settings.INVENTORY_QUANTITATIVE_AVAILABILITY_ENABLED
+        and inventory_item_kind != "material_pack"
+        else None
+    )
+    assert validation.inventory_unit_count == expected_count
     assert isinstance(validation.details, ReservationItemAvailabilityDetails)
     assert validation.details.item_validation.inventory_item_kind == inventory_item_kind
     assert validation.details.item_validation.period.start_at == start_at
@@ -92,6 +99,7 @@ def test_validate_reservation_item_availability_request_accepts_available_allowe
 )
 def test_validate_reservation_item_availability_request_reports_conflicts(
     status: InventoryAvailabilityStatus,
+    settings,
 ) -> None:
     item = _create_inventory_item()
     start_at, end_at = _valid_period_bounds()
@@ -112,7 +120,8 @@ def test_validate_reservation_item_availability_request_reports_conflicts(
     assert validation.valid is True
     assert validation.available is False
     assert validation.errors == (INVENTORY_ITEM_UNAVAILABLE_ERROR,)
-    assert validation.inventory_unit_count is None
+    expected_count = 0 if settings.INVENTORY_QUANTITATIVE_AVAILABILITY_ENABLED else None
+    assert validation.inventory_unit_count == expected_count
     assert validation.details is not None
     assert validation.details.conflicts == (conflict,)
 
@@ -126,6 +135,7 @@ def test_validate_reservation_item_availability_request_reports_conflicts(
 )
 def test_validate_reservation_item_availability_request_ignores_soft_deleted_conflicts(
     status: InventoryAvailabilityStatus,
+    settings,
 ) -> None:
     item = _create_inventory_item()
     start_at, end_at = _valid_period_bounds()
@@ -147,7 +157,8 @@ def test_validate_reservation_item_availability_request_ignores_soft_deleted_con
     assert validation.valid is True
     assert validation.available is True
     assert validation.errors == ()
-    assert validation.inventory_unit_count is None
+    expected_count = 100 if settings.INVENTORY_QUANTITATIVE_AVAILABILITY_ENABLED else None
+    assert validation.inventory_unit_count == expected_count
     assert validation.details is not None
     assert validation.details.conflicts == ()
 

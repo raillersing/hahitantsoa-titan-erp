@@ -25,7 +25,8 @@ import sys
 import pytest
 
 
-def test_unified_ergon_titansign_http_and_postgresql_acceptance():
+@pytest.mark.parametrize("mode", ["plain-paper", "sealed-paper", "remote"])
+def test_unified_ergon_titansign_http_and_postgresql_acceptance(mode):
     port = os.environ.get("TITANSIGN_TEST_POSTGRES_PORT", "5432")
     if (
         os.environ.get("POSTGRES_DB") != "titansign_ci_schema"
@@ -143,6 +144,8 @@ try:
     # Apply 0001..0006 + least-privilege grants via official management command
     call_command(
         'migrate_titansign',
+        target=('0007_remote_invitation_and_attempts'
+                if os.environ['TS_TEST_MODE'] == 'remote' else '0006_paper_scan_submission'),
         schema=schema,
         create_schema=True,
         runtime_role=role,
@@ -315,12 +318,31 @@ try:
         )
         assert r_kill.status_code == 503
 
+    seal_paper = os.environ["TS_TEST_MODE"] == "sealed-paper"
+    remote = os.environ["TS_TEST_MODE"] == "remote"
+    from apps.signatures.trust.signer_provider import generate_synthetic_test_pki
+    from apps.signatures.paper_sealed_artifact import verify_organizational_paper_seal
+
+    pki = generate_synthetic_test_pki(org_name="Ergon Paper CI") if seal_paper else None
     # 2. ON mode: complete Titan + Hahitantsoa real HTTP + PostgreSQL + DEC-009 journeys
     with override_settings(
         TITANSIGN_ENABLED=True,
         TITANSIGN_EMPLOYEE_CAPTURE_ENABLED=True,
         TITANSIGN_PAPER_SCAN_ENABLED=True,
         TITANSIGN_OPERATIONAL_FREEZE_ENABLED=True,
+        TITANSIGN_PADES_SEAL_ENABLED=seal_paper,
+        TITANSIGN_PADES_SEAL_REQUIRED=seal_paper,
+        TITANSIGN_PAPER_PADES_ENABLED=seal_paper,
+        TITANSIGN_PRIVATE_COLLECTIVE_UAT=remote,
+        TITANSIGN_REMOTE_SIGNING_ENABLED=remote,
+        TITANSIGN_REMOTE_ISOLATED_RECEPTION=remote,
+        TITANSIGN_REMOTE_RECEPTION_QUALIFIED=remote,
+        TITANSIGN_REMOTE_SIMULATED_OTP_ECHO=remote,
+        TITANSIGN_REMOTE_PUBLIC_ORIGIN="https://testserver",
+        TITANSIGN_REMOTE_ATTEMPT_HMAC_KEY="0123456789abcdef" * 3,
+        TITANSIGN_PADES_CERT_PEM=pki.signer_cert_pem if pki else "",
+        TITANSIGN_PADES_KEY_PEM=pki.signer_key_pem if pki else "",
+        TITANSIGN_PADES_TRUST_ROOTS_PEM=(pki.ca_cert_pem,) if pki else (),
         TITANSIGN_EVIDENCE_WRAPPING_KEY='ergon-test-only-wrapping-key-32bytes-0001',
     ):
         r_status = op_client.get('/api/v1/signatures/status/')
@@ -424,6 +446,102 @@ try:
             assert r_sub.status_code == 200, r_sub.content
             assert r_sub.json()['state'] == 'staged'
 
+            if remote:
+                from importlib import import_module
+                from types import ModuleType
+                from urllib.parse import urlsplit
+                from django.urls import include, path
+                from apps.signatures.remote.reception_urls import build_remote_reception_urlpatterns
+
+                remote_urls = ModuleType("test_remote_urlconf")
+                routes = build_remote_reception_urlpatterns()
+                assert routes
+                remote_urls.urlpatterns = [
+                    path("api/v1/signatures/", include(routes)),
+                    *import_module("config.urls").urlpatterns,
+                ]
+                from apps.signatures.remote.invitation import InvitationScope, issue_invitation
+                from apps.signatures.remote.invitation_store import stage_invitation
+
+                existing_client = next(p for p in ctx2["participants"] if p["role"] == "client")
+                now = timezone.now()
+                expired_scope = InvitationScope(
+                    uuid4(), tenant_id, UUID(req_id), UUID(ctx2["revision_id"]),
+                    UUID(existing_client["participant_id"]), ctx["document_sha256"],
+                    "a" * 64, "b" * 64, "expired-fixture",
+                )
+                expired = issue_invitation(
+                    expired_scope, now=now - timedelta(minutes=10),
+                    request_expires_at=now - timedelta(minutes=5),
+                )
+                with transaction.atomic():
+                    stage_invitation(expired.invitation, schema=schema)
+                with override_settings(ROOT_URLCONF=remote_urls):
+                    invited = op_client.post(
+                        f"/api/v1/signatures/requests/{req_id}/remote-invitations/",
+                        {"signer_name": "Client Recette",
+                         "recipient_contact": "fixture@ergon.test"},
+                        format="json", secure=True,
+                    )
+                    assert invited.status_code == 201, invited.status_code
+                    with connection.cursor() as cur:
+                        cur.execute(
+                            f'SELECT state FROM "{schema}".titansign_remote_invitation '
+                            'WHERE invitation_id = %s',
+                            [expired_scope.invitation_id],
+                        )
+                        assert cur.fetchone() == ("expired",)
+                    invitation = invited.json()
+                    token = urlsplit(invitation["signing_url"]).fragment.removeprefix("token=")
+                    root = f"/api/v1/signatures/remote/{tenant_id}/{invitation['invitation_id']}"
+                    client = APIClient()
+                    second = APIClient()
+                    otp = client.post(
+                        f"{root}/otp/request/", {"token": token}, format="json", secure=True
+                    )
+                    assert otp.status_code == 200, otp.status_code
+                    otp_facts = otp.json()
+                    auth = {"token": token, "otp_id": otp_facts["otp_id"]}
+                    grant_response = client.post(
+                        f"{root}/otp/verify/", {**auth, "code": otp_facts["simulated_otp_code"]},
+                        format="json", secure=True,
+                    )
+                    assert grant_response.status_code == 200, grant_response.status_code
+                    grant = grant_response.json()
+                    denied = second.post(
+                        f"{root}/original-pdf/", auth, format="json", secure=True,
+                        REMOTE_ADDR="127.0.0.2",
+                    )
+                    assert denied.status_code == 403, denied.status_code
+                    auth["remote_session"] = grant["remote_session"]
+                    original = client.post(
+                        f"{root}/original-pdf/", auth, format="json", secure=True
+                    )
+                    assert original.status_code == 200, original.status_code
+                    assert original.content == orig_pdf
+                    submitted = client.post(
+                        f"{root}/submit/",
+                        {
+                            **auth, "consent_sha256": grant["consent_sha256"],
+                            "idempotency_key": str(uuid4()),
+                            "visual_payload": {
+                                "version": "titansign-visual-v1",
+                                "session_id": invitation["invitation_id"],
+                                "document_sha256": grant["document_sha256"],
+                                "strokes": [[{"x": 0.1, "y": 0.2}, {"x": 0.8, "y": 0.7}]],
+                            },
+                        },
+                        format="json", secure=True,
+                    )
+                    assert submitted.status_code == 200, submitted.status_code
+                    assert submitted.json()["state"] == "completed"
+                    final = client.post(f"{root}/final-pdf/", auth, format="json", secure=True)
+                    assert final.status_code == 200, final.status_code
+                    assert sha256(final.content).hexdigest() == final["X-TitanSign-PDF-SHA256"]
+                draft.refresh_from_db()
+                assert draft.contract_signed_at is not None
+                continue
+
             # Upload real signed PDF scan -> self-review forbidden (403)
             r_up = op_client.post(
                 f'/api/v1/signatures/requests/{req_id}/paper-scan/upload/',
@@ -442,15 +560,53 @@ try:
             assert r_self.status_code == 403
 
             # Independent review approves -> real DEC-009 contract_signed_at set atomically
-            r_rev = rev_client.post(
-                f'/api/v1/signatures/requests/{req_id}/paper-scan/review/',
-                data=json.dumps({
-                    'scan_id': scan_id, 'decision': 'approved', 'note': 'Wet ink verified'
-                }),
-                content_type='application/json',
+            deferred = seal_paper and activity == 'hahitantsoa'
+            from contextlib import nullcontext
+            from unittest.mock import patch
+
+            from apps.signatures import erp_runtime_gateway
+            from apps.signatures.management.commands.process_titansign_outbox import (
+                process_unprojected_titansign_receipts,
             )
-            assert r_rev.status_code == 200, r_rev.content
-            assert r_rev.json()['projection_status'] == 'projected'
+
+            build_gateway = erp_runtime_gateway.LazyERPCommercialSignatureGateway._build_gateway
+
+            def build_deferred(self, **kwargs):
+                schema_name, tenant, gateway = build_gateway(self, **kwargs)
+                gateway._auto_project_approved_scan = False
+                return schema_name, tenant, gateway
+
+            with (
+                patch.object(
+                    erp_runtime_gateway.LazyERPCommercialSignatureGateway,
+                    '_build_gateway',
+                    build_deferred,
+                ) if deferred else nullcontext()
+            ):
+                r_rev = rev_client.post(
+                    f'/api/v1/signatures/requests/{req_id}/paper-scan/review/',
+                    data=json.dumps({
+                        'scan_id': scan_id, 'decision': 'approved', 'note': 'Wet ink verified'
+                    }),
+                    content_type='application/json',
+                )
+                assert r_rev.status_code == 200, r_rev.content
+                assert r_rev.json()['projection_status'] == (
+                    'unprojected' if deferred else 'projected'
+                )
+
+            if deferred:
+                draft.refresh_from_db()
+                assert draft.contract_signed_at is None
+                connections.close_all()
+                replay = process_unprojected_titansign_receipts(
+                    actor=reviewer, schema=schema, tenant_id=tenant_id
+                )
+                assert replay["projected"] == 1 and replay["failed"] == 0, replay
+                repeat = process_unprojected_titansign_receipts(
+                    actor=reviewer, schema=schema, tenant_id=tenant_id
+                )
+                assert repeat["scanned"] == repeat["projected"] == 0, repeat
 
             draft.refresh_from_db()
             assert draft.contract_signed_at is not None, f'{activity} contract_signed_at missing'
@@ -459,13 +615,24 @@ try:
             r_meta = rev_client.get(f'/api/v1/signatures/requests/{req_id}/verified-pdf/')
             assert r_meta.status_code == 200
             assert r_meta.json()['original_pdf_sha256'] == sha256(orig_pdf).hexdigest()
-            assert r_meta.json()['signed_pdf_sha256'] == sha256(signed_pdf).hexdigest()
 
             for kind, expected_bytes in (('original', orig_pdf), ('signed', signed_pdf)):
                 r_dl = rev_client.get(f'/api/v1/signatures/requests/{req_id}/pdf/{kind}/')
                 assert r_dl.status_code == 200
-                assert r_dl.content == expected_bytes
-                assert r_dl['X-TitanSign-PDF-SHA256'] == sha256(expected_bytes).hexdigest()
+                actual_sha = sha256(r_dl.content).hexdigest()
+                assert r_dl['X-TitanSign-PDF-SHA256'] == actual_sha
+                if kind == 'signed':
+                    assert r_meta.json()['signed_pdf_sha256'] == actual_sha
+                if kind == 'signed' and seal_paper:
+                    assert r_dl.content.startswith(signed_pdf) and r_dl.content != signed_pdf
+                    verify_organizational_paper_seal(
+                        signed_pdf, r_dl.content, trust_roots_pem=(pki.ca_cert_pem,),
+                    )
+                    assert sum(
+                        f.read_bytes() == signed_pdf for f in Path(media_dir).rglob('*.pdf')
+                    ) == 1
+                else:
+                    assert r_dl.content == expected_bytes
 
             # Chronological dossier history contains projected receipt
             r_hist = rev_client.get(f'/api/v1/signatures/dossiers/{activity}/{draft.pk}/history/')
@@ -489,7 +656,7 @@ finally:
             capture_output=True,
             text=True,
             timeout=180,
-            env=os.environ.copy(),
+            env={**os.environ, "TS_TEST_MODE": mode},
         )
     except subprocess.TimeoutExpired as exc:
         raw_out = exc.stdout or ""

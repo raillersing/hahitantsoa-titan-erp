@@ -14,7 +14,7 @@ Voir aussi `docs/audits/F92_HAHITANTSOA_LIFECYCLE_SOURCE_TRACE.md`.
   selection des offres -> emission proforma -> generation du contrat officiel (avec date de validite paramétrable, defaut 15 jours) ->
   signature du contrat par le client -> encaissement du versement contractuel de reservation (montant établi Article 5, pas d'« acompte » libre) ->
   recontrole transactionnel -> confirmation définitive, puis flux facture/logistique/BL/retour/casse.
-- INV-011 : les materiels confirmes dans un scope deviennent indisponibles dans l'autre scope.
+- INV-011 : la capacité du matériel est partagée entre Titan et Hahitantsoa.
 - INV-013 : des confirmation de l'evenement Hahitantsoa (100 % du versement contractuel encaisse), la date et le lieu sont verrouilles de maniere exclusive. Les options/brouillons concurrents sur la meme date sont automatiquement archives.
 - INV-014 : un evenement Hahitantsoa confirme ne peut etre annule qu'en cas de force majeure, avec motif obligatoire, et sans aucun remboursement des sommes deja encaissees.
 - INV-015 : les dossiers portent obligatoirement une référence canonique séquentielle sans trou (`T-{seq:03d}/{year}` pour Titan, `H-{seq:03d}/{year}` pour Hahitantsoa). Les documents dérivés héritent de cette référence avec leur suffixe normalisé (`-PF`, `-CT`, `-FP`, `-BL`, `-BR`, `-FA`, `-FC`, `-DR`, `-REC-xx`). Voir [`DEC-008`](../decisions/DEC-008-dossier-and-document-numbering-standards.md).
@@ -24,7 +24,7 @@ Voir aussi `docs/audits/F92_HAHITANTSOA_LIFECYCLE_SOURCE_TRACE.md`.
   - Nuit option 1 ou option 2 la veille : « Les intervenants du client peuvent accéder aux locaux à le jour-J à 07 heures »
   Voir [`DEC-009`](../decisions/DEC-009-reservation-contract-sequencing-and-access-rules.md).
 
-Une reservation confirmee dans Hahitantsoa rend le materiel indisponible dans Titan, et inversement.
+En mode quantitatif, une réservation confirmée réduit la quantité disponible dans les deux activités pendant la période concernée. Une référence éligible reste disponible lorsque sa capacité résiduelle couvre la demande. Le mode historique conserve le blocage par référence. Les blocages exclusifs, notamment ceux des salles, continuent de s’appliquer.
 
 Pour les montants officiels de versement contractuel, de caution, les pénalités et les règles détaillées, voir [`official-amounts.md`](official-amounts.md).
 
