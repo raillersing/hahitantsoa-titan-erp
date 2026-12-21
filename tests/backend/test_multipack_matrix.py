@@ -440,11 +440,24 @@ def test_mp08_multipack_preparation_outbound_return_and_cancel(
     }
     assert out_by_item == {chair.pk: -110, table.pk: -10}
 
-    # Return operation brings back 110 chairs and 10 tables intact
+    # Completed return logistics event + return operation bringing back 110 chairs and 10 tables
+    return_event = create_logistics_event(
+        reservation_draft=confirmed,
+        event_type="pickup",
+        operation="return",
+        actor=actor,
+        scheduled_at=end,
+    )
+    return_event = transition_logistics_event_status(
+        event=return_event, new_status="dispatched", actor=actor
+    )
+    return_event = transition_logistics_event_status(
+        event=return_event, new_status="completed", actor=actor
+    )
     ret = create_inventory_return_operation(
         actor=actor,
         reservation_draft=confirmed,
-        logistics_event=event,
+        logistics_event=return_event,
         document_instance=bl_doc,
         idempotency_key="mp08-ret",
         lines=[
