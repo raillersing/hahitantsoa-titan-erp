@@ -19,7 +19,7 @@ def get_hahitantsoa_lifecycle_summary(*, event_draft: HahitantsoaEventDraft) -> 
         ),
         LifecycleStep(
             "deposit",
-            "Acompte reçu",
+            "Versement contractuel reçu",
             "done" if event_draft.required_deposit_received_at else "pending",
             event_draft.required_deposit_received_at.isoformat()
             if event_draft.required_deposit_received_at

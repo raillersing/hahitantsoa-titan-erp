@@ -1156,13 +1156,27 @@ class HahitantsoaEventDraftSerializer(serializers.ModelSerializer):
         new_reference = validated_data.pop("public_reference", None)
         old_reference = instance.public_reference
 
+        old_rental_type = instance.rental_type
         for field, value in validated_data.items():
             setattr(instance, field, value)
+        terms = None
         if "duration_option" in validated_data or "guest_count" in validated_data:
+            terms = get_hahitantsoa_commercial_terms()
             instance.space_rental_amount = calculate_space_rental_amount(
-                terms=get_hahitantsoa_commercial_terms(),
+                terms=terms,
                 guest_count=instance.guest_count,
                 duration_option=instance.duration_option,
+            )
+        if (
+            "rental_type" in validated_data
+            and instance.rental_type != old_rental_type
+            and instance.contract_signed_at is None
+            and "required_deposit_amount" not in validated_data
+        ):
+            terms = terms or get_hahitantsoa_commercial_terms()
+            instance.required_deposit_amount = default_deposit_amount(
+                terms=terms,
+                rental_type=instance.rental_type,
             )
         _validate_event_draft_model(instance)
         instance.save()

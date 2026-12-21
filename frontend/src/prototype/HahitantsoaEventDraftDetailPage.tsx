@@ -2144,10 +2144,26 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                   </span>
                 </div>
                 <h2 className="text-lg font-black text-amber-950 dark:text-amber-100 mt-1">
-                  En attente du contrat signé et du versement contractuel
+                  {contractSigned && confirmedDepositAmount >= requiredDepositAmount
+                    ? preflight?.blockers?.includes("active_availability_conflict") ||
+                      (preflight?.unavailable_line_count ?? 0) > 0
+                      ? "Confirmation bloquée — conflit de disponibilité matériel"
+                      : "Contrat signé et versement reçu — vérification de confirmation requise"
+                    : contractSigned
+                    ? "En attente du versement contractuel"
+                    : "En attente du contrat signé et du versement contractuel"}
                 </h2>
                 <p className="text-xs text-amber-800 dark:text-amber-200 mt-0.5 leading-relaxed max-w-3xl">
-                  Ce dossier est actuellement une option / devis. La réservation devient <strong>définitivement confirmée</strong> après signature du contrat et encaissement du versement contractuel (<strong>{String(draft?.rental_type || "").toLowerCase().includes("logistic") ? "1 500 000 Ar" : "1 000 000 Ar"}</strong> selon l'Article 5).
+                  {contractSigned && confirmedDepositAmount >= requiredDepositAmount
+                    ? preflight?.blockers?.includes("active_availability_conflict") ||
+                      (preflight?.unavailable_line_count ?? 0) > 0
+                      ? "Le contrat est signé et le versement contractuel est intégralement encaissé, mais au moins un article ou une prestation est indisponible sur ce créneau. Résolvez le conflit de disponibilité ou demandez un avenant / une révision avant confirmation."
+                      : "Le contrat est signé et le versement contractuel est intégralement encaissé. Consultez les blocages éventuels dans le parcours opérationnel ci-dessous avant confirmation."
+                    : (
+                      <>
+                        Ce dossier est actuellement une option / devis. La réservation devient <strong>définitivement confirmée</strong> après signature du contrat et encaissement du versement contractuel (<strong>{formatMoney(requiredDepositAmount)}</strong> selon l'Article 5).
+                      </>
+                    )}
                 </p>
               </div>
             </div>

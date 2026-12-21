@@ -1794,11 +1794,19 @@ export default function ReservationDetailPage({
                 <button
                   id="titan-action-record-deposit"
                   type="button"
+                  disabled={!draft.contract_signed_at || isTitanContractExpired}
+                  title={
+                    !draft.contract_signed_at
+                      ? "Le contrat officiel doit être signé avant d'enregistrer un acompte."
+                      : isTitanContractExpired
+                      ? "Le contrat a expiré. Générez une nouvelle révision avant paiement."
+                      : undefined
+                  }
                   onClick={() => {
                     setPaymentModalInitialKind("deposit");
                     setShowPaymentModal(true);
                   }}
-                  className="flex items-center gap-2 rounded-xl bg-amber-600 px-4 py-2.5 font-bold text-white shadow-sm hover:bg-amber-700 text-xs transition-all cursor-pointer"
+                  className="flex items-center gap-2 rounded-xl bg-amber-600 px-4 py-2.5 font-bold text-white shadow-sm hover:bg-amber-700 text-xs transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <i className="fa-solid fa-money-bill-transfer" aria-hidden="true"></i>
                   {confirmedDepositAmount >= requiredDepositAmount

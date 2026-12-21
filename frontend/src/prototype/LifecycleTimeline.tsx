@@ -324,7 +324,10 @@ export default function LifecycleTimeline({
         },
         {
           key: "deposit_received",
-          label: "Acompte reçu",
+          label:
+            guidance.domainLabel === "Hahitantsoa"
+              ? "Versement contractuel reçu"
+              : "Acompte reçu",
           status: guidance.depositReceived ? "done" : "pending",
           occurred_at: null,
         },
