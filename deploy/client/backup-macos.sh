@@ -1,13 +1,29 @@
 #!/usr/bin/env bash
 # Quiesced, integrity-checked client backup (PostgreSQL + private media PDFs/scans + encrypted secrets/TitanSign keys).
-# Reuses the same manifest and encryption format principles as deploy/collective-uat/ergon-collective.sh.
+# Supports isolated tools checkout (CLIENT_APP_ROOT / CLIENT_ENV_FILE / CLIENT_COMPOSE_FILE / CLIENT_DEPLOYED_GIT_SHA)
+# and continuous maintenance windows (--keep-stopped / CLIENT_KEEP_STOPPED=1).
 set -Eeuo pipefail
+
+KEEP_STOPPED="${CLIENT_KEEP_STOPPED:-0}"
+while [[ "$#" -gt 0 ]]; do
+  case "$1" in
+    --keep-stopped)
+      KEEP_STOPPED="1"
+      shift
+      ;;
+    *)
+      echo "Usage: $0 [--keep-stopped]" >&2
+      exit 2
+      ;;
+  esac
+done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
-ENV_FILE="${CLIENT_ENV_FILE:-$SCRIPT_DIR/.env.client}"
-COMPOSE_FILE="${CLIENT_COMPOSE_FILE:-$SCRIPT_DIR/compose.yaml}"
-BACKUP_ROOT="${CLIENT_BACKUP_ROOT:-$ROOT_DIR/backups/client}"
+APP_ROOT="${CLIENT_APP_ROOT:-$ROOT_DIR}"
+ENV_FILE="${CLIENT_ENV_FILE:-$APP_ROOT/deploy/client/.env.client}"
+COMPOSE_FILE="${CLIENT_COMPOSE_FILE:-$APP_ROOT/deploy/client/compose.yaml}"
+BACKUP_ROOT="${CLIENT_BACKUP_ROOT:-$APP_ROOT/backups/client}"
 BACKUP_KEY_FILE="${CLIENT_BACKUP_KEY_FILE:-$HOME/.config/hahitantsoa-titan-erp/backup.key}"
 
 sha256_file() {
@@ -26,15 +42,33 @@ sha256_check() {
   fi
 }
 
+count_env_key() {
+  local key="$1"
+  awk -F= -v k="$key" '$1 == k { c++ } END { print c + 0 }' "$ENV_FILE"
+}
+
 read_env_value() {
   local key="$1"
   awk -F= -v k="$key" '$1 == k { print substr($0, length(k) + 2); exit }' "$ENV_FILE"
+}
+
+trimmed_len() {
+  local val="$1"
+  printf '%s' "$val" | awk '{ gsub(/^[ \t\r\n]+|[ \t\r\n]+$/, ""); printf "%d", length($0) }'
 }
 
 for bin in docker openssl tar awk wc; do
   command -v "$bin" >/dev/null 2>&1 || { echo "Outil requis absent : $bin" >&2; exit 1; }
 done
 [[ -f "$ENV_FILE" && ! -L "$ENV_FILE" ]] || { echo "Configuration absente ou invalide : $ENV_FILE" >&2; exit 1; }
+[[ -f "$COMPOSE_FILE" && ! -L "$COMPOSE_FILE" ]] || { echo "Fichier Compose absent ou invalide : $COMPOSE_FILE" >&2; exit 1; }
+
+# Warn without blocking backup if .env.client has duplicate TitanSign keys.
+for k in TITANSIGN_EVIDENCE_WRAPPING_KEY TITANSIGN_EVIDENCE_KEYRING_JSON TITANSIGN_EVIDENCE_ACTIVE_KEY_REF; do
+  if [[ "$(count_env_key "$k")" -gt 1 ]]; then
+    echo "ATTENTION : clé dupliquée détectée dans $ENV_FILE : $k" >&2
+  fi
+done
 
 # Ensure dedicated encryption key stored OUTSIDE the backup archive and repo (chmod 0600).
 key_dir="$(dirname "$BACKUP_KEY_FILE")"
@@ -61,16 +95,33 @@ pg_user="$(read_env_value POSTGRES_USER)"
 pg_db="$(read_env_value POSTGRES_DB)"
 titansign_schema="$(read_env_value TITANSIGN_SCHEMA)"
 titansign_schema="${titansign_schema:-titansign}"
-git_sha="$(git -C "$ROOT_DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
+git_sha="${CLIENT_DEPLOYED_GIT_SHA:-$(git -C "$APP_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)}"
+
+# Capture exact running/existing image IDs before stopping services so rollback can verify image compatibility.
+backend_cid="$(dc ps -a -q backend 2>/dev/null | head -n 1 || true)"
+frontend_cid="$(dc ps -a -q frontend 2>/dev/null | head -n 1 || true)"
+backend_image_id="unknown"
+frontend_image_id="unknown"
+if [[ -n "$backend_cid" ]]; then
+  backend_image_id="$(docker inspect --format '{{.Image}}' "$backend_cid" 2>/dev/null || echo unknown)"
+fi
+if [[ -n "$frontend_cid" ]]; then
+  frontend_image_id="$(docker inspect --format '{{.Image}}' "$frontend_cid" 2>/dev/null || echo unknown)"
+fi
 
 was_running="0"
-if [[ -n "$(dc ps -q --status running backend 2>/dev/null || true)" ]]; then
+if [[ -n "$(dc ps -q --status running backend 2>/dev/null || true)" ]] || [[ -n "$(dc ps -q --status running frontend 2>/dev/null || true)" ]]; then
   was_running="1"
 fi
 
 stage_sec=""
+backup_complete="0"
 resume_writers() {
   if [[ "$was_running" == "1" ]]; then
+    if [[ "$KEEP_STOPPED" == "1" && "$backup_complete" == "1" ]]; then
+      echo "[quiesce] Fenêtre de maintenance maintenue : backend et frontend restent arrêtés (--keep-stopped)."
+      return 0
+    fi
     echo "[quiesce] Redémarrage garanti des services applicatifs (backend, frontend)..."
     dc up -d --no-build --no-recreate --wait backend frontend
   fi
@@ -78,17 +129,25 @@ resume_writers() {
 cleanup() {
   local rc=$?
   if [[ -n "$stage_sec" && -d "$stage_sec" ]]; then rm -rf -- "$stage_sec"; fi
-  resume_writers || rc=1
+  if [[ "$KEEP_STOPPED" != "1" || "$rc" -ne 0 ]]; then
+    resume_writers || rc=1
+  fi
   exit "$rc"
 }
 trap cleanup EXIT
 
 quiesced_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 if [[ "$was_running" == "1" ]]; then
-  echo "[1/5] Arrêt temporaire des écrivains applicatifs (frontend, backend — db/redis actifs)..."
+  echo "[1/5] Arrêt des écrivains applicatifs (frontend, backend — db/redis actifs)..."
   dc stop frontend backend >/dev/null
 else
   echo "[1/5] Écrivains applicatifs déjà arrêtés."
+fi
+
+# Verify writers are really stopped before taking the dump.
+if [[ -n "$(dc ps -q --status running backend frontend 2>/dev/null || true)" ]]; then
+  echo "ERREUR : backend ou frontend encore actif après stop." >&2
+  exit 1
 fi
 
 echo "[2/5] Sauvegarde PostgreSQL ($pg_db) + LSN & compteurs cohérents..."
@@ -137,27 +196,51 @@ chmod 600 "$bdir/secrets.tar.enc"
 rm -rf -- "$stage_sec"
 stage_sec=""
 
-# Check whether TitanSign wrapping key is recorded (presence boolean only; never print value).
+# Classify TitanSign key mode (never print secret values).
+raw_single="$(read_env_value TITANSIGN_EVIDENCE_WRAPPING_KEY || true)"
+raw_keyring="$(read_env_value TITANSIGN_EVIDENCE_KEYRING_JSON || true)"
+has_single="false"
+has_keyring="false"
+[[ "$(trimmed_len "$raw_single")" -gt 0 ]] && has_single="true"
+[[ "$(trimmed_len "$raw_keyring")" -gt 0 ]] && has_keyring="true"
 ts_key_present="false"
-if [[ -n "$(read_env_value TITANSIGN_EVIDENCE_WRAPPING_KEY || true)" ]]; then
+ts_key_mode="none"
+if [[ "$has_single" == "true" && "$has_keyring" == "true" ]]; then
   ts_key_present="true"
+  ts_key_mode="ambiguous_invalid"
+elif [[ "$has_keyring" == "true" ]]; then
+  ts_key_present="true"
+  ts_key_mode="versioned_keyring"
+elif [[ "$has_single" == "true" ]]; then
+  ts_key_present="true"
+  ts_key_mode="single_seed"
 fi
 media_count="$(wc -l < "$bdir/media.sha256" | tr -d ' ')"
 
-resume_writers
+backup_complete="1"
+if [[ "$KEEP_STOPPED" == "1" ]]; then
+  resumed_at="KEPT_STOPPED"
+else
+  resume_writers
+  resumed_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+fi
 trap - EXIT
-resumed_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 cat > "$bdir/MANIFEST.env" <<EOF
-BACKUP_FORMAT=ergon-client-quiesced-v1
+BACKUP_FORMAT=ergon-client-quiesced-v2
 CONSISTENCY_MODE=quiesced_app_writers_stopped
 QUIESCED_AT=$quiesced_at
 RESUMED_AT=$resumed_at
+COMPOSE_PROJECT_NAME=$project_name
+MEDIA_VOLUME=$media_vol
 GIT_SHA=$git_sha
+BACKEND_IMAGE_ID=$backend_image_id
+FRONTEND_IMAGE_ID=$frontend_image_id
 PG_WAL_LSN=$pg_lsn
 LAST_MIGRATION=$migration_head
 TITANSIGN_SCHEMA=$titansign_schema
 TITANSIGN_WRAPPING_KEY_PRESENT=$ts_key_present
+TITANSIGN_KEYRING_MODE=$ts_key_mode
 SECRETS_SHA256=$secrets_sha
 SECRETS_ENCRYPTION=openssl-aes-256-cbc-pbkdf2-200000
 COUNT_MEDIA_FILES=$media_count
@@ -172,4 +255,4 @@ echo "[5/5] Génération et vérification SHA256SUMS..."
   chmod 600 SHA256SUMS
   sha256_check SHA256SUMS
 )
-echo "OK: sauvegarde client cohérente vérifiée : $bdir (LSN=${pg_lsn}, media=${media_count}, secrets chiffrés)."
+echo "OK: sauvegarde client cohérente vérifiée : $bdir (SHA=${git_sha}, LSN=${pg_lsn}, media=${media_count}, ts_mode=${ts_key_mode}, resumed=${resumed_at})."

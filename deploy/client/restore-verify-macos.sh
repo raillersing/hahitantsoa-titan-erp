@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Non-destructive isolated restore verification (ephemeral PostgreSQL DB + temp media dir + secret decryption check).
+# Non-destructive isolated restore verification (ephemeral PostgreSQL DB + temp media dir + secret/TitanSign key check).
 # Never modifies live client database, media volume, or .env.client.
 set -Eeuo pipefail
 
@@ -7,8 +7,10 @@ set -Eeuo pipefail
 bdir="$1"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ENV_FILE="${CLIENT_ENV_FILE:-$SCRIPT_DIR/.env.client}"
-COMPOSE_FILE="${CLIENT_COMPOSE_FILE:-$SCRIPT_DIR/compose.yaml}"
+ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+APP_ROOT="${CLIENT_APP_ROOT:-$ROOT_DIR}"
+ENV_FILE="${CLIENT_ENV_FILE:-$APP_ROOT/deploy/client/.env.client}"
+COMPOSE_FILE="${CLIENT_COMPOSE_FILE:-$APP_ROOT/deploy/client/compose.yaml}"
 BACKUP_KEY_FILE="${CLIENT_BACKUP_KEY_FILE:-$HOME/.config/hahitantsoa-titan-erp/backup.key}"
 
 sha256_file() {
@@ -30,6 +32,16 @@ sha256_check() {
 read_kv() {
   local file="$1" key="$2"
   awk -F= -v k="$key" '$1 == k { print substr($0, length(k) + 2); exit }' "$file"
+}
+
+count_kv() {
+  local file="$1" key="$2"
+  awk -F= -v k="$key" '$1 == k { c++ } END { print c + 0 }' "$file"
+}
+
+trimmed_len() {
+  local val="$1"
+  printf '%s' "$val" | awk '{ gsub(/^[ \t\r\n]+|[ \t\r\n]+$/, ""); printf "%d", length($0) }'
 }
 
 [[ -d "$bdir" && ! -L "$bdir" ]] || { echo "Dossier de sauvegarde invalide : $bdir" >&2; exit 1; }
@@ -64,10 +76,41 @@ echo "[2/5] Déchiffrement isolé et vérification des secrets / clés TitanSign
 mkdir -p -m 700 "$work_dir/secrets"
 openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass "file:$BACKUP_KEY_FILE" \
   -in "$bdir/secrets.tar.enc" | tar -C "$work_dir/secrets" -xf -
-[[ -f "$work_dir/secrets/client.env" ]] || { echo "client.env absent de l'archive chiffrée." >&2; exit 1; }
+sec_env="$work_dir/secrets/client.env"
+[[ -f "$sec_env" ]] || { echo "client.env absent de l'archive chiffrée." >&2; exit 1; }
+chmod 600 "$sec_env"
 exp_sec_sha="$(read_kv "$bdir/MANIFEST.env" SECRETS_SHA256)"
-act_sec_sha="$(sha256_file "$work_dir/secrets/client.env" | awk '{print $1}')"
+act_sec_sha="$(sha256_file "$sec_env" | awk '{print $1}')"
 [[ "$exp_sec_sha" == "$act_sec_sha" ]] || { echo "Empreinte secrets divergente." >&2; exit 1; }
+
+# Validate TitanSign key invariants inside decrypted backup env (never print values).
+for k in TITANSIGN_EVIDENCE_WRAPPING_KEY TITANSIGN_EVIDENCE_KEYRING_JSON TITANSIGN_EVIDENCE_ACTIVE_KEY_REF; do
+  if [[ "$(count_kv "$sec_env" "$k")" -gt 1 ]]; then
+    echo "ERREUR : clé dupliquée dans client.env sauvegardé : $k" >&2
+    exit 1
+  fi
+done
+bak_ts_enabled="$(read_kv "$sec_env" TITANSIGN_ENABLED | awk '{print tolower($0)}')"
+bak_single="$(read_kv "$sec_env" TITANSIGN_EVIDENCE_WRAPPING_KEY || true)"
+bak_keyring="$(read_kv "$sec_env" TITANSIGN_EVIDENCE_KEYRING_JSON || true)"
+has_single="false"
+has_keyring="false"
+[[ "$(trimmed_len "$bak_single")" -gt 0 ]] && has_single="true"
+[[ "$(trimmed_len "$bak_keyring")" -gt 0 ]] && has_keyring="true"
+if [[ "$has_single" == "true" && "$has_keyring" == "true" ]]; then
+  echo "ERREUR : configuration TitanSign ambiguë (WRAPPING_KEY et KEYRING_JSON simultanément renseignés)." >&2
+  exit 1
+fi
+if [[ "$bak_ts_enabled" == "true" || "$bak_ts_enabled" == "1" ]]; then
+  if [[ "$has_single" == "false" && "$has_keyring" == "false" ]]; then
+    echo "ERREUR : TITANSIGN_ENABLED=true dans la sauvegarde mais aucune clé TitanSign présente." >&2
+    exit 1
+  fi
+  if [[ "$has_single" == "true" && "$(trimmed_len "$bak_single")" -lt 32 ]]; then
+    echo "ERREUR : TITANSIGN_EVIDENCE_WRAPPING_KEY trop courte (< 32 caractères)." >&2
+    exit 1
+  fi
+fi
 
 echo "[3/5] Extraction isolée et vérification individuelle des médias (PDF/scans)..."
 mkdir -p -m 700 "$work_dir/media"
@@ -111,4 +154,4 @@ for key in COUNT_USERS COUNT_RESERVATIONS COUNT_EVENTS COUNT_DOCUMENTS COUNT_PAY
   fi
 done
 
-echo "OK: restauration isolée vérifiée (base éphémère détruite, médias=$act_media, secrets/TitanSign déchiffrés, compteurs concordants)."
+echo "OK: restauration isolée vérifiée (SHA=$(read_kv "$bdir/MANIFEST.env" GIT_SHA), migration=$(read_kv "$bdir/MANIFEST.env" LAST_MIGRATION), médias=$act_media, secrets/TitanSign valides, compteurs concordants)."
