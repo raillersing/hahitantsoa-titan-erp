@@ -117,11 +117,14 @@ for (const [domain, offset] of [['titan', 71], ['hahitantsoa', 73]] as const) {
     expect(bytes.subarray(0, 5).toString()).toBe('%PDF-');
     expect(createHash('sha256').update(bytes).digest('hex')).toBe(pdfMeta.pdf_content_checksum);
 
-    // Reload dossier detail API to confirm persistence
+    // Reload dossier detail API to confirm persistence (packs AND aggregated 500 operational lines!)
     const draftUrl = domain === 'titan'
       ? `/api/v1/reservations/drafts/${draft.id}/`
       : `/api/v1/hahitantsoa/event-drafts/${draft.id}/`;
     const reloaded = await (await page.request.get(draftUrl)).json();
     expect(reloaded.package_selections).toHaveLength(2);
+    expect(reloaded.lines).toEqual(expect.arrayContaining([
+      expect.objectContaining({ inventory_item_id: shared.id, quantity: 500 }),
+    ]));
   });
 }

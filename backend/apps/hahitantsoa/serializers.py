@@ -1190,6 +1190,15 @@ class HahitantsoaEventDraftSerializer(serializers.ModelSerializer):
                 actor=instance.updated_by,
             )
         elif lines_data is not None:
+            if instance.package_selections.exists():
+                raise serializers.ValidationError(
+                    {
+                        "package_selections": (
+                            "Ce dossier contient des packs : transmettez package_selections "
+                            "avec lines pour éviter de désynchroniser les composants."
+                        )
+                    }
+                )
             event_draft_lines = HahitantsoaEventDraftLine.objects.filter(event_draft=instance)
             acting_user = instance.updated_by
             updated_at = timezone.now()

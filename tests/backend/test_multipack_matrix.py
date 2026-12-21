@@ -120,9 +120,16 @@ def test_mp01_to_mp06_multi_packs_api_aggregation_no_double_billing_and_immutabi
         assert Decimal(data["logistics_amount"]) == Decimal("140000.00")
         assert Decimal(data["total_amount"]) == expected_total
 
-    # MP-04: Reload preserves selections; modifying pack qty / removing pack updates cleanly
+    # MP-04: Reload preserves selections; PATCH with lines alone fails closed (no silent desync)
     reloaded = client.get(f"{url}{draft_id}/").json()
     assert len(reloaded["package_selections"]) == 2
+    desync = client.patch(
+        f"{url}{draft_id}/",
+        {"lines": [{"inventory_item_id": str(chair.pk), "quantity": 100}]},
+        format="json",
+    )
+    assert desync.status_code == 400
+    assert "package_selections" in desync.json()
     updated = client.patch(
         f"{url}{draft_id}/",
         {

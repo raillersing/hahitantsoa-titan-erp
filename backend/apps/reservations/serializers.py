@@ -595,6 +595,15 @@ class ReservationDraftSerializer(serializers.ModelSerializer):
                 actor=actor,
             )
         elif lines_data is not None:
+            if instance.package_selections.exists():
+                raise serializers.ValidationError(
+                    {
+                        "package_selections": (
+                            "Ce dossier contient des packs : transmettez package_selections "
+                            "avec lines pour éviter de désynchroniser les composants."
+                        )
+                    }
+                )
             existing_prices = {
                 line.inventory_item_id: line.unit_rental_price for line in instance.lines.all()
             }

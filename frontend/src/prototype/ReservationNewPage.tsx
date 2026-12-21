@@ -2055,6 +2055,7 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
           guest_count: Number(hDetails.guests || 0),
           notes: formatHahitantsoaNotes(hDetails),
           lines,
+          ...(selectedPackages.length > 0 ? { package_selections: selectedPackages } : {}),
         });
       } else {
         const updated = await updateReservationDraft(emission.draftId, {
@@ -2067,6 +2068,7 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
           discount_amount: discountAmount,
           discount_reason: discountAmount > 0 ? discountReason.trim() : "",
           lines,
+          ...(selectedPackages.length > 0 ? { package_selections: selectedPackages } : {}),
         });
         if (updated.required_deposit_amount !== undefined) {
           emission = { ...emission, requiredDepositAmount: Number(updated.required_deposit_amount) };
