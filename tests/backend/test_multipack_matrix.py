@@ -406,9 +406,7 @@ def test_mp08_multipack_preparation_outbound_return_and_cancel(
         actor=actor,
         scheduled_at=start,
     )
-    event = transition_logistics_event_status(
-        event=event, new_status="dispatched", actor=actor
-    )
+    event = transition_logistics_event_status(event=event, new_status="dispatched", actor=actor)
     assert event.status == "dispatched"
 
     # Invoice must be emitted before the delivery note stock issue
@@ -548,9 +546,7 @@ def test_mp09_hahitantsoa_confirm_and_cancel_with_packs_and_bare_rental_guard(dj
     confirmed = deposit_result.hahitantsoa_event_draft
     confirmed.refresh_from_db()
     if confirmed.status != "confirmed":
-        confirmed = confirm_hahitantsoa_event_draft(
-            event_draft=confirmed, actor=actor
-        ).event_draft
+        confirmed = confirm_hahitantsoa_event_draft(event_draft=confirmed, actor=actor).event_draft
     assert confirmed.status == "confirmed"
     cancelled = cancel_hahitantsoa_event(
         event_draft=confirmed,
