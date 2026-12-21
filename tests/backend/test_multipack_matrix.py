@@ -448,8 +448,8 @@ def test_mp08_multipack_preparation_outbound_return_and_cancel(
         document_instance=bl_doc,
         idempotency_key="mp08-ret",
         lines=[
-            {"inventory_item": chair, "returned_quantity": 110},
-            {"inventory_item": table, "returned_quantity": 10},
+            {"inventory_item": chair, "expected_quantity": 110, "returned_quantity": 110},
+            {"inventory_item": table, "expected_quantity": 10, "returned_quantity": 10},
         ],
     )
     validated = validate_inventory_return_operation(return_operation=ret, actor=actor)
