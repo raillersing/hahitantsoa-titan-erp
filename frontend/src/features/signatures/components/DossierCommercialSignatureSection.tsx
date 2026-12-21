@@ -11,6 +11,8 @@ export interface DossierCommercialSignatureSectionProps {
   activity: TitanSignActivity;
   dossierId: string;
   api?: TitanSignApiClient;
+  refreshKey?: number;
+  onStateMutated?: () => void;
 }
 
 /**
@@ -27,6 +29,8 @@ export function DossierCommercialSignatureSection({
   activity,
   dossierId,
   api,
+  refreshKey = 0,
+  onStateMutated,
 }: DossierCommercialSignatureSectionProps) {
   const client = useMemo(() => api ?? createTitanSignApiClient(), [api]);
   const [enabled, setEnabled] = useState(false);
@@ -55,7 +59,12 @@ export function DossierCommercialSignatureSection({
   useEffect(() => {
     if (!dossierId) return;
     void loadContext();
-  }, [dossierId, loadContext]);
+  }, [dossierId, refreshKey, loadContext]);
+
+  const handleStateMutated = useCallback(() => {
+    void loadContext();
+    onStateMutated?.();
+  }, [loadContext, onStateMutated]);
 
   const handleAuthorizedPdfReady = useCallback(
     (kind: 'original' | 'signed', blob: Blob, _sha256: string) => {
@@ -122,8 +131,8 @@ export function DossierCommercialSignatureSection({
         eventId={context.event_id}
         initialActiveRequest={context.active_request}
         initialUploadedScan={initialScan}
-        onRequestIssued={loadContext}
-        onStateMutated={loadContext}
+        onRequestIssued={handleStateMutated}
+        onStateMutated={handleStateMutated}
         onAuthorizedPdfReady={handleAuthorizedPdfReady}
       />
     </div>

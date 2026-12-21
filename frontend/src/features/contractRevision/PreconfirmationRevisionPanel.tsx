@@ -3,14 +3,24 @@ import {
   abandonPreconfirmationProposal,
   ApiError,
   createPreconfirmationProposal,
-  getPreconfirmationRevision,
+  createPreconfirmationTitanSignRequest,
   getInventoryItems,
+  getPreconfirmationRevision,
+  issuePreconfirmationProposal,
+  preconfirmationIssuedPdfUrl,
   preconfirmationPreviewUrl,
+  type PreconfirmationProposal,
   type PreconfirmationScope,
 } from "../../api";
 
 type Revision = Awaited<ReturnType<typeof getPreconfirmationRevision>>;
-const states = { active: "En préparation", abandoned: "Abandonnée", replaced: "Remplacée" };
+const states: Record<PreconfirmationProposal["state"], string> = {
+  active: "En préparation",
+  issued: "Contrat révisé émis — signature requise",
+  applied: "Appliquée",
+  abandoned: "Abandonnée",
+  replaced: "Remplacée",
+};
 
 async function operationStorageKey(dossier: string, payload: string): Promise<string | null> {
   if (!globalThis.crypto?.subtle) return null;
@@ -38,10 +48,17 @@ function keepOperation(key: string | null, id: string | null) {
 
 
 export function PreconfirmationRevisionPanel({
-  scope, dossierId,
+  scope,
+  dossierId,
+  refreshKey = 0,
+  onSignatureTargetChanged,
+  onRevisionApplied,
 }: {
   scope: PreconfirmationScope;
   dossierId: string;
+  refreshKey?: number;
+  onSignatureTargetChanged?: () => void;
+  onRevisionApplied?: () => void;
 }) {
   const [data, setData] = useState<Revision | null>(null);
   const [opened, setOpened] = useState(false);
@@ -54,9 +71,13 @@ export function PreconfirmationRevisionPanel({
   const [catalogOpened, setCatalogOpened] = useState(false);
   const [added, setAdded] = useState<Revision["lines"]>([]);
   const [busy, setBusy] = useState(false);
+  const [statusMessage, setStatusMessage] = useState("");
   const pending = useRef<{ key: string; id: string } | null>(null);
   const sending = useRef(false);
-  const active = data?.proposals.find((proposal) => proposal.state === "active");
+  const notifiedAppliedIds = useRef<Set<string>>(new Set());
+  const active = data?.proposals.find(
+    (proposal) => proposal.state === "active" || proposal.state === "issued",
+  );
   const stale = !!active && active.previous_document_id !== data?.previous_document_id;
   const editable = !!data?.eligible && !stale;
   const lines = [...(data?.lines ?? []), ...added];
@@ -68,6 +89,15 @@ export function PreconfirmationRevisionPanel({
         if (controller.signal.aborted) return;
         setData(result);
         setLoadError("");
+        const newlyApplied = result.proposals.find(
+          (proposal) =>
+            proposal.state === "applied" && !notifiedAppliedIds.current.has(proposal.id),
+        );
+        if (newlyApplied) {
+          const hadPriorLoad = data !== null;
+          notifiedAppliedIds.current.add(newlyApplied.id);
+          if (hadPriorLoad) onRevisionApplied?.();
+        }
       },
       (err) => {
         if (controller.signal.aborted || (err instanceof ApiError && err.status === 404)) return;
@@ -75,12 +105,14 @@ export function PreconfirmationRevisionPanel({
       },
     );
     return () => controller.abort();
-  }, [scope, dossierId, reload]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scope, dossierId, reload, refreshKey]);
 
   function open() {
     if (!data) return;
     const known = new Set(data.lines.map((line) => line.item_id));
-    const newLines = (active?.proposed_terms?.lines ?? []).filter((line) => !known.has(line.item_id))
+    const newLines = (active?.proposed_terms?.lines ?? [])
+      .filter((line) => !known.has(line.item_id))
       .map((line) => ({ ...line, quantity: 0 }));
     setAdded(newLines);
     setQuantities(Object.fromEntries([...data.lines, ...newLines].map((line) => [
@@ -102,16 +134,24 @@ export function PreconfirmationRevisionPanel({
     }
   }
 
+  async function refresh() {
+    const result = await getPreconfirmationRevision(scope, dossierId);
+    setData(result);
+    return result;
+  }
+
   async function submit(abandon: boolean) {
     if (sending.current || !reason.trim()) return;
     if (abandon ? !active : !editable || !data?.previous_document_id) return;
     sending.current = true;
     setBusy(true);
     setError("");
+    setStatusMessage("");
     let replayKey: string | null = null;
     try {
       if (abandon && active) {
         await abandonPreconfirmationProposal(scope, dossierId, active.id, reason.trim());
+        onSignatureTargetChanged?.();
       } else if (!abandon && data?.previous_document_id) {
         const requested = lines.map(({ item_id }) => ({
           item_id,
@@ -135,7 +175,7 @@ export function PreconfirmationRevisionPanel({
         setData(null);
         setReload((value) => value + 1);
       } else {
-        setData(await getPreconfirmationRevision(scope, dossierId));
+        await refresh();
       }
       keepOperation(replayKey, null);
       pending.current = null;
@@ -149,6 +189,44 @@ export function PreconfirmationRevisionPanel({
     }
   }
 
+  async function handleIssue(proposalId: string) {
+    if (sending.current) return;
+    sending.current = true;
+    setBusy(true);
+    setError("");
+    setStatusMessage("");
+    try {
+      await issuePreconfirmationProposal(scope, dossierId, proposalId);
+      await refresh();
+      setStatusMessage("Contrat définitif révisé émis. Lancez la demande TitanSign pour recueillir les signatures.");
+      onSignatureTargetChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Impossible d’émettre le contrat définitif.");
+    } finally {
+      sending.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function handleCreateTitanSignRequest(proposalId: string) {
+    if (sending.current) return;
+    sending.current = true;
+    setBusy(true);
+    setError("");
+    setStatusMessage("");
+    try {
+      const req = await createPreconfirmationTitanSignRequest(scope, dossierId, proposalId);
+      await refresh();
+      setStatusMessage(`Demande TitanSign créée (${req.state}). Procédez aux signatures dans le panneau ci-dessus.`);
+      onSignatureTargetChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Impossible de créer la demande TitanSign.");
+    } finally {
+      sending.current = false;
+      setBusy(false);
+    }
+  }
+
   if (loadError) {
     return <p role="alert">{loadError}{" "}
       <button type="button" onClick={() => setReload((value) => value + 1)}>Réessayer</button>
@@ -156,15 +234,25 @@ export function PreconfirmationRevisionPanel({
   }
   if (!data || (!data.eligible && !data.proposals.length)) return null;
   return (
-    <section className="mt-4 rounded-xl border border-slate-200 p-4">
+    <section className="mt-4 rounded-xl border border-slate-200 p-4" data-testid="preconfirmation-revision-panel">
       {(data.eligible || active) && !opened && (
-        <button type="button" className="font-semibold text-indigo-700" onClick={open}>
-          {editable ? "Réviser le contrat" : "Résoudre la proposition"}
-        </button>
+        <div className="flex flex-wrap items-center gap-3">
+          <button type="button" className="font-semibold text-indigo-700" onClick={open}>
+            {editable ? "Réviser le contrat" : "Résoudre la proposition"}
+          </button>
+          <button
+            type="button"
+            className="text-xs text-slate-600 underline"
+            onClick={() => setReload((value) => value + 1)}
+            disabled={busy}
+          >
+            Actualiser le statut
+          </button>
+        </div>
       )}
       {opened && (editable || active) && (
         <form onSubmit={(event) => { event.preventDefault(); void submit(false); }} className="space-y-3">
-          <p className="text-sm">Préparer une proposition de révision. Le contrat signé reste applicable.</p>
+          <p className="text-sm">Préparer une proposition de révision. Le contrat signé reste applicable tant que le nouveau contrat n’est pas signé et appliqué.</p>
           {editable && lines.map((line) => (
             <label key={line.item_id} className="flex items-center justify-between gap-2">
               <span>{line.name} · quantité signée {line.quantity}</span>
@@ -216,22 +304,76 @@ export function PreconfirmationRevisionPanel({
           {error && <p role="alert" className="text-red-700">{error}</p>}
         </form>
       )}
+      {!opened && error && <p role="alert" className="mt-2 text-sm text-red-700">{error}</p>}
+      {statusMessage && <p role="status" className="mt-2 text-sm text-emerald-700">{statusMessage}</p>}
       {data.proposals.length > 0 && (
-        <ul aria-label="Historique des propositions" className="mt-3 space-y-1 text-sm">
+        <ul aria-label="Historique des propositions" className="mt-3 space-y-2 text-sm">
           {data.proposals.map((proposal) => (
-            <li key={proposal.id}>
-              {states[proposal.state]} · {proposal.reason}
+            <li key={proposal.id} className="rounded-lg border border-slate-100 bg-slate-50 p-3">
+              <div className="font-medium">
+                {states[proposal.state]} · {proposal.reason}
+              </div>
               {proposal.proposed_terms?.total_amount && (
-                <dl>
+                <dl className="mt-1">
                   <dt>Total avant → proposé</dt>
                   <dd>{proposal.previous_terms?.total_amount} → {proposal.proposed_terms.total_amount} Ar</dd>
                   <dt>Acompte avant → proposé</dt>
                   <dd>{proposal.previous_terms?.required_deposit_amount} → {proposal.proposed_terms.required_deposit_amount} Ar</dd>
                 </dl>
               )}
-              {proposal.has_preview && (
-                <a href={preconfirmationPreviewUrl(scope, dossierId, proposal.id)}>Télécharger le projet PDF</a>
-              )}
+              <div className="mt-2 flex flex-wrap items-center gap-3">
+                {proposal.has_preview && (
+                  <a
+                    className="text-slate-700 underline"
+                    href={preconfirmationPreviewUrl(scope, dossierId, proposal.id)}
+                  >
+                    Télécharger le projet PDF
+                  </a>
+                )}
+                {proposal.state === "active" && !stale && data.eligible && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    className="rounded bg-indigo-600 px-3 py-1 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                    onClick={() => void handleIssue(proposal.id)}
+                  >
+                    Émettre le contrat définitif
+                  </button>
+                )}
+                {proposal.issuance && (
+                  <>
+                    <a
+                      className="font-semibold text-indigo-700 underline"
+                      href={preconfirmationIssuedPdfUrl(scope, dossierId, proposal.id)}
+                    >
+                      Télécharger le contrat révisé (PDF)
+                    </a>
+                    <span className="font-mono text-xs text-slate-600" title={proposal.issuance.pdf_sha256}>
+                      SHA-256 : {proposal.issuance.pdf_sha256.slice(0, 12)}…
+                    </span>
+                  </>
+                )}
+                {proposal.state === "issued" && !stale && data.titansign_enabled && !proposal.issuance?.titansign_request && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    className="rounded bg-emerald-600 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                    onClick={() => void handleCreateTitanSignRequest(proposal.id)}
+                  >
+                    Créer la demande TitanSign
+                  </button>
+                )}
+                {proposal.state === "issued" && proposal.issuance?.titansign_request && (
+                  <span className="text-xs font-medium text-amber-700">
+                    Demande TitanSign : {proposal.issuance.titansign_request.state}
+                  </span>
+                )}
+                {proposal.application && (
+                  <span className="text-xs font-semibold text-emerald-700" title={proposal.application.signed_pdf_sha256}>
+                    Signé et appliqué ({proposal.application.provider}) · SHA-256 : {proposal.application.signed_pdf_sha256.slice(0, 12)}…
+                  </span>
+                )}
+              </div>
             </li>
           ))}
         </ul>

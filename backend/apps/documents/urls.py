@@ -10,8 +10,11 @@ from apps.documents.contract_scan_views import (
     InitialPaperApplicationAPIView,
 )
 from apps.documents.preconfirmation_revision_views import (
+    PreconfirmationIssueAPIView,
+    PreconfirmationIssuedPDFAPIView,
     PreconfirmationPreviewPDFAPIView,
     PreconfirmationRevisionAPIView,
+    PreconfirmationTitanSignRequestAPIView,
 )
 from apps.documents.views import (
     DocumentInstanceConvertToContractAPIView,
@@ -44,6 +47,18 @@ urlpatterns = [
     path(
         "preconfirmation/<str:scope>/<uuid:dossier_id>/<uuid:proposal_id>/preview.pdf",
         PreconfirmationPreviewPDFAPIView.as_view(),
+    ),
+    path(
+        "preconfirmation/<str:scope>/<uuid:dossier_id>/<uuid:proposal_id>/issued.pdf",
+        PreconfirmationIssuedPDFAPIView.as_view(),
+    ),
+    path(
+        "preconfirmation/<str:scope>/<uuid:dossier_id>/<uuid:proposal_id>/issue/",
+        PreconfirmationIssueAPIView.as_view(),
+    ),
+    path(
+        "preconfirmation/<str:scope>/<uuid:dossier_id>/<uuid:proposal_id>/titansign-request/",
+        PreconfirmationTitanSignRequestAPIView.as_view(),
     ),
     path(
         "preconfirmation/<str:scope>/<uuid:dossier_id>/", PreconfirmationRevisionAPIView.as_view()

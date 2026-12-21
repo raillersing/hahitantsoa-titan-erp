@@ -555,14 +555,44 @@ class LazyERPCommercialSignatureGateway:
                         .order_by("-created_at", "-id")
                     )
                     selected_doc = None
-                    for candidate_doc in docs:
+                    if has_commercial_or_finance:
+                        from apps.documents.models import PreconfirmationRevisionIssuance
+
+                        owner_key = (
+                            "proposal__predecessor_document__reservation_draft_id"
+                            if activity == "titan"
+                            else "proposal__predecessor_document__hahitantsoa_event_draft_id"
+                        )
+                        active_issuance = (
+                            PreconfirmationRevisionIssuance.objects.using(self._using)
+                            .select_related("issued_document")
+                            .filter(
+                                **{owner_key: dossier_id},
+                                proposal__closure__isnull=True,
+                                proposal__application__isnull=True,
+                                issued_document__voided_at__isnull=True,
+                                issued_document__status__in=("generated", "issued"),
+                            )
+                            .order_by("-created_at")
+                            .first()
+                        )
                         if (
-                            candidate_doc.template_key in APPROVED_TEMPLATE_POLICIES
-                            and candidate_doc.pdf_storage_path
-                            and candidate_doc.pdf_content_checksum
+                            active_issuance is not None
+                            and active_issuance.issued_document.template_key
+                            in APPROVED_TEMPLATE_POLICIES
+                            and active_issuance.issued_document.pdf_storage_path
+                            and active_issuance.issued_document.pdf_content_checksum
                         ):
-                            selected_doc = candidate_doc
-                            break
+                            selected_doc = active_issuance.issued_document
+                    if selected_doc is None:
+                        for candidate_doc in docs:
+                            if (
+                                candidate_doc.template_key in APPROVED_TEMPLATE_POLICIES
+                                and candidate_doc.pdf_storage_path
+                                and candidate_doc.pdf_content_checksum
+                            ):
+                                selected_doc = candidate_doc
+                                break
 
                     event_id: UUID | None = None
                     revision_id: UUID | None = None

@@ -3328,11 +3328,44 @@ export function getContractWorkflow(scope: ContractScanScope, dossierId: string,
 
 export type PreconfirmationScope = "titan" | "hahitantsoa";
 
+export type PreconfirmationTitanSignRequest = {
+  request_id: string;
+  revision_id: string;
+  document_sha256?: string;
+  policy_sha256?: string;
+  state: string;
+  expires_at: string;
+};
+
+export type PreconfirmationIssuance = {
+  id: string;
+  document_id: string;
+  document_reference: string;
+  pdf_sha256: string;
+  snapshot_sha256: string;
+  pdf_size_bytes: number;
+  valid_until: string | null;
+  issued_at: string;
+  titansign_request: PreconfirmationTitanSignRequest | null;
+};
+
+export type PreconfirmationApplication = {
+  id: string;
+  operation_id: string;
+  provider: string;
+  proof_id: string;
+  signed_pdf_sha256: string;
+  previous_contract_sha256: string;
+  titansign_request_id: string | null;
+  titansign_outbox_event_id: string | null;
+  applied_at: string;
+};
+
 export type PreconfirmationProposal = {
   id: string;
   previous_document_id: string;
   reason: string;
-  state: "active" | "abandoned" | "replaced";
+  state: "active" | "issued" | "applied" | "abandoned" | "replaced";
   replacement_id: string | null;
   requested_lines: Record<string, number>;
   previous_terms?: { total_amount: string; required_deposit_amount: string };
@@ -3342,10 +3375,13 @@ export type PreconfirmationProposal = {
     lines?: { item_id: string; name: string; quantity: number; unit_price: string }[];
   };
   has_preview?: boolean;
+  issuance?: PreconfirmationIssuance | null;
+  application?: PreconfirmationApplication | null;
 };
 
 type PreconfirmationRevision = {
   eligible: boolean;
+  titansign_enabled?: boolean;
   previous_document_id: string | null;
   lines: { item_id: string; name: string; quantity: number }[];
   proposals: PreconfirmationProposal[];
@@ -3382,8 +3418,28 @@ export function abandonPreconfirmationProposal(
   return postAuthenticatedJson<PreconfirmationProposal>(url, { reason });
 }
 
+export function issuePreconfirmationProposal(
+  scope: PreconfirmationScope, dossierId: string, proposalId: string,
+) {
+  const url = `${preconfirmationUrl(scope, dossierId)}${encodeURIComponent(proposalId)}/issue/`;
+  return postAuthenticatedJson<PreconfirmationProposal>(url, {});
+}
+
+export function createPreconfirmationTitanSignRequest(
+  scope: PreconfirmationScope, dossierId: string, proposalId: string,
+) {
+  const url = `${preconfirmationUrl(scope, dossierId)}${encodeURIComponent(proposalId)}/titansign-request/`;
+  return postAuthenticatedJson<PreconfirmationTitanSignRequest>(url, {});
+}
+
 export function preconfirmationPreviewUrl(
   scope: PreconfirmationScope, dossierId: string, proposalId: string,
 ) {
   return `${preconfirmationUrl(scope, dossierId)}${encodeURIComponent(proposalId)}/preview.pdf`;
+}
+
+export function preconfirmationIssuedPdfUrl(
+  scope: PreconfirmationScope, dossierId: string, proposalId: string,
+) {
+  return `${preconfirmationUrl(scope, dossierId)}${encodeURIComponent(proposalId)}/issued.pdf`;
 }

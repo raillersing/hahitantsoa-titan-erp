@@ -601,3 +601,81 @@ class PreconfirmationRevisionClosure(UUIDModel, TimestampedModel):
     )
     actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
     reason = models.CharField(max_length=1000)
+
+
+class PreconfirmationRevisionIssuance(UUIDModel, TimestampedModel):
+    """Append-only record of the definitive revised contract PDF issued for signing."""
+
+    proposal = models.OneToOneField(
+        PreconfirmationContractRevision, on_delete=models.PROTECT, related_name="issuance"
+    )
+    issued_document = models.OneToOneField(
+        DocumentInstance, on_delete=models.PROTECT, related_name="preconfirmation_issuance"
+    )
+    canonical_snapshot = models.BinaryField(editable=False)
+    snapshot_sha256 = models.CharField(max_length=64, editable=False)
+    pdf_sha256 = models.CharField(max_length=64, editable=False)
+    pdf_size_bytes = models.PositiveIntegerField(editable=False)
+    issued_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(snapshot_sha256__regex=r"^[0-9a-f]{64}$"),
+                name="preconf_issuance_snapshot_digest",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(pdf_sha256__regex=r"^[0-9a-f]{64}$"),
+                name="preconf_issuance_pdf_digest",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(pdf_size_bytes__gt=0),
+                name="preconf_issuance_pdf_nonempty",
+            ),
+        ]
+
+
+class PreconfirmationRevisionApplication(UUIDModel, TimestampedModel):
+    """Append-only record of a verified signature applied transactionally before confirmation."""
+
+    proposal = models.OneToOneField(
+        PreconfirmationContractRevision, on_delete=models.PROTECT, related_name="application"
+    )
+    issuance = models.OneToOneField(
+        PreconfirmationRevisionIssuance, on_delete=models.PROTECT, related_name="application"
+    )
+    applied_document = models.OneToOneField(
+        DocumentInstance, on_delete=models.PROTECT, related_name="preconfirmation_application"
+    )
+    operation_id = models.UUIDField(unique=True, editable=False)
+    provider = models.CharField(max_length=64)
+    proof_id = models.CharField(max_length=255)
+    signed_pdf_sha256 = models.CharField(max_length=64)
+    previous_contract_sha256 = models.CharField(max_length=64)
+    titansign_request_id = models.UUIDField(null=True, blank=True)
+    titansign_outbox_event_id = models.UUIDField(null=True, blank=True)
+    applied_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+"
+    )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["provider", "proof_id"],
+                name="preconf_application_provider_proof",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(signed_pdf_sha256__regex=r"^[0-9a-f]{64}$"),
+                name="preconf_application_signed_digest",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(previous_contract_sha256__regex=r"^[0-9a-f]{64}$"),
+                name="preconf_application_previous_digest",
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(provider="") & ~models.Q(proof_id=""),
+                name="preconf_application_proof_present",
+            ),
+        ]

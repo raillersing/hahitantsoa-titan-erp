@@ -308,6 +308,8 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
   const canWriteFinancials = caps ? (caps.canManageFinance || caps.canSensitiveWrite) : true;
 
   const [draft, setDraft] = useState<HahitantsoaEventDraft | null>(null);
+  const [signatureRefreshKey, setSignatureRefreshKey] = useState(0);
+  const [revisionRefreshKey, setRevisionRefreshKey] = useState(0);
   const [customer, setCustomer] = useState<Customer | null>(null);
   const [preflight, setPreflight] = useState<HahitantsoaEventDraftConfirmationPreflight | null>(null);
   const [documents, setDocuments] = useState<DocumentInstance[]>([]);
@@ -3546,9 +3548,21 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                 </div>
               </div>
 
-              <DossierCommercialSignatureSection activity="hahitantsoa" dossierId={draft.id} />
+              <DossierCommercialSignatureSection
+                activity="hahitantsoa"
+                dossierId={draft.id}
+                refreshKey={signatureRefreshKey}
+                onStateMutated={() => setRevisionRefreshKey((value) => value + 1)}
+              />
                 {canSensitiveWrite && draft.contract_signed_at && (
-                  <PreconfirmationRevisionPanel key={`preconfirmation-${draft.id}`} scope="hahitantsoa" dossierId={draft.id} />
+                  <PreconfirmationRevisionPanel
+                    key={`preconfirmation-${draft.id}`}
+                    scope="hahitantsoa"
+                    dossierId={draft.id}
+                    refreshKey={revisionRefreshKey}
+                    onSignatureTargetChanged={() => setSignatureRefreshKey((value) => value + 1)}
+                    onRevisionApplied={() => void load()}
+                  />
                 )}
 
               {/* Historique des versements avec bouton reçu de paiement officiel */}

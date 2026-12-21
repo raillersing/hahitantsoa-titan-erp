@@ -241,6 +241,8 @@ export default function ReservationDetailPage({
   const [previewModal, setPreviewModal] = useState<PreviewModalState>(null);
   const [showPaymentModal, setShowPaymentModal] = useState(false);
   const [paymentModalInitialKind, setPaymentModalInitialKind] = useState<string>("deposit");
+  const [signatureRefreshKey, setSignatureRefreshKey] = useState(0);
+  const [revisionRefreshKey, setRevisionRefreshKey] = useState(0);
 
   const [liveEditorState, setLiveEditorState] = useState<{
     isOpen: boolean;
@@ -3308,9 +3310,21 @@ export default function ReservationDetailPage({
                   </div>
                 </div>
 
-                <DossierCommercialSignatureSection activity="titan" dossierId={draft.id} />
+                <DossierCommercialSignatureSection
+                  activity="titan"
+                  dossierId={draft.id}
+                  refreshKey={signatureRefreshKey}
+                  onStateMutated={() => setRevisionRefreshKey((value) => value + 1)}
+                />
                 {canSensitiveWrite && draft.contract_signed_at && (
-                  <PreconfirmationRevisionPanel key={`preconfirmation-${draft.id}`} scope="titan" dossierId={draft.id} />
+                  <PreconfirmationRevisionPanel
+                    key={`preconfirmation-${draft.id}`}
+                    scope="titan"
+                    dossierId={draft.id}
+                    refreshKey={revisionRefreshKey}
+                    onSignatureTargetChanged={() => setSignatureRefreshKey((value) => value + 1)}
+                    onRevisionApplied={() => void load()}
+                  />
                 )}
 
                 {contractWarnings.length > 0 && (

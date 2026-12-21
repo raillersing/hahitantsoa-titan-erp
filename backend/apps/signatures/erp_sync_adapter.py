@@ -984,7 +984,51 @@ def project_erp_signed_document_atomic(
             raise SignatureLifecycleError("signature_pdf_readback_invalid")
         sealed_paper_scan = (scan, scan_sha)
     if doc.document_type in _CONTRACT_DOCUMENT_TYPES:
-        if draft.contract_revision_proposals.using(using).exists():
+        from apps.documents.models import PreconfirmationRevisionIssuance
+
+        preconf_issuance = (
+            PreconfirmationRevisionIssuance.objects.using(using)
+            .select_related("proposal")
+            .filter(issued_document_id=doc.pk)
+            .first()
+        )
+        if preconf_issuance is not None:
+            from apps.documents.preconfirmation_revision import apply_preconfirmation_revision
+
+            if (
+                type(signed_pdf_bytes) is not bytes
+                or not signed_pdf_bytes
+                or not compare_digest(
+                    sha256(signed_pdf_bytes).hexdigest(), receipt.signed_pdf_sha256
+                )
+            ):
+                raise SignatureLifecycleError("signature_operational_finalization_conflict")
+            verified_claims = {
+                "scope": receipt.activity,
+                "dossier_id": str(draft.pk),
+                "document_id": str(doc.pk),
+                "unsigned_pdf_sha256": receipt.original_pdf_sha256,
+                "provider": signature_provider or "titansign_native_visual",
+                "proof_id": str(receipt.outbox_event_id),
+                "signed_pdf_sha256": receipt.signed_pdf_sha256,
+            }
+            try:
+                apply_preconfirmation_revision(
+                    scope=receipt.activity,
+                    dossier_id=draft.pk,
+                    proposal_id=preconf_issuance.proposal_id,
+                    operation_id=receipt.outbox_event_id,
+                    verified_claims=verified_claims,
+                    signed_pdf_bytes=signed_pdf_bytes,
+                    actor=actor,
+                    titansign_request_id=receipt.request_id,
+                    titansign_outbox_event_id=receipt.outbox_event_id,
+                )
+            except ValueError:
+                raise SignatureLifecycleError(
+                    "signature_operational_finalization_conflict"
+                ) from None
+        elif draft.contract_revision_proposals.using(using).exists():
             from apps.documents.contract_initial_application import apply_initial_verified_contract
             from apps.documents.contract_revision_binding import get_bound_signature_target
 
