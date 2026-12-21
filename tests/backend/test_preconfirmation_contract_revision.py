@@ -81,6 +81,7 @@ def test_revision_proposal_preserves_signed_terms_and_refuses_duplicate(
     }
 
     if use_api:
+        settings.PRECONFIRMATION_REVISION_ENABLED = False
         client = APIClient()
         url = f"/api/v1/documents/preconfirmation/{scope}/{draft.pk}/"
         client.force_authenticate(actor)

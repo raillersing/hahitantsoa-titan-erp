@@ -221,7 +221,7 @@ def test_mp01_to_mp06_multi_packs_api_aggregation_no_double_billing_and_immutabi
 @pytest.mark.django_db
 def test_mp07_shared_quantitative_availability_across_titan_and_hahitantsoa(django_user_model):
     """MP-07: Shared 500-chair pool blocks 501st unit across Titan & Hahitantsoa packs."""
-    from apps.payments.services import PaymentLifecycleError
+    from apps.reservations.confirmation import ReservationConfirmationPreflightError
 
     actor = django_user_model.objects.create_user(username="mp07-op", is_staff=True)
     customer = Customer.objects.create(display_name="MP07 Client")
@@ -288,7 +288,7 @@ def test_mp07_shared_quantitative_availability_across_titan_and_hahitantsoa(djan
         pdf_generated_at=now,
     )
     mark_hahitantsoa_event_draft_contract_signed(event_draft=competing, actor=actor)
-    with pytest.raises(PaymentLifecycleError):
+    with pytest.raises(ReservationConfirmationPreflightError) as exc_info:
         record_confirmed_deposit(
             actor=actor,
             payment_method="cash",
@@ -296,6 +296,7 @@ def test_mp07_shared_quantitative_availability_across_titan_and_hahitantsoa(djan
             idempotency_key="mp07-competing-refused",
             hahitantsoa_event_draft=competing,
         )
+    assert "active_availability_conflict" in exc_info.value.blockers
 
     # Cancel releases the 500-unit reservation block cleanly
     cancelled = cancel_confirmed_reservation_draft(
@@ -368,6 +369,22 @@ def test_mp08_multipack_preparation_outbound_return_and_cancel(
             reservation_draft=confirmed, actor=actor
         ).reservation_draft
     assert confirmed.status == "confirmed"
+
+    # Settle remaining balance so the delivery note stock issue guard is satisfied
+    from apps.payments.services import confirm_payment, create_payment
+
+    confirmed.refresh_from_db()
+    balance = confirmed.total_amount - confirmed.required_deposit_amount
+    if balance > Decimal("0.00"):
+        bal_payment = create_payment(
+            actor=actor,
+            payment_kind="balance",
+            payment_method="cash",
+            amount=balance,
+            idempotency_key="mp08-balance",
+            reservation_draft=confirmed,
+        )
+        confirm_payment(payment=bal_payment, actor=actor)
 
     # Preparation & dispatch event
     prep_event = create_logistics_event(
