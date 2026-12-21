@@ -21,8 +21,12 @@ def test_realistic_scenarios_cover_prospect_confirmation_closeout_and_damage(
         password="test-password",
         is_staff=True,
     )
-    InventoryItem.objects.create(name="Enceinte active", kind="material")
-    InventoryItem.objects.create(name="Projecteur", kind="material")
+    InventoryItem.objects.create(
+        name="Enceinte active", kind="material", reported_inventory_quantity=100
+    )
+    InventoryItem.objects.create(
+        name="Projecteur", kind="material", reported_inventory_quantity=100
+    )
 
     from apps.common.management.commands import seed_realistic_lifecycle_scenarios
     from apps.documents import services as document_services

@@ -38,6 +38,12 @@ HIDDEN_CONFLICT_FIELDS = {
 pytestmark = pytest.mark.django_db
 
 
+@pytest.fixture(autouse=True)
+def _force_binary_availability_mode(settings):
+    """These tests verify the legacy whole-reference (flag OFF) contract."""
+    settings.INVENTORY_QUANTITATIVE_AVAILABILITY_ENABLED = False
+
+
 @pytest.fixture
 def authenticated_client(client, django_user_model):
     user = django_user_model.objects.create_user(

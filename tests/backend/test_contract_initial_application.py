@@ -97,7 +97,9 @@ def test_initial_paper_application_atomic_and_idempotent(
     }
     if scope == "titan":
         draft = ReservationDraft.objects.create(subtotal_amount=Decimal("100.00"), **fields)
-        item = InventoryItem.objects.create(name="Fixture item", kind="material")
+        item = InventoryItem.objects.create(
+            name="Fixture item", kind="material", reported_inventory_quantity=100
+        )
         ReservationDraftLine.objects.create(
             reservation_draft=draft,
             inventory_item=item,
@@ -529,7 +531,10 @@ def test_initial_paper_application_atomic_and_idempotent(
             assert recorded.payment.amount == Decimal("25.00")
             initial_block_id = draft.inventory_availability_blocks.get(is_deleted=False).pk
             added_item = InventoryItem.objects.create(
-                name="Second fixture item", kind="material", rental_price=Decimal("100.00")
+                name="Second fixture item",
+                kind="material",
+                rental_price=Decimal("100.00"),
+                reported_inventory_quantity=100,
             )
         request = {
             "reason": "Deux articles au lieu d'un",

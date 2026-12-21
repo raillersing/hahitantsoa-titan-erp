@@ -1283,7 +1283,8 @@ class DjangoCommercialSignatureGateway:
                 base_policy = self._policies.get(key)
                 if base_policy is not None:
                     delta = doc.valid_until.astimezone(UTC) - timezone.now().astimezone(UTC)
-                    remaining_seconds = int(delta.total_seconds())
+                    # Leave a 1s margin so issue_erp_request's own clock read never overshoots.
+                    remaining_seconds = int(delta.total_seconds()) - 1
                     if remaining_seconds < 1:
                         raise SignatureLifecycleError("signature_revision_obsolete")
                     if remaining_seconds < base_policy.ttl_seconds:

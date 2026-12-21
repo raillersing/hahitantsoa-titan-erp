@@ -76,8 +76,7 @@ class _ItemFactory:
     def create(cls):
         cls.counter += 1
         return InventoryItem.objects.create(
-            name=f"E2E Item {cls.counter}",
-            kind="material",
+            name=f"E2E Item {cls.counter}", kind="material", reported_inventory_quantity=100
         )
 
 

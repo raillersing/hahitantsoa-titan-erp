@@ -36,7 +36,7 @@ def _customer() -> Customer:
 
 
 def _item(name: str = "Projecteur LED", kind: str = "article") -> InventoryItem:
-    return InventoryItem.objects.create(name=name, kind=kind)
+    return InventoryItem.objects.create(name=name, kind=kind, reported_inventory_quantity=100)
 
 
 def _draft() -> ReservationDraft:

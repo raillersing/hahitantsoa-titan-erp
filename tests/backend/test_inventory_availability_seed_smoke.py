@@ -19,6 +19,13 @@ from apps.inventory.scope import InventoryItemKind
 
 pytestmark = pytest.mark.django_db
 
+
+@pytest.fixture(autouse=True)
+def _force_binary_availability_mode(settings):
+    """These tests verify the legacy whole-reference (flag OFF) contract."""
+    settings.INVENTORY_QUANTITATIVE_AVAILABILITY_ENABLED = False
+
+
 ALLOWED_KINDS = {
     InventoryItemKind.MATERIAL.value,
     InventoryItemKind.ARTICLE.value,

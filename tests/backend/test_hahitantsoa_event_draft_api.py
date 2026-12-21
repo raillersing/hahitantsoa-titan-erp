@@ -160,7 +160,7 @@ def _customer(
 
 
 def _item(name: str = "Shared material", kind: str = "material") -> InventoryItem:
-    return InventoryItem.objects.create(name=name, kind=kind)
+    return InventoryItem.objects.create(name=name, kind=kind, reported_inventory_quantity=500)
 
 
 def _payload(customer: Customer, item: InventoryItem) -> dict:

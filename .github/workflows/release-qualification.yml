@@ -57,7 +57,6 @@ jobs:
       DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
       INVENTORY_QUANTITATIVE_AVAILABILITY_ENABLED: ${{ matrix.flags_mode == 'on' && 'true' || 'false' }}
       PRECONFIRMATION_REVISION_ENABLED: ${{ matrix.flags_mode == 'on' && 'true' || 'false' }}
-      TITANSIGN_ENABLED: ${{ matrix.flags_mode == 'on' && 'true' || 'false' }}
       TITANSIGN_REMOTE_SIGNING_ENABLED: "false"
       TITANSIGN_PADES_SEAL_ENABLED: "false"
       TITANSIGN_PADES_SEAL_REQUIRED: "false"
@@ -228,7 +227,7 @@ jobs:
       POSTGRES_PORT: "5432"
       REDIS_HOST: localhost
       REDIS_PORT: "6379"
-      DJANGO_DEBUG: "false"
+      DJANGO_DEBUG: "true"
       DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
       DJANGO_SECRET_KEY: ci-release-e2e-non-secret-key
       DJANGO_SECURE_SSL_REDIRECT: "0"
@@ -363,7 +362,7 @@ jobs:
           docker buildx build --platform "${{ matrix.platform }}" -f deploy/client/Dockerfile.frontend -t "$fe_tag" --load .
           echo "=== Native smoke tests (${{ matrix.arch }}) ==="
           docker run --rm "$be_tag" python -c "import platform, django, weasyprint, pypdf, pyhanko; print('BACKEND_OK', platform.machine(), django.get_version())"
-          docker run --rm "$fe_tag" nginx -t
+          docker run --rm --add-host backend:127.0.0.1 "$fe_tag" nginx -t
           {
             echo "ARCH=${{ matrix.arch }}"
             echo "RUNNER=${{ matrix.runner }}"

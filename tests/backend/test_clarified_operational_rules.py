@@ -91,7 +91,9 @@ def test_titan_date_amendment_preserves_existing_engagement(django_user_model):
     payments = list(draft.payments.order_by("pk").values())
     signed_at = draft.contract_signed_at
     assert documents and payments and signed_at
-    item = InventoryItem.objects.create(name="Date amendment stock", kind="material")
+    item = InventoryItem.objects.create(
+        name="Date amendment stock", kind="material", reported_inventory_quantity=100
+    )
     block = InventoryAvailability.objects.create(
         reservation_draft=draft,
         inventory_item=item,
@@ -136,11 +138,13 @@ def test_titan_amendment_updates_quantities_without_resetting_status():
         name="Amendment item",
         kind="material",
         rental_price="1000.00",
+        reported_inventory_quantity=100,
     )
     added_item = InventoryItem.objects.create(
         name="Amendment added item",
         kind="material",
         rental_price="2000.00",
+        reported_inventory_quantity=100,
     )
     start_at = timezone.now().replace(microsecond=0) + timedelta(days=3)
     draft = ReservationDraft.objects.create(
@@ -225,7 +229,9 @@ def test_titan_amendment_is_blocked_after_logistics_dispatch():
         confirmed_at=timezone.now(),
         confirmed_by=actor,
     )
-    item = InventoryItem.objects.create(name="Article expédié", kind="material")
+    item = InventoryItem.objects.create(
+        name="Article expédié", kind="material", reported_inventory_quantity=100
+    )
     ReservationDraftLine.objects.create(reservation_draft=draft, inventory_item=item, quantity=1)
     LogisticsEvent.objects.create(
         reservation_draft=draft,
