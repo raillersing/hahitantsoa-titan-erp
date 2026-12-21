@@ -19,12 +19,14 @@ from apps.documents.models import (
     ContractRevisionProposal,
     DocumentInstance,
     PreconfirmationContractRevision,
+    PreconfirmationRevisionApplication,
+    PreconfirmationRevisionIssuance,
 )
 from apps.hahitantsoa.models import HahitantsoaEventDraft, HahitantsoaEventDraftLine
 from apps.inventory.models import InventoryAvailability, InventoryItem, InventoryStockMovement
 from apps.inventory.quantity_availability import period_commitments
 from apps.inventory.stock_selectors import inventory_stock_summaries
-from apps.material_package.models import MaterialPackageLine
+from apps.material_package.models import DossierPackageSelection, MaterialPackageLine
 from apps.payments.models import Payment
 from apps.reservations.models import ReservationDraft, ReservationDraftLine
 
@@ -221,9 +223,15 @@ class Command(BaseCommand):
             "titan_dossiers": ReservationDraft.objects.filter(is_deleted=False).count(),
             "hahitantsoa_dossiers": HahitantsoaEventDraft.objects.filter(is_deleted=False).count(),
             "preconfirmation_proposals": preconfirmation.count(),
-            "preconfirmation_active": preconfirmation.filter(closure__isnull=True).count(),
+            "preconfirmation_active": preconfirmation.filter(
+                closure__isnull=True, application__isnull=True
+            ).count(),
+            "preconfirmation_issued_unapplied": PreconfirmationRevisionIssuance.objects.filter(
+                application__isnull=True, proposal__closure__isnull=True
+            ).count(),
+            "preconfirmation_applied": PreconfirmationRevisionApplication.objects.count(),
             "preconfirmation_active_without_preview": preconfirmation.filter(
-                closure__isnull=True, preview_html=""
+                closure__isnull=True, application__isnull=True, preview_html=""
             ).count(),
             "preconfirmation_replaced": preconfirmation.filter(
                 closure__replacement__isnull=False
@@ -231,6 +239,10 @@ class Command(BaseCommand):
             "preconfirmation_abandoned": preconfirmation.filter(
                 closure__isnull=False, closure__replacement__isnull=True
             ).count(),
+            "payments_on_active_preconfirmation_revision": (
+                self._count_payments_on_active_revisions()
+            ),
+            "contract_vs_projected_mismatch_dossiers": self._count_contract_amount_mismatches(),
             "contract_revision_proposals": proposals.count(),
             "contract_revision_proposals_without_application": proposals.filter(
                 application__isnull=True
@@ -262,7 +274,97 @@ class Command(BaseCommand):
             )
             .filter(Q(inventory_item__is_deleted=True) | Q(inventory_item__is_active=False))
             .count(),
+            "dossier_package_selections_count": DossierPackageSelection.objects.count(),
+            "dossier_package_underallocated_dossiers": self._count_underallocated_pack_dossiers(),
         }
+
+    @staticmethod
+    def _count_payments_on_active_revisions():
+        active_titan = PreconfirmationContractRevision.objects.filter(
+            closure__isnull=True,
+            application__isnull=True,
+            predecessor_document__reservation_draft_id=OuterRef("reservation_draft_id"),
+        )
+        active_event = PreconfirmationContractRevision.objects.filter(
+            closure__isnull=True,
+            application__isnull=True,
+            predecessor_document__hahitantsoa_event_draft_id=OuterRef("hahitantsoa_event_draft_id"),
+        )
+        return (
+            Payment.objects.annotate(
+                has_active_titan_rev=Exists(active_titan),
+                has_active_event_rev=Exists(active_event),
+            )
+            .filter(
+                (Q(reservation_draft__isnull=False) & Q(has_active_titan_rev=True))
+                | (Q(hahitantsoa_event_draft__isnull=False) & Q(has_active_event_rev=True))
+            )
+            .count()
+        )
+
+    @staticmethod
+    def _count_contract_amount_mismatches():
+        from decimal import Decimal
+
+        from apps.hahitantsoa.commercial_terms import hahitantsoa_event_amounts
+        from apps.reservations.commercial import reservation_amounts
+
+        mismatches = 0
+        for draft in (
+            ReservationDraft.objects.filter(is_deleted=False)
+            .exclude(status="cancelled")
+            .prefetch_related("lines", "package_selections")
+        ):
+            lines = [line for line in draft.lines.all() if not line.is_deleted]
+            if not lines and not draft.package_selections.all():
+                continue
+            _, expected_total, _ = reservation_amounts(draft=draft, lines=lines)
+            if Decimal(str(draft.total_amount)).quantize(
+                Decimal("0.01")
+            ) != expected_total.quantize(Decimal("0.01")):
+                mismatches += 1
+        for draft in (
+            HahitantsoaEventDraft.objects.filter(is_deleted=False)
+            .exclude(status="cancelled")
+            .prefetch_related("lines", "package_selections")
+        ):
+            lines = [line for line in draft.lines.all() if not line.is_deleted]
+            _, expected_total = hahitantsoa_event_amounts(event_draft=draft, lines=lines)
+            if Decimal(str(draft.total_amount)).quantize(
+                Decimal("0.01")
+            ) != expected_total.quantize(Decimal("0.01")):
+                mismatches += 1
+        return mismatches
+
+    @staticmethod
+    def _count_underallocated_pack_dossiers():
+        from collections import Counter as QtyCounter
+        from uuid import UUID
+
+        underallocated = 0
+        for model, fk in (
+            (ReservationDraft, "reservation_draft"),
+            (HahitantsoaEventDraft, "hahitantsoa_event_draft"),
+        ):
+            qs = (
+                model.objects.filter(is_deleted=False, package_selections__isnull=False)
+                .distinct()
+                .prefetch_related("package_selections", "lines")
+            )
+            for draft in qs:
+                required = QtyCounter()
+                for sel in draft.package_selections.all():
+                    for comp in sel.composition or []:
+                        required[str(UUID(str(comp["inventory_item"])))] += sel.quantity * int(
+                            comp["quantity"]
+                        )
+                actual = QtyCounter()
+                for line in draft.lines.all():
+                    if not line.is_deleted:
+                        actual[str(line.inventory_item_id)] += line.quantity
+                if any(actual[item_id] < qty for item_id, qty in required.items()):
+                    underallocated += 1
+        return underallocated
 
     @staticmethod
     def collect_signature_outbox(at):

@@ -305,3 +305,58 @@ def test_commercial_summary_preserves_revision_link_guard(audit_period, django_u
     assert report["contract_revision_proposals_without_application"] == 2
     assert report["contract_application_receipts"] == 1
     assert report["contract_application_receipts_with_inconsistent_link"] == 0
+
+
+@pytest.mark.django_db
+def test_audit_detects_amount_mismatch_underallocated_pack_and_payment_on_active_revision(
+    audit_period, django_user_model
+):
+    from decimal import Decimal
+
+    from apps.documents.models import PreconfirmationContractRevision
+    from apps.material_package.models import DossierPackageSelection
+    from apps.payments.models import Payment
+
+    now, end = audit_period
+    actor = django_user_model.objects.create_user(username="lot-d-auditor")
+    draft = ReservationDraft.objects.first()
+    # Force a contract amount mismatch without mutating historical data via audit
+    ReservationDraft.objects.filter(pk=draft.pk).update(total_amount=Decimal("999999.00"))
+    item = InventoryItem.objects.create(name="Pack comp", kind="article")
+    pack = MaterialPackage.objects.create(name="Audit Pack", price=Decimal("100.00"))
+    DossierPackageSelection.objects.create(
+        reservation_draft=draft,
+        package=pack,
+        quantity=2,
+        unit_price=Decimal("100.00"),
+        package_name="Audit Pack",
+        composition=[{"inventory_item": str(item.pk), "quantity": 100}],
+    )
+    doc = DocumentInstance.objects.create(
+        reservation_draft=draft, template_key="titan.material_contract.v1", status="generated"
+    )
+    PreconfirmationContractRevision.objects.create(
+        predecessor_document=doc,
+        requested_by=actor,
+        reason="En attente",
+        previous_terms={},
+        requested_lines={str(item.pk): 10},
+    )
+    Payment.objects.create(
+        reservation_draft=draft,
+        payment_kind="deposit",
+        payment_method="cash",
+        amount=Decimal("50.00"),
+    )
+
+    with CaptureQueriesContext(connection) as statements:
+        report = Command().collect_commercial(now, end)
+
+    assert all(entry["sql"].lstrip().upper().startswith("SELECT ") for entry in statements)
+    assert report["contract_vs_projected_mismatch_dossiers"] >= 1
+    assert report["dossier_package_selections_count"] == 1
+    assert report["dossier_package_underallocated_dossiers"] == 1
+    assert report["payments_on_active_preconfirmation_revision"] == 1
+    assert report["preconfirmation_active"] == 1
+    assert report["preconfirmation_issued_unapplied"] == 0
+    assert report["preconfirmation_applied"] == 0
