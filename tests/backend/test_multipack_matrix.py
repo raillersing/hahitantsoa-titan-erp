@@ -381,7 +381,6 @@ def test_mp08_multipack_preparation_outbound_return_and_cancel(
             payment_kind="balance",
             payment_method="cash",
             amount=balance,
-            idempotency_key="mp08-balance",
             reservation_draft=confirmed,
         )
         confirm_payment(payment=bal_payment, actor=actor)
