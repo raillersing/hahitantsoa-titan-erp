@@ -101,6 +101,9 @@ async function signAndPay(page: Page, domain: Domain, draft: import("@playwright
   expect(draft.status()).toBe(201);
   const { draft: { id } } = await draft.json();
   await page.getByRole('button', { name: 'Générer Devis/Proforma', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Aperçu Proforma' })).toBeVisible();
+  // Wait for the async official preview iframe so layout expansion cannot swallow the click.
+  await expect(page.locator(`iframe[title*="${domain}.proforma.v1"]`)).toBeVisible({ timeout: 30_000 });
   await submitDocuments(page, 'Consulter les conditions financières', [
     /\/wizard-sessions\/[^/]+\/proforma\/$/,
     /\/generate\/$/,
@@ -108,6 +111,8 @@ async function signAndPay(page: Page, domain: Domain, draft: import("@playwright
   ]);
   await expect(page.getByRole('heading', { name: 'Conditions financières' })).toBeVisible();
   await page.getByRole('button', { name: 'Passer à l’aperçu du contrat' }).click();
+  const contractTemplateKey = domain === 'hahitantsoa' ? 'hahitantsoa.contract.v1' : 'titan.material_contract.v1';
+  await expect(page.locator(`iframe[title*="${contractTemplateKey}"]`)).toBeVisible({ timeout: 30_000 });
   const contractStages = [/\/convert-to-contract\/$/, /\/generate\/$/, /\/generate-pdf\/$/];
   if (domain === 'hahitantsoa') {
     contractStages.push(/\/generate\/$/, /\/generate-pdf\/$/);

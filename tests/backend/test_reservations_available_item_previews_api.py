@@ -90,7 +90,9 @@ def test_available_item_previews_rejects_unauthenticated_user(client) -> None:
     assert response.status_code in {401, 403}
 
 
-def test_authenticated_user_can_read_available_item_previews(authenticated_client) -> None:
+def test_authenticated_user_can_read_available_item_previews(
+    authenticated_client, settings
+) -> None:
     start_at, end_at = _valid_period_bounds()
     items = (
         _create_inventory_item(name="Alpha material", kind="material"),
@@ -115,9 +117,19 @@ def test_authenticated_user_can_read_available_item_previews(authenticated_clien
         "material_pack",
     ]
 
+    expected_fields = (
+        AVAILABLE_ITEM_PREVIEW_FIELDS | {"available_quantity"}
+        if settings.INVENTORY_QUANTITATIVE_AVAILABILITY_ENABLED
+        else AVAILABLE_ITEM_PREVIEW_FIELDS
+    )
     for preview in payload:
-        assert set(preview) == AVAILABLE_ITEM_PREVIEW_FIELDS
+        assert set(preview) == expected_fields
         assert preview["status"] == "available"
+        if settings.INVENTORY_QUANTITATIVE_AVAILABILITY_ENABLED:
+            if preview["inventory_item_kind"] == "material_pack":
+                assert preview["available_quantity"] is None
+            else:
+                assert preview["available_quantity"] == 100
         _assert_response_datetime_matches(preview["start_at"], start_at)
         _assert_response_datetime_matches(preview["end_at"], end_at)
 

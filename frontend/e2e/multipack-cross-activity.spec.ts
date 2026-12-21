@@ -102,6 +102,8 @@ for (const [domain, offset] of [['titan', 71], ['hahitantsoa', 73]] as const) {
 
     // Generate proforma PDF and verify SHA-256 bytes (real WeasyPrint can exceed 10s).
     await page.getByRole('button', { name: 'Générer Devis/Proforma', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Aperçu Proforma' })).toBeVisible();
+    await expect(page.locator(`iframe[title*="${domain}.proforma.v1"]`)).toBeVisible({ timeout: 30_000 });
     const [pdfResp] = await Promise.all([
       page.waitForResponse(
         r => r.request().method() === 'POST' && /\/generate-pdf\/$/.test(new URL(r.url()).pathname),
