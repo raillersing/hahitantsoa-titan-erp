@@ -433,9 +433,7 @@ def test_mp08_multipack_preparation_outbound_return_and_cancel(
         pdf_storage_path="mp08-bl.pdf",
         pdf_content_checksum=sha256(bl_pdf).hexdigest(),
     )
-    outbound = issue_delivery_note_stock(
-        document_instance=bl_doc, actor=actor, logistics_event=event
-    )
+    outbound = issue_delivery_note_stock(document_instance=bl_doc, actor=actor)
     out_by_item = {
         m.inventory_item_id: (m.quantity if m.direction == "inbound" else -m.quantity)
         for m in outbound
