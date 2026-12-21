@@ -1159,11 +1159,9 @@ describe('ReservationNewPage', () => {
     }
     fireEvent.click(screen.getByText(/Aller au catalogue/i));
 
-    // Choose the real API package
-    await waitFor(() => {
-      expect(screen.getByText(/Package de test/i)).toBeInTheDocument();
-    });
-    fireEvent.click(screen.getByText(/Package de test/i));
+    // Choose the real API package card (MultiPackSelector also lists pack names).
+    const legacyGrid = (await screen.findByText('Packages disponibles (mode simple)')).nextElementSibling as HTMLElement;
+    fireEvent.click(within(legacyGrid).getByRole('heading', { level: 5, name: /Package de test/i }));
 
     // Adjust package
     fireEvent.click(screen.getByText('Ajuster package'));
