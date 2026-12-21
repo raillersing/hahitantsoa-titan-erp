@@ -1,8 +1,17 @@
+from uuid import UUID
+
 from django.db import transaction
+from django.db.models import Prefetch
 from rest_framework import serializers
 
+from apps.hahitantsoa.models import HahitantsoaEventDraft
 from apps.inventory.models import INVENTORY_ITEM_KIND_VALUES, InventoryItem
-from apps.material_package.models import MaterialPackage, MaterialPackageLine
+from apps.material_package.models import (
+    DossierPackageSelection,
+    MaterialPackage,
+    MaterialPackageLine,
+)
+from apps.reservations.models import ReservationDraft
 
 
 @transaction.atomic
@@ -60,3 +69,85 @@ def save_material_package(*, attributes, lines, instance=None):
             MaterialPackageLine(package=instance, **line) for line in lines
         )
     return instance
+
+
+@transaction.atomic
+def replace_dossier_package_selections(*, dossier, quantities):
+    """Persist selections for an editable dossier; callers own authorization and charges.
+
+    Quantities is a mapping of package UUIDs to positive integers. Retained packs
+    keep their frozen composition and price, including when only quantity changes.
+    """
+    owner_fields = {
+        ReservationDraft: "reservation_draft",
+        HahitantsoaEventDraft: "hahitantsoa_event_draft",
+    }
+    owner_field = owner_fields.get(type(dossier))
+    if owner_field is None:
+        raise serializers.ValidationError("Type de dossier incompatible.")
+    locked = type(dossier).objects.select_for_update().get(pk=dossier.pk)
+    if locked.status != "draft" or locked.is_deleted or locked.contract_signed_at is not None:
+        raise serializers.ValidationError("Seul un brouillon actif non signé peut être modifié.")
+
+    normalized = {}
+    for key, quantity in quantities.items():
+        try:
+            package_id = UUID(str(key))
+        except ValueError as error:
+            raise serializers.ValidationError("Identifiant de pack invalide.") from error
+        if package_id in normalized or type(quantity) is not int or not 1 <= quantity <= 2147483647:
+            raise serializers.ValidationError("Sélection de pack en double ou quantité invalide.")
+        normalized[package_id] = quantity
+
+    owner = {owner_field: locked}
+    selections = DossierPackageSelection.objects.filter(**owner)
+    existing = {selection.package_id: selection for selection in selections}
+    missing_ids = normalized.keys() - existing.keys()
+    packs = {
+        pack.pk: pack
+        for pack in MaterialPackage.objects.select_for_update()
+        .filter(pk__in=missing_ids, is_active=True)
+        .order_by("pk")
+        .prefetch_related(
+            Prefetch(
+                "lines",
+                queryset=MaterialPackageLine.objects.select_related("inventory_item").order_by(
+                    "inventory_item_id"
+                ),
+            )
+        )
+    }
+    if packs.keys() != missing_ids:
+        raise serializers.ValidationError("Un pack sélectionné est absent ou inactif.")
+
+    rows = []
+    for package_id, quantity in normalized.items():
+        if package_id in existing:
+            row = existing[package_id]
+            if row.quantity != quantity:
+                row.quantity = quantity
+                row.save(update_fields=["quantity"])
+        else:
+            pack = packs[package_id]
+            lines = list(pack.lines.all())
+            if not lines or any(
+                line.inventory_item.is_deleted or not line.inventory_item.is_active
+                for line in lines
+            ):
+                raise serializers.ValidationError(
+                    "La composition du pack contient un article indisponible."
+                )
+            row = DossierPackageSelection.objects.create(
+                **owner,
+                package=pack,
+                quantity=quantity,
+                unit_price=pack.price,
+                package_name=pack.name,
+                composition=[
+                    {"inventory_item": str(line.inventory_item_id), "quantity": line.quantity}
+                    for line in lines
+                ],
+            )
+        rows.append(row)
+    selections.exclude(package_id__in=normalized).delete()
+    return rows

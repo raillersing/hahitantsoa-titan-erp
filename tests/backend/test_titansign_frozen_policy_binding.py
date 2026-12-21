@@ -118,3 +118,18 @@ def test_policy_rejects_missing_native_method(policy):
 def test_invalid_page_count_rejected(policy, page_count):
     with pytest.raises(SignatureLifecycleError, match="signature_policy_not_satisfied"):
         frozen_policy_digest(policy, page_count=page_count)
+
+
+def test_required_pades_is_bound_to_snapshot_without_changing_legacy_encoding(policy):
+    required = replace(policy, pades_seal_required=True)
+    legacy_payload = canonical_frozen_policy(policy, page_count=2)
+    required_payload = canonical_frozen_policy(required, page_count=2)
+    assert legacy_payload.startswith('["titansign-frozen-policy-v1",')
+    assert required_payload.startswith('["titansign-frozen-policy-v2",')
+    assert decode_frozen_policy(required_payload) == (required, 2)
+    assert decode_frozen_policy(legacy_payload) == (policy, 2)
+    digest = frozen_policy_digest(required, page_count=2)
+    with pytest.raises(SignatureLifecycleError, match="signature_policy_not_satisfied"):
+        require_frozen_policy(policy, page_count=2, expected_sha256=digest)
+    with pytest.raises(SignatureLifecycleError, match="signature_policy_not_satisfied"):
+        decode_frozen_policy(required_payload.removesuffix("true]") + "false]")

@@ -484,7 +484,9 @@ def _build_hahitantsoa_contract_runtime_context(
     }
 
 
-def preview_hahitantsoa_event_draft_document_html(*, event_draft, template_key: str) -> str:
+def preview_hahitantsoa_event_draft_document_html(
+    *, event_draft, template_key: str, candidate=None
+) -> str:
     """Render an official Hahitantsoa document with live draft data without persisting it."""
     if template_key not in HAHITANTSOA_EVENT_DRAFT_PREVIEW_TEMPLATE_KEYS:
         raise DocumentRuntimeGenerationError(
@@ -503,7 +505,9 @@ def preview_hahitantsoa_event_draft_document_html(*, event_draft, template_key: 
             notes="",
         )
     )
-    context = _build_hahitantsoa_contract_runtime_context(document_instance=preview_instance)
+    context = _build_hahitantsoa_contract_runtime_context(
+        document_instance=preview_instance, candidate=candidate
+    )
     template_path = resolve_document_template_path(template_key)
     if template_path is None:
         raise DocumentRuntimeGenerationError(
@@ -603,7 +607,9 @@ def preview_hahitantsoa_event_draft_document_html(*, event_draft, template_key: 
     return html_content
 
 
-def preview_reservation_draft_document_html(*, reservation_draft, template_key: str) -> str:
+def preview_reservation_draft_document_html(
+    *, reservation_draft, template_key: str, candidate=None
+) -> str:
     """Render an official Titan document with live draft data without persisting it."""
     if template_key not in TITAN_RESERVATION_DRAFT_PREVIEW_TEMPLATE_KEYS:
         raise DocumentRuntimeGenerationError(
@@ -629,7 +635,9 @@ def preview_reservation_draft_document_html(*, reservation_draft, template_key: 
         )
     )
     preview_instance.reservation_draft = reservation_draft
-    runtime_context = _reservation_document_context(document_instance=preview_instance)
+    runtime_context = _reservation_document_context(
+        document_instance=preview_instance, candidate=candidate
+    )
     template_path = resolve_document_template_path(template_key)
     if template_path is None:
         template_path = context.template.template_path

@@ -20,6 +20,7 @@ import { ProformaVersionHistoryModal } from "../components/ProformaVersionHistor
 import { buildProformaVersionHistory } from "../proformaVersionHistory";
 import { getAppliedTitanAmendments, hasContractSignature } from "../syncContractEvidence";
 import { DossierCommercialSignatureSection } from "../features/signatures/components/DossierCommercialSignatureSection";
+import { PreconfirmationRevisionPanel } from "../features/contractRevision/PreconfirmationRevisionPanel";
 import { formatOperationalRevision, listFiscalDocuments, selectFiscalArtifact } from "../syncFiscalDocuments";
 import {
   DraftConflictResolutionModal,
@@ -3308,6 +3309,9 @@ export default function ReservationDetailPage({
                 </div>
 
                 <DossierCommercialSignatureSection activity="titan" dossierId={draft.id} />
+                {canSensitiveWrite && draft.contract_signed_at && (
+                  <PreconfirmationRevisionPanel key={`preconfirmation-${draft.id}`} scope="titan" dossierId={draft.id} />
+                )}
 
                 {contractWarnings.length > 0 && (
                   <div

@@ -128,10 +128,23 @@ def _run_migrations() -> None:
         if leaked:
             raise SystemExit(f"ERROR: TitanSign tables leaked into public schema: {leaked}")
 
+        cur.execute(
+            "SELECT to_regclass(%s) IS NOT NULL",
+            [f"{schema}.titansign_remote_otp_challenge"],
+        )
+        remote_schema_installed = cur.fetchone()[0]
+
     _ensure_public_grants(connection, app_role)
+    remote_schema_requested = os.environ.get("ERGON_COLLECTIVE_REMOTE_SCHEMA") == "1"
+    target = (
+        "0007_remote_invitation_and_attempts"
+        if remote_schema_requested or remote_schema_installed
+        else "0006_paper_scan_submission"
+    )
 
     call_command(
         "migrate_titansign",
+        target=target,
         schema=schema,
         create_schema=True,
         runtime_role=app_role,

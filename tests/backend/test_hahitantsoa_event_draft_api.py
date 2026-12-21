@@ -509,6 +509,44 @@ def test_event_draft_update_keeps_scope_bounded_and_no_inventory_write(
     ) == [second_item.id]
 
 
+def test_signed_event_draft_rejects_direct_inventory_update(authenticated_client) -> None:
+    start_at, end_at = _period()
+    user = authenticated_client.test_user
+    item = _item(kind="article")
+    signed_at = timezone.now()
+    draft = HahitantsoaEventDraft.objects.create(
+        customer=_customer(),
+        event_name="Signed stock reservation",
+        rental_type="logistics",
+        start_at=start_at,
+        end_at=end_at,
+        contract_signed_at=signed_at,
+        contract_signed_by=user,
+        created_by=user,
+    )
+    line = HahitantsoaEventDraftLine.objects.create(
+        event_draft=draft,
+        inventory_item=item,
+        quantity=301,
+        created_by=user,
+    )
+
+    response = authenticated_client.patch(
+        f"{EVENT_DRAFT_LIST_URL}{draft.id}/",
+        data={"lines": [{"inventory_item_id": str(item.id), "quantity": 300}]},
+        content_type="application/json",
+    )
+
+    assert response.status_code == 400
+    assert "avenant" in response.json()["lines"]
+    line.refresh_from_db()
+    draft.refresh_from_db()
+    assert line.quantity == 301
+    assert not line.is_deleted
+    assert draft.contract_signed_at == signed_at
+    assert draft.contract_signed_by == user
+
+
 def test_event_draft_update_can_keep_same_item_without_inventory_write(
     authenticated_client,
 ) -> None:

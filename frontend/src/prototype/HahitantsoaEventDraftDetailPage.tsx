@@ -57,6 +57,7 @@ import { ProformaVersionHistoryModal } from "../components/ProformaVersionHistor
 import { buildProformaVersionHistory } from "../proformaVersionHistory";
 import { hasContractSignature } from "../syncContractEvidence";
 import { DossierCommercialSignatureSection } from "../features/signatures/components/DossierCommercialSignatureSection";
+import { PreconfirmationRevisionPanel } from "../features/contractRevision/PreconfirmationRevisionPanel";
 import { formatOperationalRevision, listFiscalDocuments, selectFiscalArtifact } from "../syncFiscalDocuments";
 import {
   DraftConflictResolutionModal,
@@ -3546,6 +3547,9 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
               </div>
 
               <DossierCommercialSignatureSection activity="hahitantsoa" dossierId={draft.id} />
+                {canSensitiveWrite && draft.contract_signed_at && (
+                  <PreconfirmationRevisionPanel key={`preconfirmation-${draft.id}`} scope="hahitantsoa" dossierId={draft.id} />
+                )}
 
               {/* Historique des versements avec bouton reçu de paiement officiel */}
               <div className="mt-6 rounded-xl border border-slate-200 bg-white p-5">

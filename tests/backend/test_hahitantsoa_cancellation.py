@@ -39,7 +39,9 @@ def _customer(name: str = "Hahitantsoa Cancellation Customer") -> Customer:
 
 
 def _item(*, name: str = "Pack Tables et Chaises", kind: str = "article") -> InventoryItem:
-    return InventoryItem.objects.create(name=name, kind=kind, rental_price=50000)
+    return InventoryItem.objects.create(
+        name=name, kind=kind, rental_price=50000, reported_inventory_quantity=2
+    )
 
 
 def _actor(*, django_user_model, username: str = "sensitive-staff", is_staff: bool = True):

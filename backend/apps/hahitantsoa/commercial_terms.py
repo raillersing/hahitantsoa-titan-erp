@@ -160,14 +160,18 @@ class HahitantsoaPaymentSchedule:
     night_security_amount: Decimal = Decimal("0.00")
 
 
+def capped_hahitantsoa_deposit(*, required_deposit: Decimal, total: Decimal) -> Decimal:
+    return min(required_deposit, total).quantize(MONEY_QUANTUM)
+
+
 def get_hahitantsoa_payment_schedule(
     *, event_draft: HahitantsoaEventDraft
 ) -> HahitantsoaPaymentSchedule:
     terms = get_hahitantsoa_commercial_terms()
     logistics_amount = Decimal(str(event_draft.logistics_amount)).quantize(MONEY_QUANTUM)
     total_amount = Decimal(str(event_draft.total_amount)).quantize(MONEY_QUANTUM)
-    deposit_amount = min(Decimal(str(event_draft.required_deposit_amount)), total_amount).quantize(
-        MONEY_QUANTUM
+    deposit_amount = capped_hahitantsoa_deposit(
+        required_deposit=Decimal(str(event_draft.required_deposit_amount)), total=total_amount
     )
     remaining_after_deposit = (total_amount - deposit_amount).quantize(MONEY_QUANTUM)
     first_installment_amount = (remaining_after_deposit / 2).quantize(
@@ -195,15 +199,11 @@ def get_hahitantsoa_payment_schedule(
     )
 
 
-def recalculate_hahitantsoa_event_draft_totals(*, event_draft: HahitantsoaEventDraft) -> None:
-    """Persist the commercial snapshot from immutable event-draft line prices."""
+def hahitantsoa_event_amounts(*, event_draft: HahitantsoaEventDraft, lines):
     from apps.documents.formatting import parse_hahitantsoa_services_total
 
     logistics_amount = sum(
-        (
-            line.unit_rental_price * line.quantity
-            for line in event_draft.lines.filter(is_deleted=False)
-        ),
+        (line.unit_rental_price * line.quantity for line in lines),
         Decimal("0"),
     ).quantize(MONEY_QUANTUM)
     try:
@@ -214,9 +214,15 @@ def recalculate_hahitantsoa_event_draft_totals(*, event_draft: HahitantsoaEventD
         raise ValidationError(
             {"service_notes": "Le montant des services dépasse la capacité monétaire du dossier."}
         ) from error
-    event_draft.logistics_amount = logistics_amount
-    event_draft.total_amount = (
-        event_draft.space_rental_amount + logistics_amount + services_amount
-    ).quantize(MONEY_QUANTUM)
+    total = (event_draft.space_rental_amount + logistics_amount + services_amount).quantize(
+        MONEY_QUANTUM
+    )
+    return logistics_amount, total
+
+
+def recalculate_hahitantsoa_event_draft_totals(*, event_draft: HahitantsoaEventDraft) -> None:
+    event_draft.logistics_amount, event_draft.total_amount = hahitantsoa_event_amounts(
+        event_draft=event_draft, lines=event_draft.lines.filter(is_deleted=False)
+    )
     event_draft.full_clean()
     event_draft.save(update_fields=["logistics_amount", "total_amount", "updated_at"])

@@ -84,6 +84,7 @@ const versionedAmendments = vi.hoisted(() => ({
 }));
 
 vi.mock('../api', () => ({
+  getPreconfirmationRevision: async () => ({ eligible: false, previous_document_id: null, lines: [], proposals: [] }),
   getContractWorkflow: async () => ({ amendment_mode: versionedAmendments.mode, initial_proposal_enabled: false }),
   prepareContractAmendment: versionedAmendments.prepare,
   getReservationDraft: (...args: any[]) => mockGetReservationDraft(...args),

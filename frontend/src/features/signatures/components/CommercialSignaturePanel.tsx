@@ -11,12 +11,15 @@ import {
   type TitanSignApiClient,
   type TitanSignRuntimeFlags,
   type UploadedPaperScan,
+  type VerificationReport,
   type VerifiedPdfMetadata,
 } from '../api/titanSignApi';
+import { VerificationReportPanel } from './VerificationReportPanel';
 import { encodeNativeVisualSubmission } from '../capture/nativeVisualSubmission';
 import { bindVisualCapture } from '../capture/pointerCapture';
 import type { CaptureSnapshot } from '../capture/visualCapture';
 import { paintVisualInk } from '../capture/visualInk';
+import { RemoteInvitationPanel } from './RemoteInvitationPanel';
 
 export interface CommercialSignaturePanelProps {
   api: TitanSignApiClient;
@@ -110,6 +113,7 @@ export function CommercialSignaturePanel({
   const [uploadedScan, setUploadedScan] = useState<UploadedPaperScan | null>(initialUploadedScan);
   const [reviewNote, setReviewNote] = useState('');
   const [verifiedPdf, setVerifiedPdf] = useState<VerifiedPdfMetadata | null>(null);
+  const [verificationReport, setVerificationReport] = useState<VerificationReport | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -458,6 +462,20 @@ export function CommercialSignaturePanel({
     }
   };
 
+  const handleLoadVerificationReport = async (requestId: string) => {
+    if (typeof api.getVerificationReport !== 'function') return;
+    setBusy(true);
+    setErrorMessage(null);
+    try {
+      const report = await api.getVerificationReport(requestId);
+      setVerificationReport(report);
+    } catch (err) {
+      setErrorMessage(mapError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleDownloadAuthorizedPdf = async (requestId: string, kind: 'original' | 'signed') => {
     setBusy(true);
     setErrorMessage(null);
@@ -554,6 +572,18 @@ export function CommercialSignaturePanel({
                 </li>
               ))}
             </ul>
+          ) : null}
+
+          {flags.remote_signing_enabled === true && clientParticipant ? (
+            <RemoteInvitationPanel
+              key={activeRequest.request_id}
+              api={api}
+              requestId={activeRequest.request_id}
+              customerName={customer?.display_name ?? ''}
+              canIssue={Boolean(customer?.id && operatorParticipant?.signed && !clientParticipant.signed &&
+                ['ready', 'in_progress', 'partially_signed'].includes(activeRequest.state) && !busy && !captureChallenge)}
+              onChanged={onStateMutated}
+            />
           ) : null}
 
           {flags.employee_capture_enabled && operatorParticipant ? (
@@ -780,6 +810,17 @@ export function CommercialSignaturePanel({
                 >
                   Vérifier le PDF signé
                 </button>{' '}
+                {typeof api.getVerificationReport === 'function' ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleLoadVerificationReport(entry.request_id)}
+                    >
+                      Rapport de vérification indépendant
+                    </button>{' '}
+                  </>
+                ) : null}
                 <button
                   type="button"
                   disabled={busy}
@@ -814,6 +855,13 @@ export function CommercialSignaturePanel({
             SHA-256 signé : <code>{verifiedPdf.signed_pdf_sha256}</code>
           </p>
         </div>
+      ) : null}
+
+      {verificationReport ? (
+        <VerificationReportPanel
+          report={verificationReport}
+          onClose={() => setVerificationReport(null)}
+        />
       ) : null}
     </section>
   );

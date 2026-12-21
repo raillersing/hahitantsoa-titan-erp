@@ -33,6 +33,7 @@ def _create_inventory_item(
     return InventoryItem.objects.create(
         name=name,
         kind=kind,
+        reported_inventory_quantity=1,
         is_active=is_active,
         is_deleted=is_deleted,
         deleted_at=timezone.now() if is_deleted else None,

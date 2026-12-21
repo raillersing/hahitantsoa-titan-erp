@@ -44,8 +44,11 @@ def _customer() -> Customer:
     return Customer.objects.create(display_name="Client Demo")
 
 
-def _item(*, name: str = "Projecteur LED", kind: str = "article") -> InventoryItem:
-    return InventoryItem.objects.create(name=name, kind=kind)
+def _item(
+    *, name: str = "Projecteur LED", kind: str = "article", stock: int | None = 1
+) -> InventoryItem:
+    fields = {} if stock is None else {"reported_inventory_quantity": stock}
+    return InventoryItem.objects.create(name=name, kind=kind, **fields)
 
 
 def _draft() -> ReservationDraft:
@@ -360,6 +363,7 @@ def test_confirmation_preflight_revalidates_availability_through_existing_helper
             "inventory_item_kind": line.inventory_item.kind,
             "start_at": draft.start_at,
             "end_at": draft.end_at,
+            "requested_quantity": line.quantity,
         }
     ]
 
@@ -384,6 +388,21 @@ def test_confirmation_preflight_reports_real_availability_conflict(
     )
 
     assert RESERVATION_CONFIRMATION_BLOCKER_ACTIVE_AVAILABILITY_CONFLICT in preflight.blockers
+
+
+@pytest.mark.parametrize("stock", [None, 0])
+@pytest.mark.parametrize("quantitative", [False, True])
+def test_preflight_capacity_with_no_positive_stock(
+    settings, django_user_model, stock, quantitative
+):
+    settings.INVENTORY_QUANTITATIVE_AVAILABILITY_ENABLED = quantitative
+    draft = _draft()
+    _line(reservation_draft=draft, inventory_item=_item(stock=stock))
+    actor = _actor(django_user_model=django_user_model)
+
+    result = get_reservation_draft_confirmation_preflight(reservation_draft=draft, actor=actor)
+
+    assert ("active_availability_conflict" in result.blockers) is quantitative
 
 
 def test_confirmation_preflight_blocks_inactive_or_soft_deleted_inventory_item(

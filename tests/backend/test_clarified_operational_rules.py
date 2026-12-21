@@ -4,6 +4,7 @@ from unittest.mock import patch
 import pytest
 from django.contrib.auth import get_user_model
 from django.utils import timezone
+from test_reservations_confirmation import _prepare_confirmable_draft
 
 from apps.cashbox.models import CashboxOperatorAccount
 from apps.cashbox.services import get_or_create_operator_cash_account
@@ -79,6 +80,49 @@ def test_titan_schedule_rejects_closed_day_and_outside_hours():
         _validate_operational_schedule(scheduled_at=closed)
     with pytest.raises(LogisticsServiceError, match="06:00 et 22:00"):
         _validate_operational_schedule(scheduled_at=too_early)
+
+
+def test_titan_date_amendment_preserves_existing_engagement(django_user_model):
+    draft, actor = _prepare_confirmable_draft(django_user_model=django_user_model)
+    start, end = draft.start_at, draft.end_at
+    documents = list(
+        DocumentInstance.objects.filter(reservation_draft=draft).order_by("pk").values()
+    )
+    payments = list(draft.payments.order_by("pk").values())
+    signed_at = draft.contract_signed_at
+    assert documents and payments and signed_at
+    item = InventoryItem.objects.create(name="Date amendment stock", kind="material")
+    block = InventoryAvailability.objects.create(
+        reservation_draft=draft,
+        inventory_item=item,
+        start_at=draft.start_at,
+        end_at=draft.end_at,
+        status=InventoryAvailabilityStatus.RESERVED,
+    )
+
+    with pytest.raises(ReservationAmendmentError) as error:
+        create_reservation_draft_amendment(
+            reservation_draft=draft,
+            actor=actor,
+            reason="Reporter la location",
+            changed_start_at=start + timedelta(days=1),
+        )
+
+    assert error.value.code == "amendment_date_change_forbidden"
+    draft.refresh_from_db()
+    block.refresh_from_db()
+    assert draft.start_at == start
+    assert draft.end_at == end
+    assert block.start_at == draft.start_at
+    assert block.end_at == draft.end_at
+    assert not block.is_deleted
+    assert draft.contract_signed_at == signed_at
+    assert draft.contract_signed_by == actor
+    assert (
+        list(DocumentInstance.objects.filter(reservation_draft=draft).order_by("pk").values())
+        == documents
+    )
+    assert list(draft.payments.order_by("pk").values()) == payments
 
 
 def test_titan_amendment_updates_quantities_without_resetting_status():

@@ -8,9 +8,10 @@ from tests.backend.test_payments_refund import _pending_refund_obligation
 from apps.customers.models import Customer
 from apps.documents.models import DocumentInstance, DocumentInstanceStatus
 from apps.finance.models import FinancialJournalEntry
-from apps.hahitantsoa.models import HahitantsoaEventDraft
+from apps.hahitantsoa.models import HahitantsoaEventDraft, HahitantsoaEventDraftLine
+from apps.inventory.models import InventoryAvailability, InventoryItem, InventoryStockMovement
 from apps.payments.models import Payment, PaymentStatus
-from apps.reservations.models import ReservationDraft
+from apps.reservations.models import ReservationDraft, ReservationDraftLine
 
 pytestmark = pytest.mark.django_db
 
@@ -725,3 +726,54 @@ def test_refund_payment_confirm_returns_404_for_unknown_payment(sensitive_client
     )
 
     assert response.status_code == 404
+
+
+@pytest.mark.parametrize("dated_signed_dossier", ["titan", "hahitantsoa"], indirect=True)
+def test_deposit_reports_availability_conflict_and_rolls_back(
+    sensitive_client, dated_signed_dossier, settings
+):
+    settings.INVENTORY_QUANTITATIVE_AVAILABILITY_ENABLED = True
+    draft, draft_field, contract = dated_signed_dossier
+    contract.valid_until = timezone.now() + timedelta(days=1)
+    contract.save(update_fields=["valid_until"])
+    draft.required_deposit_amount = Decimal("125000.00")
+    if draft_field == "hahitantsoa_event_draft":
+        draft.rental_type = "logistics"
+    draft.save()
+    item = InventoryItem.objects.create(
+        name="Shared stock", kind="article", reported_inventory_quantity=500
+    )
+    if draft_field == "reservation_draft":
+        ReservationDraftLine.objects.create(
+            reservation_draft=draft, inventory_item=item, quantity=301
+        )
+    else:
+        HahitantsoaEventDraftLine.objects.create(
+            event_draft=draft, inventory_item=item, quantity=301
+        )
+    InventoryAvailability.objects.create(
+        inventory_item=item, start_at=draft.start_at, end_at=draft.end_at, status="blocked"
+    )
+    documents_before = DocumentInstance.objects.filter(**{draft_field: draft}).count()
+
+    response = sensitive_client.post(
+        PAYMENT_DEPOSIT_RECORD_URL,
+        data={
+            draft_field: str(draft.id),
+            "amount": "125000.00",
+            "payment_method": "cash",
+            "idempotency_key": "availability-deposit-rollback",
+        },
+        content_type="application/json",
+    )
+
+    assert response.status_code == 400
+    assert response.json()["blockers"] == ["active_availability_conflict"]
+    assert "Conflit de disponibilité" in response.json()["detail"]
+    draft.refresh_from_db()
+    assert draft.status == "draft"
+    assert draft.required_deposit_received_at is None
+    assert not Payment.objects.filter(**{draft_field: draft}).exists()
+    assert not InventoryAvailability.objects.filter(**{draft_field: draft}).exists()
+    assert not InventoryStockMovement.objects.filter(**{draft_field: draft}).exists()
+    assert DocumentInstance.objects.filter(**{draft_field: draft}).count() == documents_before

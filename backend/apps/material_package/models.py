@@ -56,3 +56,48 @@ class MaterialPackageLine(UUIDModel, TimestampedModel):
 
     def __str__(self) -> str:
         return f"{self.package} - {self.inventory_item} x {self.quantity}"
+
+
+class DossierPackageSelection(UUIDModel):
+    """A dossier's pack identity and composition captured at selection time."""
+
+    reservation_draft = models.ForeignKey(
+        "reservations.ReservationDraft",
+        on_delete=models.CASCADE,
+        null=True,
+        related_name="package_selections",
+    )
+    hahitantsoa_event_draft = models.ForeignKey(
+        "hahitantsoa.HahitantsoaEventDraft",
+        on_delete=models.CASCADE,
+        null=True,
+        related_name="package_selections",
+    )
+    package = models.ForeignKey(MaterialPackage, on_delete=models.PROTECT)
+    quantity = models.PositiveIntegerField()
+    unit_price = models.DecimalField(max_digits=12, decimal_places=2)
+    composition = models.JSONField()
+    package_name = models.CharField(max_length=255, blank=True, default="")
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(reservation_draft__isnull=False, hahitantsoa_event_draft__isnull=True)
+                    | models.Q(
+                        reservation_draft__isnull=True, hahitantsoa_event_draft__isnull=False
+                    )
+                ),
+                name="dossier_package_selection_single_owner",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(quantity__gt=0), name="dossier_package_quantity_positive"
+            ),
+            models.UniqueConstraint(
+                fields=("reservation_draft", "package"), name="titan_dossier_package_unique"
+            ),
+            models.UniqueConstraint(
+                fields=("hahitantsoa_event_draft", "package"),
+                name="hahitantsoa_dossier_package_unique",
+            ),
+        ]

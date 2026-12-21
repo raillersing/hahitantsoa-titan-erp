@@ -1,3 +1,4 @@
+import { expandPackageDemand, findInsufficientPackageComponent } from "./reservationPackageCapacity";
 import { validateWizardSnapshot } from "./wizardSnapshot";
 import { WizardServerRecovery } from "./wizardServerRecovery";
 import { getWizardSessions, getWizardSession, downloadWizardFile } from "../api";
@@ -271,6 +272,7 @@ interface CatalogItem {
   available: number;
   price: number;
   kind: InventoryItemKind;
+  quantitative?: boolean;
 }
 function mapPreviewToCatalogItem(
   p: ReservationAvailableItemPreview,
@@ -281,7 +283,10 @@ function mapPreviewToCatalogItem(
     id: p.inventory_item_id,
     name: inventoryItem?.name || p.inventory_item_name,
     category: inventoryItem?.section || inventoryItem?.kind || p.inventory_item_kind,
-    available: stock?.available_stock ?? inventoryItem?.reported_inventory_quantity ?? 0,
+    available: p.available_quantity !== undefined
+      ? Math.min(p.available_quantity, stock?.available_stock ?? p.available_quantity)
+      : stock?.available_stock ?? inventoryItem?.reported_inventory_quantity ?? 0,
+    quantitative: p.available_quantity !== undefined || stock?.reservation_basis === "quantity",
     price: Number(inventoryItem?.rental_price ?? 0),
     kind: inventoryItem?.kind || p.inventory_item_kind,
   };
@@ -901,33 +906,48 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
       setAvailableCatalogItems([]); setLoadingCatalog(false); setErrorCatalog(null); return;
     }
 
-    let cancelled = false;
+    const controller = new AbortController();
     setLoadingCatalog(true);
     setErrorCatalog(null);
     Promise.all([
-      getReservationAvailableItemPreviews(startAt, endAt),
-      getInventoryItems(),
+      getReservationAvailableItemPreviews(startAt, endAt, controller.signal),
+      getInventoryItems(controller.signal, false, { startAt, endAt }),
     ])
       .then(([previews, inventoryItems]) => {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           const inventoryById = new Map(inventoryItems.map(item => [item.id, item]));
-          setAvailableCatalogItems(
-            previews.map(preview => mapPreviewToCatalogItem(
+          const items = previews
+            .filter(preview => domain !== "hahitantsoa" || preview.inventory_item_kind !== "material_pack")
+            .map(preview => mapPreviewToCatalogItem(
               preview,
               inventoryById.get(preview.inventory_item_id),
-            )),
-          );
+            ));
+          const seen = new Set(items.map(item => item.id));
+          // A shared reference without residual capacity remains visible but disabled.
+          for (const item of inventoryItems) {
+            if (seen.has(item.id) || item.stock_summary?.reservation_basis !== "quantity") continue;
+            items.push({
+              id: item.id,
+              name: item.name,
+              category: item.section || item.kind,
+              available: 0, // no positive preview for this period: never infer capacity
+              price: Number(item.rental_price ?? 0),
+              kind: item.kind,
+              quantitative: true,
+            });
+          }
+          setAvailableCatalogItems(items);
         }
       })
       .catch(err => {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setErrorCatalog(err?.message || "Erreur de chargement du catalogue");
         }
       })
       .finally(() => {
-        if (!cancelled) setLoadingCatalog(false);
+        if (!controller.signal.aborted) setLoadingCatalog(false);
       });
-    return () => { cancelled = true; };
+    return () => controller.abort();
   }, [domain, hDetails.startDate, hDetails.startTime, hDetails.endDate, hDetails.endTime, tDetails.startDate, tDetails.startTime, tDetails.endDate, tDetails.endTime]);
 
   const applyParamRouting = (targetParam: string | undefined) => {
@@ -1713,7 +1733,8 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
     }
     navigationSavingRef.current = true;
     try {
-      if (currentUserId && step > 0) await persistRecovery();
+      // The period step only navigates. Its next-step snapshot already includes the period.
+      if (currentUserId && step > 0 && step !== 3) await persistRecovery();
       if (step === clientStep) {
         setServerDraftSaving(true);
         await ensureCustomerId();
@@ -3309,23 +3330,23 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
     };
 
     const handlePackageSelect = (pkgId: string) => {
-      setHDetails({...hDetails, packageMode: 'package', packageId: pkgId});
       const pkg = packages.find(p => p.id === pkgId);
-      if (pkg) {
-        // Only reset if empty or switching package entirely. Let's merge or reset.
-        const newMaterials = pkg.lines.map(art => {
-            const catItem = catalog.find(c => c.id === art.inventory_item);
-          return {
-            id: art.inventory_item,
-            name: catItem ? catItem.name : "Article Inconnu",
-            price: catItem ? catItem.price : 0,
-            quantity: art.quantity
-          };
-        });
-        setSelectedMaterials(newMaterials);
-      } else {
-        setSelectedMaterials([]);
+      const demand = pkg ? expandPackageDemand([{ lines: pkg.lines, quantity: 1 }]) : [];
+      if (pkg && catalog.some(item => item.quantitative)) {
+        const unavailable = findInsufficientPackageComponent(demand, catalog);
+        if (unavailable) {
+          const name = pkg.lines.find(line => line.inventory_item === unavailable.id)?.inventory_item_name;
+          setQuantityFeedback(
+            `${name || "Composant du pack"} : ${unavailable.quantity} requis, ${unavailable.available} disponible(s).`,
+          );
+          return;
+        }
       }
+      setHDetails({ ...hDetails, packageMode: 'package', packageId: pkgId });
+      setSelectedMaterials(demand.map(({ id, quantity }) => {
+        const item = catalog.find(candidate => candidate.id === id);
+        return { id, name: item?.name ?? "Article Inconnu", price: item?.price ?? 0, quantity };
+      }));
     };
 
     const switchToFreeCatalog = () => {
@@ -3553,7 +3574,7 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
                         <h4 className="font-bold text-slate-800 text-sm mb-1">{item.name}</h4>
                         <div className="flex justify-between items-center text-xs text-slate-500 mb-2">
                           <span>{item.category}</span>
-                          <span className="bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded-full">{item.available} dispo</span>
+                          <span className={`${item.available > 0 ? "bg-emerald-100 text-emerald-700" : "bg-red-100 text-red-700"} px-2 py-0.5 rounded-full`}>{item.available > 0 ? `${item.available} dispo` : "Indisponible"}</span>
                         </div>
                         <div className="flex justify-between items-center mt-2">
                           <span className="font-bold text-indigo-600 text-sm">{item.price.toLocaleString('fr-FR')} Ar</span>
@@ -3656,7 +3677,7 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
                     <h4 className="font-bold text-slate-800 text-sm mb-1">{item.name}</h4>
                     <div className="flex justify-between items-center text-xs text-slate-500 mb-2">
                       <span>{item.category}</span>
-                      <span className="bg-emerald-100 text-emerald-700 px-2 py-0.5 rounded-full">{item.available} dispo</span>
+                      <span className={`${item.available > 0 ? "bg-emerald-100 text-emerald-700" : "bg-red-100 text-red-700"} px-2 py-0.5 rounded-full`}>{item.available > 0 ? `${item.available} dispo` : "Indisponible"}</span>
                     </div>
                     <div className="flex justify-between items-center mt-2">
                       <span className="font-bold text-indigo-600 text-sm">{item.price.toLocaleString('fr-FR')} Ar</span>

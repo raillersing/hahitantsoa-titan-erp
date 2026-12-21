@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type Request, type Response } from '@playwright/test';
+import { advanceFromPeriod } from './helpers/wizardNavigation';
 
 // The browser acceptance environment provisions this DEBUG-only admin via
 // seed_dev_admin. The journey performs reservation-sensitive writes, so using
@@ -6,7 +7,9 @@ import { expect, test, type Page } from '@playwright/test';
 const password = 'admin';
 
 async function login(page: Page, username: string) {
-  await page.goto('/#reservation-new', { waitUntil: 'domcontentloaded' });
+  await test.step('Navigation initiale', async () => {
+    await page.goto('/#reservation-new', { waitUntil: 'domcontentloaded' });
+  });
   await expect(page.getByRole('heading', { name: 'Connexion opérateur' })).toBeVisible();
   await page.getByRole('textbox', { name: 'Nom d’utilisateur' }).fill(username);
   await page.getByLabel('Mot de passe', { exact: true }).fill(password);
@@ -51,7 +54,9 @@ async function assertFinalInvoicePosting(
 }
 
 test('Titan : l’assistant émet le contrat, signe avant le versement et persiste le dossier', async ({ page }) => {
-  await login(page, 'runtime-titan');
+  // The compiled traces hit the 30 s total budget before the remaining document writes.
+  test.setTimeout(60_000);
+  await test.step('Connexion et ouverture de l’assistant', () => login(page, 'runtime-titan'));
 
   const prematurePayments: string[] = [];
   let signatureAccepted = false;
@@ -65,71 +70,81 @@ test('Titan : l’assistant émet le contrat, signe avant le versement et persis
     }
   });
 
-  await page.getByText('Commencer par le client', { exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Sélection ou création du client' })).toBeVisible();
-  await page.locator('[data-testid^="client-select-"]').first().click();
-  await page.getByRole('button', { name: 'Continuer' }).click();
+  await test.step('Client, période et services', async () => {
+    await page.getByText('Commencer par le client', { exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Sélection ou création du client' })).toBeVisible();
+    await page.locator('[data-testid^="client-select-"]').first().click();
+    await page.getByRole('button', { name: 'Continuer' }).click();
 
-  await page.getByText('Titan Rental', { exact: true }).click();
-  await page.getByRole('button', { name: 'Continuer' }).click();
-  await expect(page.getByRole('heading', { name: 'Détails Location (Titan)' })).toBeVisible();
-  await page.getByLabel('Nom du lieu').fill('Dépôt logistique Ankorondrano');
-  await page.getByLabel('Commune ou ville').fill('Antananarivo');
-  await page.getByLabel('Adresse complète').fill('Lot E2E 01, Antananarivo');
-  await page.getByRole('button', { name: '+14 jours' }).click();
-  await page.getByLabel('Heure de début de location').fill('09:00');
-  await page.getByLabel('Heure de fin de location').fill('17:00');
-  await page.getByRole('button', { name: /Aller au catalogue/i }).click();
+    await page.getByText('Titan Rental', { exact: true }).click();
+    await page.getByRole('button', { name: 'Continuer' }).click();
+    await expect(page.getByRole('heading', { name: 'Détails Location (Titan)' })).toBeVisible();
+    await page.getByLabel('Nom du lieu').fill('Dépôt logistique Ankorondrano');
+    await page.getByLabel('Commune ou ville').fill('Antananarivo');
+    await page.getByLabel('Adresse complète').fill('Lot E2E 01, Antananarivo');
+    await page.getByRole('button', { name: '+14 jours' }).click();
+    await page.getByLabel('Heure de début de location').fill('09:00');
+    await page.getByLabel('Heure de fin de location').fill('17:00');
+    await advanceFromPeriod(page, page.getByRole('button', { name: /Aller au catalogue/i }), 4);
 
-  await expect(page.getByRole('heading', { name: 'Catalogue Matériels' })).toBeVisible();
-  const quantity = page.locator('input[aria-label^="Quantité pour"][max]:not([max="0"])').first();
-  await expect(quantity).toBeVisible();
-  await expect(quantity).toHaveAttribute('max', /[1-9]\d*/);
-  await quantity.fill('1');
-  await expect(quantity).toHaveValue('1');
+    await expect(page.getByRole('heading', { name: 'Catalogue Matériels' })).toBeVisible();
+    const quantity = page.locator('input[aria-label^="Quantité pour"][max]:not([max="0"])').first();
+    await expect(quantity).toBeVisible();
+    await expect(quantity).toHaveAttribute('max', /[1-9]\d*/);
+    await quantity.fill('1');
+    await expect(quantity).toHaveValue('1');
 
-  await page.getByRole('button', { name: 'Aller à la Livraison' }).click();
-  await expect(page.getByRole('heading', { name: 'Option Livraison (Titan)' })).toBeVisible();
+    await page.getByRole('button', { name: 'Aller à la Livraison' }).click();
+    await expect(page.getByRole('heading', { name: 'Option Livraison (Titan)' })).toBeVisible();
+  });
 
-  const persisted = page.waitForResponse((response) =>
-    response.request().method() === 'POST'
-    && /^\/api\/v1\/reservations\/wizard-sessions\/[^/]+\/draft\/$/.test(new URL(response.url()).pathname)
-    && response.status() === 201,
-  );
-  await page.getByRole('button', { name: 'Vérifier le résumé' }).click();
-  const persistedResponse = await persisted;
-  const { draft: persistedDraft } = await persistedResponse.json() as { draft: { id: string; status: string } };
-  expect(persistedDraft.id).toBeTruthy();
-  expect(persistedDraft.status).toBe('draft');
+  const persistedDraft = await test.step('Enregistrement du brouillon', async () => {
+    const persisted = page.waitForResponse((response) =>
+      response.request().method() === 'POST'
+      && /^\/api\/v1\/reservations\/wizard-sessions\/[^/]+\/draft\/$/.test(new URL(response.url()).pathname)
+      && response.status() === 201,
+    );
+    await page.getByRole('button', { name: 'Vérifier le résumé' }).click();
+    const persistedResponse = await persisted;
+    const { draft: persistedDraft } = await persistedResponse.json() as { draft: { id: string; status: string } };
+    expect(persistedDraft.id).toBeTruthy();
+    expect(persistedDraft.status).toBe('draft');
+    return persistedDraft;
+  });
 
-  await expect(page.getByRole('heading', { name: 'Résumé modifiable' })).toBeVisible();
-  await page.getByRole('button', { name: 'Générer Devis/Proforma' }).click();
-  await expect(page.getByRole('heading', { name: 'Aperçu Proforma' })).toBeVisible();
+  await test.step('Proforma et conditions financières', async () => {
+    await expect(page.getByRole('heading', { name: 'Résumé modifiable' })).toBeVisible();
+    await page.getByRole('button', { name: 'Générer Devis/Proforma' }).click();
+    await expect(page.getByRole('heading', { name: 'Aperçu Proforma' })).toBeVisible();
 
-  const proformaGenerated = page.waitForResponse((response) =>
-    response.request().method() === 'POST'
-    && /\/api\/v1\/documents\/reservation-drafts\/[^/]+\/instances\/[^/]+\/generate-pdf\/$/.test(new URL(response.url()).pathname)
-    && response.ok(),
-  );
-  await page.getByRole('button', { name: 'Consulter les conditions financières' }).click();
-  await proformaGenerated;
-  await expect(page.getByRole('heading', { name: 'Conditions financières' })).toBeVisible();
+    const proformaGenerated = page.waitForResponse((response) =>
+      response.request().method() === 'POST'
+      && /\/api\/v1\/documents\/reservation-drafts\/[^/]+\/instances\/[^/]+\/generate-pdf\/$/.test(new URL(response.url()).pathname)
+      && response.ok(),
+    );
+    await page.getByRole('button', { name: 'Consulter les conditions financières' }).click();
+    await proformaGenerated;
+    await expect(page.getByRole('heading', { name: 'Conditions financières' })).toBeVisible();
+  });
 
   const fullAmount = await page.getByRole('spinbutton', { name: 'Montant envisagé (Ar)', exact: true }).getAttribute('max');
   expect(fullAmount).toBeTruthy();
-  await page.getByRole('button', { name: 'Passer à l’aperçu du contrat' }).click();
-  await expect(page.getByRole('heading', { name: 'Aperçu Contrat' })).toBeVisible();
+  await test.step('Contrat et ouverture du dossier', async () => {
+    await page.getByRole('button', { name: 'Passer à l’aperçu du contrat' }).click();
+    await expect(page.getByRole('heading', { name: 'Aperçu Contrat' })).toBeVisible();
 
-  const contractGenerated = page.waitForResponse((response) =>
-    response.request().method() === 'POST'
-    && /\/api\/v1\/documents\/instances\/[^/]+\/convert-to-contract\/$/.test(new URL(response.url()).pathname)
-    && response.ok(),
-  );
-  await page.getByRole('button', { name: 'Générer le contrat et ouvrir le dossier' }).click();
-  await contractGenerated;
-  await expect.poll(() => decodeURIComponent(new URL(page.url()).hash)).toBe(
-    `#reservation-detail/titan:${persistedDraft.id}`,
-  );
+    const contractGenerated = page.waitForResponse((response) =>
+      response.request().method() === 'POST'
+      && /\/api\/v1\/documents\/instances\/[^/]+\/convert-to-contract\/$/.test(new URL(response.url()).pathname)
+      && response.ok(),
+    );
+    await page.getByRole('button', { name: 'Générer le contrat et ouvrir le dossier' }).click();
+    await contractGenerated;
+    await expect.poll(() => decodeURIComponent(new URL(page.url()).hash)).toBe(
+      `#reservation-detail/titan:${persistedDraft.id}`,
+    );
+  });
+
   const markContractSigned = page.locator('#titan-action-sign-contract');
   await expect(markContractSigned).toBeVisible();
   await page.reload();
@@ -224,7 +239,9 @@ test('Titan : l’assistant émet le contrat, signe avant le versement et persis
 });
 
 test('Hahitantsoa : contrat et décharge, signature avant versement et confirmation', async ({ page }) => {
-  await login(page, 'runtime-hahit');
+  // The compiled traces hit the 30 s total budget before the remaining document writes.
+  test.setTimeout(60_000);
+  await test.step('Connexion et ouverture de l’assistant', () => login(page, 'runtime-hahit'));
   const prematurePayments: string[] = [];
   let signatureAccepted = false;
   page.on('request', request => {
@@ -237,32 +254,38 @@ test('Hahitantsoa : contrat et décharge, signature avant versement et confirmat
     }
   });
 
-  await page.getByText('Commencer par le client', { exact: true }).click();
-  await page.locator('[data-testid^="client-select-"]').first().click();
-  await page.getByRole('button', { name: 'Continuer' }).click();
-  await page.getByRole('heading', { name: 'Hahitantsoa', exact: true }).click();
-  await page.getByRole('button', { name: 'Continuer' }).click();
-  await expect(page.getByRole('heading', { name: 'Détails Événement (Hahitantsoa)' })).toBeVisible();
-  const eventType = page.getByRole('combobox').filter({ has: page.getByRole('option', { name: 'Autre', exact: true }) });
-  await eventType.selectOption('Autre');
-  await page.getByPlaceholder("Préciser le type d'événement").fill('Événement de recette DEC-009');
-  const date = new Date();
-  date.setDate(date.getDate() + 21);
-  const day = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-  await page.getByLabel('Date début événement').fill(day);
-  await expect(page.getByLabel('Date fin événement')).toHaveValue(day);
-  await page.getByRole('button', { name: 'Suivant (Services)', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Services Hahitantsoa' })).toBeVisible();
+  await test.step('Client, période et services', async () => {
+    await page.getByText('Commencer par le client', { exact: true }).click();
+    await page.locator('[data-testid^="client-select-"]').first().click();
+    await page.getByRole('button', { name: 'Continuer' }).click();
+    await page.getByRole('heading', { name: 'Hahitantsoa', exact: true }).click();
+    await page.getByRole('button', { name: 'Continuer' }).click();
+    await expect(page.getByRole('heading', { name: 'Détails Événement (Hahitantsoa)' })).toBeVisible();
+    const eventType = page.getByRole('combobox').filter({ has: page.getByRole('option', { name: 'Autre', exact: true }) });
+    await eventType.selectOption('Autre');
+    await page.getByPlaceholder("Préciser le type d'événement").fill('Événement de recette DEC-009');
+    const date = new Date();
+    date.setDate(date.getDate() + 21);
+    const day = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+    await page.getByLabel('Date début événement').fill(day);
+    await expect(page.getByLabel('Date fin événement')).toHaveValue(day);
+    await advanceFromPeriod(page, page.getByRole('button', { name: 'Suivant (Services)', exact: true }), 5);
+    await expect(page.getByRole('heading', { name: 'Services Hahitantsoa' })).toBeVisible();
+  });
 
-  const persisted = page.waitForResponse(response =>
-    response.request().method() === 'POST'
-    && /^\/api\/v1\/reservations\/wizard-sessions\/[^/]+\/draft\/$/.test(new URL(response.url()).pathname)
-    && response.status() === 201,
-  );
-  await page.getByRole('button', { name: 'Vérifier le résumé' }).click();
-  const { draft } = await (await persisted).json() as { draft: { id: string; status: string } };
-  expect(draft.id).toBeTruthy();
-  expect(draft.status).toBe('draft');
+  const draft = await test.step('Enregistrement du brouillon', async () => {
+    const persisted = page.waitForResponse(response =>
+      response.request().method() === 'POST'
+      && /^\/api\/v1\/reservations\/wizard-sessions\/[^/]+\/draft\/$/.test(new URL(response.url()).pathname)
+      && response.status() === 201,
+    );
+    await page.getByRole('button', { name: 'Vérifier le résumé' }).click();
+    const { draft } = await (await persisted).json() as { draft: { id: string; status: string } };
+    expect(draft.id).toBeTruthy();
+    expect(draft.status).toBe('draft');
+    return draft;
+  });
+
   const paymentListUrl = `/api/v1/payments/?hahitantsoa_event_draft_id=${encodeURIComponent(draft.id)}`;
   const expectNoPayments = async () => {
     const response = await page.request.get(paymentListUrl);
@@ -271,23 +294,72 @@ test('Hahitantsoa : contrat et décharge, signature avant versement et confirmat
     expect(prematurePayments).toEqual([]);
   };
 
-  await page.getByRole('button', { name: 'Générer Devis/Proforma' }).click();
-  await expect(page.getByRole('heading', { name: 'Aperçu Proforma' })).toBeVisible();
-  await page.getByRole('button', { name: 'Consulter les conditions financières' }).click();
-  await expect(page.getByRole('heading', { name: 'Conditions financières' })).toBeVisible();
-  await expectNoPayments();
-  await page.getByRole('button', { name: 'Passer à l’aperçu du contrat' }).click();
-  await expect(page.getByRole('heading', { name: 'Aperçu Contrat' })).toBeVisible();
-  await expectNoPayments();
-  await page.getByRole('button', { name: 'Générer le contrat et ouvrir le dossier' }).click();
-  await expect.poll(() => decodeURIComponent(new URL(page.url()).hash)).toBe(
-    `#reservation-detail/hahitantsoa:${draft.id}`,
-  );
-  await expectNoPayments();
-  await page.reload();
-  await expect.poll(() => decodeURIComponent(new URL(page.url()).hash)).toBe(
-    `#reservation-detail/hahitantsoa:${draft.id}`,
-  );
+  await test.step('Proforma et conditions financières', async () => {
+    await page.getByRole('button', { name: 'Générer Devis/Proforma' }).click();
+    await expect(page.getByRole('heading', { name: 'Aperçu Proforma' })).toBeVisible();
+    const next = page.getByRole('button', { name: 'Consulter les conditions financières' });
+    const finance = page.getByRole('heading', { name: 'Conditions financières' });
+    const started = Date.now();
+    const requests: Array<{ operation: string; outcome: number | 'failed'; elapsedMs: number }> = [];
+    const record = (request: Request, outcome: number | 'failed') => {
+      const path = new URL(request.url()).pathname;
+      const pdf = path.startsWith('/api/v1/hahitantsoa/event-drafts/') && path.endsWith('/generate-pdf/');
+      const save = request.method() === 'PUT' && /^\/api\/v1\/reservations\/wizard-sessions\/[^/]+\/$/.test(path);
+      if (pdf || save) {
+        requests.push({ operation: pdf ? 'PDF proforma' : 'Sauvegarde assistant', outcome, elapsedMs: Date.now() - started });
+      }
+    };
+    const onResponse = (response: Response) => record(response.request(), response.status());
+    const onFailure = (request: Request) => record(request, 'failed');
+    page.on('response', onResponse);
+    page.on('requestfailed', onFailure);
+    try {
+      await next.click();
+      await expect(finance).toBeVisible({ timeout: 10_000 });
+      await expectNoPayments();
+    } finally {
+      page.off('response', onResponse);
+      page.off('requestfailed', onFailure);
+      const dom = await page.evaluate(() => ({
+        financialHeading: [...document.querySelectorAll('h1, h2, h3')].some(
+          heading => heading.textContent?.trim() === 'Conditions financières' && heading.getClientRects().length > 0,
+        ),
+        pendingButton: [...document.querySelectorAll('button')].some(
+          button => button.disabled && /conditions financières/i.test(button.textContent ?? ''),
+        ),
+        alerts: document.querySelectorAll('[role="alert"]').length,
+      })).catch(() => null);
+      await test.info().attach('hahitantsoa-proforma-transition.json', {
+        body: JSON.stringify({ requests, dom }),
+        contentType: 'application/json',
+      });
+    }
+  });
+
+  await test.step('Contrat et ouverture du dossier', async () => {
+    await page.getByRole('button', { name: 'Passer à l’aperçu du contrat' }).click();
+    await expect(page.getByRole('heading', { name: 'Aperçu Contrat' })).toBeVisible();
+    await expectNoPayments();
+    const [contractPdf] = await Promise.all([
+      page.waitForResponse(response => {
+        const path = new URL(response.url()).pathname;
+        return response.request().method() === 'POST'
+          && path.startsWith(`/api/v1/hahitantsoa/event-drafts/${draft.id}/documents/`)
+          && path.endsWith('/generate-pdf/');
+      }),
+      page.getByRole('button', { name: 'Générer le contrat et ouvrir le dossier' }).click(),
+    ]);
+    expect(contractPdf.ok(), `Contract PDF returned HTTP ${contractPdf.status()}`).toBe(true);
+    await expect.poll(() => decodeURIComponent(new URL(page.url()).hash)).toBe(
+      `#reservation-detail/hahitantsoa:${draft.id}`,
+    );
+    await expectNoPayments();
+    await page.reload();
+    await expect.poll(() => decodeURIComponent(new URL(page.url()).hash)).toBe(
+      `#reservation-detail/hahitantsoa:${draft.id}`,
+    );
+  });
+
   const documents = await page.request.get(`/api/v1/hahitantsoa/event-drafts/${draft.id}/documents/`);
   expect(documents.ok()).toBe(true);
   expect(await documents.json()).toEqual(expect.arrayContaining([
@@ -373,7 +445,9 @@ test('Hahitantsoa : contrat et décharge, signature avant versement et confirmat
   const invoiceCard = page.getByText('Facture Officielle', { exact: true }).locator('xpath=../..');
   const deliveryCard = page.getByText('Bon de Livraison / Sortie', { exact: true }).locator('xpath=../..');
   await expect(invoiceCard.getByRole('button', { name: /Aperçu$/ })).toBeDisabled();
-  await expect(invoiceCard.locator('button[title^="La facture définitive"]')).toBeDisabled();
+  const invoiceActions = invoiceCard.getByRole('button');
+  await expect(invoiceActions).toHaveCount(2);
+  await expect(invoiceActions.nth(1)).toBeDisabled();
   await expect(deliveryCard.getByRole('button', { name: /Générer$/ })).toBeDisabled();
   const beforeSettlement = await readDocuments();
   expect(issued(beforeSettlement, invoiceKey)).toBeUndefined();
@@ -398,7 +472,8 @@ test('Hahitantsoa : contrat et décharge, signature avant versement et confirmat
   await expect(paymentDialog.getByText(/Versement enregistré et confirmé avec succès/)).toBeVisible();
   // The payment callback generates the final invoice after full settlement.
   await expect.poll(async () => Boolean(issued(await readDocuments(), invoiceKey)), { timeout: 20_000 }).toBe(true);
-  await paymentDialog.getByRole('button', { name: 'Fermer', exact: true }).click();
+  await paymentDialog.locator('button[aria-label="Fermer"]').click();
+  await expect(paymentDialog).toBeHidden();
   await page.reload();
   await expect(invoiceCard.getByRole('button', { name: /Aperçu$/ })).toBeEnabled();
   expect(issued(await readDocuments(), deliveryKey)).toBeUndefined();

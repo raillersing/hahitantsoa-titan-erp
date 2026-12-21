@@ -10,7 +10,8 @@ ERP state. Survives process restarts without relying on in-memory callbacks.
 from __future__ import annotations
 
 import json
-from uuid import UUID, uuid5
+from functools import partial
+from uuid import UUID
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -25,7 +26,6 @@ from apps.signatures.erp_runtime_gateway import (
     _titansign_search_path,
 )
 from apps.signatures.erp_sync_adapter import (
-    _PAPER_SCAN_OUTBOX_NS,
     _load_operational_revision_with_bytes,
     _lock_document_orm,
     _lock_dossier_orm,
@@ -52,6 +52,15 @@ from apps.signatures.operational_finalization import (
     replay_unprojected_receipt_pg,
 )
 from apps.signatures.outbox_store import OutboxCandidate, list_quarantined_candidates
+from apps.signatures.paper_finalization_binding import build_paper_finalization_binding
+from apps.signatures.paper_sealed_artifact import PAPER_SEALED_PROVIDER
+from apps.signatures.paper_sealed_runtime import read_verified_paper_pair
+from apps.signatures.policy_repository import load_request_policy
+from apps.signatures.trust.pyhanko_verifier import (
+    inspect_pdf_pades_detailed,
+    make_strict_pyhanko_callback,
+)
+from apps.signatures.trust.signer_provider import load_runtime_trust_roots_pem
 
 
 def _reconstruct_verified_binding(
@@ -77,35 +86,47 @@ def _reconstruct_verified_binding(
     with connections[using].cursor() as cursor:
         cursor.execute(
             f"""
-            SELECT review_id, storage_path
+            SELECT review_id, storage_path, scan_sha256, scan_size_bytes
             FROM {scan_table}
-            WHERE tenant_id = %s AND request_id = %s AND scan_sha256 = %s
+            WHERE tenant_id = %s AND request_id = %s AND revision_id = %s
               AND review_status = 'approved'
             ORDER BY created_at DESC
-            LIMIT 1
+            LIMIT 2
             """,
-            [tenant_id, request_id, signed_sha],
+            [tenant_id, request_id, req.revision_id],
         )
-        scan_row = cursor.fetchone()
+        scan_rows = cursor.fetchall()
 
-    if scan_row is not None:
-        review_id, scan_storage_path = scan_row[0], scan_row[1]
-        role_evidence = tuple(
-            ExpectedRoleEvidence(
-                participant_id=p.pk,
-                role=p.role,
-                evidence_id=(
-                    review_id
-                    if len(participants) == 1
-                    else uuid5(_PAPER_SCAN_OUTBOX_NS, f"{review_id}:{p.pk}")
-                ),
-                manifest_sha256=signed_sha,
-                key_ref="paper_scan_review_v1",
-            )
-            for p in participants
+    if scan_rows:
+        if len(scan_rows) != 1:
+            raise SignatureLifecycleError("signature_operational_finalization_conflict")
+        review_id, scan_storage_path, scan_sha, scan_size = scan_rows[0]
+        _, _, final_path = read_verified_paper_pair(
+            tenant_id=tenant_id,
+            request_id=req.pk,
+            revision_id=req.revision_id,
+            scan_path=scan_storage_path,
+            scan_sha=scan_sha,
+            scan_size=scan_size,
+            final_sha=signed_sha,
+            store=DjangoDefaultStoragePDFStore(),
+            using=using,
         )
-        provider = "titansign_paper_scan_review"
-        storage_path = str(scan_storage_path)
+        binding = build_paper_finalization_binding(
+            tenant_id=tenant_id,
+            request_id=req.pk,
+            revision_id=req.revision_id,
+            original_sha256=req.document_sha256,
+            policy_sha256=req.policy_sha256,
+            review_id=review_id,
+            scan_sha256=scan_sha,
+            final_sha256=signed_sha,
+            participants=tuple((p.pk, p.role) for p in participants),
+        )
+        provider = (
+            PAPER_SEALED_PROVIDER if scan_sha != signed_sha else "titansign_paper_scan_review"
+        )
+        return binding, provider, final_path
     else:
         items: list[ExpectedRoleEvidence] = []
         for p in participants:
@@ -145,6 +166,27 @@ def _reconstruct_verified_binding(
         roles=role_evidence,
     )
     return binding, provider, storage_path
+
+
+def _verify_replay_pdf_bytes(
+    orig_bytes: bytes,
+    signed_bytes: bytes,
+    rev_obj: object,
+    bind_obj: FinalizationBinding,
+    *,
+    using: str = "default",
+) -> None:
+    """Verify structural integrity AND PAdES cryptographic validity when present or required."""
+    verify_signed_pdf_strict_bytes(orig_bytes, signed_bytes, rev_obj, bind_obj)
+    detail = inspect_pdf_pades_detailed(signed_bytes, expected_min_signatures=1)
+    policy, _ = load_request_policy(
+        tenant_id=bind_obj.tenant_id, request_id=bind_obj.request_id, using=using
+    )
+    if detail.signature_count == 0 and detail.reason != "no_embedded_signature":
+        raise SignatureLifecycleError(f"signature_pades_failed:{detail.reason}")
+    if detail.signature_count > 0 or policy.pades_seal_required:
+        pades_cb = make_strict_pyhanko_callback(trust_roots_pem=load_runtime_trust_roots_pem())
+        pades_cb(orig_bytes, signed_bytes, rev_obj, bind_obj)
 
 
 def process_unprojected_titansign_receipts(
@@ -234,7 +276,7 @@ def process_unprojected_titansign_receipts(
                             binding=binding,
                             candidate=cand,
                             signed_pdf_bytes=signed_bytes,
-                            verify_signed_pdf=verify_signed_pdf_strict_bytes,
+                            verify_signed_pdf=partial(_verify_replay_pdf_bytes, using=using),
                             apply_erp_projection=_apply_q,
                             using=using,
                         )
@@ -361,7 +403,7 @@ def process_unprojected_titansign_receipts(
                         binding=binding,
                         candidate=candidate,
                         signed_pdf_bytes=signed_bytes,
-                        verify_signed_pdf=verify_signed_pdf_strict_bytes,
+                        verify_signed_pdf=partial(_verify_replay_pdf_bytes, using=using),
                         apply_erp_projection=_apply_projection,
                         using=using,
                     )

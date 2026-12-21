@@ -564,3 +564,40 @@ class ContractScanReview(UUIDModel):
                 name="contract_scan_unique_approved_digest",
             ),
         ]
+
+
+class PreconfirmationContractRevision(UUIDModel, TimestampedModel):
+    """An immutable request to replace a signed contract before confirmation."""
+
+    predecessor_document = models.ForeignKey(
+        DocumentInstance,
+        on_delete=models.PROTECT,
+        related_name="preconfirmation_revisions",
+    )
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="+",
+    )
+    reason = models.CharField(max_length=1000)
+    previous_terms = models.JSONField()
+    requested_lines = models.JSONField()
+    proposed_terms = models.JSONField(default=dict, blank=True)
+    preview_html = models.TextField(blank=True, default="")
+
+
+class PreconfirmationRevisionClosure(UUIDModel, TimestampedModel):
+    """Append-only record closing a proposal by abandonment or replacement."""
+
+    proposal = models.OneToOneField(
+        PreconfirmationContractRevision, on_delete=models.PROTECT, related_name="closure"
+    )
+    replacement = models.OneToOneField(
+        PreconfirmationContractRevision,
+        on_delete=models.PROTECT,
+        related_name="replaced_proposal_closure",
+        null=True,
+        blank=True,
+    )
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
+    reason = models.CharField(max_length=1000)

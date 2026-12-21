@@ -314,8 +314,16 @@ function buildReservationPeriodQuery(startAt: string, endAt: string): string {
 export function getInventoryItems(
   signal?: AbortSignal,
   includeInactive = false,
+  period?: { startAt: string; endAt: string },
 ): Promise<InventoryItem[]> {
-  return getAuthenticatedJson(includeInactive ? "/api/v1/inventory/items/?include_inactive=true" : "/api/v1/inventory/items/", signal);
+  const query = new URLSearchParams();
+  if (includeInactive) query.set("include_inactive", "true");
+  if (period) {
+    query.set("start_at", period.startAt);
+    query.set("end_at", period.endAt);
+  }
+  const suffix = query.toString();
+  return getAuthenticatedJson(`/api/v1/inventory/items/${suffix ? `?${suffix}` : ""}`, signal);
 }
 
 export function getInventoryItem(
@@ -832,10 +840,12 @@ export function getReservationAvailabilitySummary(
 export function getReservationAvailableItemPreviews(
   startAt: string,
   endAt: string,
+  signal?: AbortSignal,
 ): Promise<ReservationAvailableItemPreview[]> {
   const query = buildReservationPeriodQuery(startAt, endAt);
   return getAuthenticatedJson(
     `/api/v1/reservations/available-item-previews/?${query}`,
+    signal,
   );
 }
 
@@ -3314,4 +3324,66 @@ export function getCurrentContractFinance(scope: ContractScanScope, dossierId: s
 
 export function getContractWorkflow(scope: ContractScanScope, dossierId: string, signal?: AbortSignal) {
   return getAuthenticatedJson<ContractWorkflow>(`${contractScanPath(scope, dossierId)}workflow/`, signal);
+}
+
+export type PreconfirmationScope = "titan" | "hahitantsoa";
+
+export type PreconfirmationProposal = {
+  id: string;
+  previous_document_id: string;
+  reason: string;
+  state: "active" | "abandoned" | "replaced";
+  replacement_id: string | null;
+  requested_lines: Record<string, number>;
+  previous_terms?: { total_amount: string; required_deposit_amount: string };
+  proposed_terms?: {
+    total_amount?: string;
+    required_deposit_amount?: string;
+    lines?: { item_id: string; name: string; quantity: number; unit_price: string }[];
+  };
+  has_preview?: boolean;
+};
+
+type PreconfirmationRevision = {
+  eligible: boolean;
+  previous_document_id: string | null;
+  lines: { item_id: string; name: string; quantity: number }[];
+  proposals: PreconfirmationProposal[];
+};
+
+function preconfirmationUrl(scope: PreconfirmationScope, dossierId: string) {
+  return `/api/v1/documents/preconfirmation/${scope}/${encodeURIComponent(dossierId)}/`;
+}
+
+export function getPreconfirmationRevision(
+  scope: PreconfirmationScope, dossierId: string, signal?: AbortSignal,
+) {
+  return getAuthenticatedJson<PreconfirmationRevision>(preconfirmationUrl(scope, dossierId), signal);
+}
+
+export function createPreconfirmationProposal(
+  scope: PreconfirmationScope,
+  dossierId: string,
+  payload: {
+    operation_id: string;
+    previous_document_id: string;
+    reason: string;
+    replaces_id?: string;
+    lines: { item_id: string; quantity: number }[];
+  },
+) {
+  return postAuthenticatedJson<PreconfirmationProposal>(preconfirmationUrl(scope, dossierId), payload);
+}
+
+export function abandonPreconfirmationProposal(
+  scope: PreconfirmationScope, dossierId: string, proposalId: string, reason: string,
+) {
+  const url = `${preconfirmationUrl(scope, dossierId)}${encodeURIComponent(proposalId)}/abandon/`;
+  return postAuthenticatedJson<PreconfirmationProposal>(url, { reason });
+}
+
+export function preconfirmationPreviewUrl(
+  scope: PreconfirmationScope, dossierId: string, proposalId: string,
+) {
+  return `${preconfirmationUrl(scope, dossierId)}${encodeURIComponent(proposalId)}/preview.pdf`;
 }

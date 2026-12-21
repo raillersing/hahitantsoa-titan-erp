@@ -14,6 +14,7 @@ from apps.identity.permissions import (
     HasFinancialOperationAccess,
     HasReservationSensitiveAccess,
 )
+from apps.reservations.confirmation import ReservationConfirmationPreflightError
 from apps.reservations.models import ReservationDraft
 
 from .gateway import PaymentGatewayError
@@ -154,6 +155,17 @@ class DepositRecordingAPIView(APIView):
         serializer.is_valid(raise_exception=True)
         try:
             result = record_confirmed_deposit(actor=request.user, **serializer.validated_data)
+        except ReservationConfirmationPreflightError as error:
+            detail = str(error)
+            if "active_availability_conflict" in error.blockers:
+                detail = (
+                    "Conflit de disponibilité : le stock a changé. "
+                    "Vérifiez les quantités du dossier avant de réessayer le versement."
+                )
+            return Response(
+                {"detail": detail, "code": error.code, "blockers": error.blockers},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         except PaymentLifecycleError as error:
             return Response(
                 {"detail": str(error), "code": error.code},

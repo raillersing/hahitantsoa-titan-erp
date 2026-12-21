@@ -61,6 +61,9 @@ def canonical_frozen_policy(policy: SignaturePolicySnapshot, *, page_count: int)
             for field in policy.fields
         ],
     ]
+    if policy.pades_seal_required:
+        payload[0] = "titansign-frozen-policy-v2"
+        payload.append(True)
     return json.dumps(payload, separators=(",", ":"))
 
 
@@ -74,8 +77,19 @@ def decode_frozen_policy(payload: str) -> tuple[SignaturePolicySnapshot, int]:
     if not isinstance(payload, str) or len(payload) > 512_000:
         raise SignatureLifecycleError(_ERROR)
     try:
-        tag, key, version, consent, ttl, pages, roles, fields = json.loads(payload)
-        if tag != "titansign-frozen-policy-v1" or not isinstance(roles, list):
+        values = json.loads(payload)
+        seal_required = (
+            isinstance(values, list)
+            and len(values) == 9
+            and values[0] == "titansign-frozen-policy-v2"
+            and values[8] is True
+        )
+        tag, key, version, consent, ttl, pages, roles, fields = (
+            values[:8] if seal_required else values
+        )
+        if tag != (
+            "titansign-frozen-policy-v2" if seal_required else "titansign-frozen-policy-v1"
+        ) or not isinstance(roles, list):
             raise ValueError
         policy = SignaturePolicySnapshot(
             key,
@@ -84,6 +98,7 @@ def decode_frozen_policy(payload: str) -> tuple[SignaturePolicySnapshot, int]:
             ttl,
             tuple(SignatureRoleRule(role, frozenset(methods)) for role, methods in roles),
             tuple(SignatureField(*field) for field in fields),
+            pades_seal_required=seal_required,
         )
         if canonical_frozen_policy(policy, page_count=pages) != payload:
             raise ValueError

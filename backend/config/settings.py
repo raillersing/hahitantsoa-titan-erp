@@ -110,6 +110,11 @@ DATABASE_ROUTERS = ["apps.signatures.db_router.TitanSignSchemaRouter"]
 
 # TitanSign dedicated schema and runtime feature flags (strictly OFF by default).
 TITANSIGN_SCHEMA = get_env("TITANSIGN_SCHEMA", "titansign")
+# Enable only after STOCK-SYNC integration and restored-data qualification.
+INVENTORY_QUANTITATIVE_AVAILABILITY_ENABLED = get_bool_env(
+    "INVENTORY_QUANTITATIVE_AVAILABILITY_ENABLED", default=False
+)
+
 TITANSIGN_ENABLED = get_bool_env("TITANSIGN_ENABLED", default=False)
 TITANSIGN_EMPLOYEE_CAPTURE_ENABLED = get_bool_env(
     "TITANSIGN_EMPLOYEE_CAPTURE_ENABLED", default=False
@@ -124,6 +129,35 @@ TITANSIGN_SINGLE_TENANT_ID = get_env(
 TITANSIGN_EVIDENCE_WRAPPING_KEY = get_env("TITANSIGN_EVIDENCE_WRAPPING_KEY", "")
 TITANSIGN_EVIDENCE_KEYRING_JSON = get_env("TITANSIGN_EVIDENCE_KEYRING_JSON", "")
 TITANSIGN_EVIDENCE_ACTIVE_KEY_REF = get_env("TITANSIGN_EVIDENCE_ACTIVE_KEY_REF", "")
+# Remote isolated client signature flags (strictly OFF by default; zero real SMTP/SMS).
+TITANSIGN_REMOTE_SIGNING_ENABLED = get_bool_env("TITANSIGN_REMOTE_SIGNING_ENABLED", default=False)
+# Isolated simulated reception only. Both remain OFF until qualification on private ingress.
+TITANSIGN_PRIVATE_COLLECTIVE_UAT = get_bool_env("ERGON_COLLECTIVE_ISOLATED", default=False)
+TITANSIGN_REMOTE_ISOLATED_RECEPTION = get_bool_env(
+    "TITANSIGN_REMOTE_ISOLATED_RECEPTION", default=False
+)
+TITANSIGN_REMOTE_RECEPTION_QUALIFIED = get_bool_env(
+    "TITANSIGN_REMOTE_RECEPTION_QUALIFIED", default=False
+)
+TITANSIGN_REMOTE_ATTEMPT_HMAC_KEY = get_env("TITANSIGN_REMOTE_ATTEMPT_HMAC_KEY", "")
+TITANSIGN_REMOTE_PUBLIC_ORIGIN = get_env("TITANSIGN_REMOTE_PUBLIC_ORIGIN", "")
+TITANSIGN_REMOTE_SIMULATED_OTP_ECHO = get_bool_env(
+    "TITANSIGN_REMOTE_SIMULATED_OTP_ECHO", default=False
+)
+
+# TitanSign PAdES B-B organizational PDF sealing (strictly separate from evidence wrapping keys;
+# OFF by default; test/synthetic PKI only until accredited legal/CA sign-off).
+TITANSIGN_PADES_SEAL_ENABLED = get_bool_env("TITANSIGN_PADES_SEAL_ENABLED", default=False)
+TITANSIGN_PADES_SEAL_REQUIRED = get_bool_env("TITANSIGN_PADES_SEAL_REQUIRED", default=False)
+TITANSIGN_PAPER_PADES_ENABLED = get_bool_env("TITANSIGN_PAPER_PADES_ENABLED", default=False)
+TITANSIGN_PADES_IS_TEST_PKI = get_bool_env("TITANSIGN_PADES_IS_TEST_PKI", default=True)
+TITANSIGN_PADES_SIGNER_ORG_NAME = get_env("TITANSIGN_PADES_SIGNER_ORG_NAME", "Ergon")
+TITANSIGN_PADES_CERT_PEM = get_env("TITANSIGN_PADES_CERT_PEM", "")
+TITANSIGN_PADES_KEY_PEM = get_env("TITANSIGN_PADES_KEY_PEM", "")
+TITANSIGN_PADES_KEY_PASSPHRASE = get_env("TITANSIGN_PADES_KEY_PASSPHRASE", "")
+TITANSIGN_PADES_PKCS12_PATH = get_env("TITANSIGN_PADES_PKCS12_PATH", "")
+TITANSIGN_PADES_PKCS12_PASSPHRASE = get_env("TITANSIGN_PADES_PKCS12_PASSPHRASE", "")
+TITANSIGN_PADES_TRUST_ROOTS_PEM = get_env("TITANSIGN_PADES_TRUST_ROOTS_PEM", "")
 
 REDIS_HOST = get_env("REDIS_HOST", "redis")
 REDIS_PORT = int(get_env("REDIS_PORT", "6379"))
@@ -135,6 +169,7 @@ DOCUMENT_PDF_GENERATOR_CLASS = get_env("DOCUMENT_PDF_GENERATOR_CLASS", "") or No
 
 # Opt-in only; do not activate without the complete signature and browser qualification.
 CONTRACT_SCAN_REVIEW_API_ENABLED = get_bool_env("CONTRACT_SCAN_REVIEW_API_ENABLED", default=False)
+PRECONFIRMATION_REVISION_ENABLED = get_bool_env("PRECONFIRMATION_REVISION_ENABLED", default=False)
 CONTRACT_INITIAL_APPLICATION_API_ENABLED = get_bool_env(
     "CONTRACT_INITIAL_APPLICATION_API_ENABLED", default=False
 )

@@ -60,6 +60,7 @@ def _item(
         name=name,
         kind=kind,
         rental_price=price,
+        reported_inventory_quantity=60,
         is_active=True,
     )
 

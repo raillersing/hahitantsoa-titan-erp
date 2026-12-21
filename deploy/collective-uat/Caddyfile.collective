@@ -33,6 +33,15 @@ https://{$COLLECTIVE_FQDN:recette.ergon.lan} {
         X-Ergon-Environment "collective-reception-non-production"
     }
 
+    @remote path /sign/remote/* /api/v1/signatures/remote/*
+    handle @remote {
+        header Referrer-Policy "no-referrer"
+        header Cache-Control "no-store, private"
+        reverse_proxy backend:8000 {
+            header_up X-Forwarded-Proto https
+        }
+    }
+
     @backend path /api/* /api-auth/* /admin/* /healthz/ /readyz/
     handle @backend {
         reverse_proxy backend:8000 {

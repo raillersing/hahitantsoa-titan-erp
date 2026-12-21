@@ -11,7 +11,7 @@ from django.utils import timezone
 from apps.documents.contract_revision_proposals import _scope_model, read_proposal_chain
 from apps.documents.contract_revision_snapshot import freeze_new_dossier_revision
 from apps.documents.models import ContractRevisionApplication
-from apps.inventory.availability import get_inventory_availability_conflicts
+from apps.inventory.availability import is_inventory_item_available
 from apps.inventory.models import InventoryItem
 from apps.payments.models import CONFIRMED_PAYMENT_STATUS_VALUES, PaymentKind
 
@@ -75,7 +75,6 @@ def plan_amendment_lines(*, scope, draft, candidate, rows):
     base = snapshot_amendment_base(scope=scope, draft=draft, lines=active)
     line_model = draft.lines.model
     owner_field = "reservation_draft" if scope == "titan" else "event_draft"
-    availability_owner = "reservation_draft" if scope == "titan" else "hahitantsoa_event_draft"
     lines = []
     canonical_rows = []
     for item_id in sorted(normalized, key=str):
@@ -92,10 +91,13 @@ def plan_amendment_lines(*, scope, draft, candidate, rows):
         if previous is None:
             line.unit_rental_price = Decimal(item.rental_price or "0")
         line.clean()
-        conflicts = get_inventory_availability_conflicts(
-            inventory_item=item, start_at=draft.start_at, end_at=draft.end_at
-        ).exclude(**{availability_owner: draft})
-        if conflicts.exists():
+        if not is_inventory_item_available(
+            inventory_item=item,
+            start_at=draft.start_at,
+            end_at=draft.end_at,
+            requested_quantity=quantity,
+            exclude_owner=(scope, draft.pk),
+        ):
             raise ValueError("An amendment item is unavailable.")
         lines.append(line)
         canonical_rows.append(

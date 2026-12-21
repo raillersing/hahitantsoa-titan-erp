@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, beforeEach, afterEach, it, expect, vi } from 'vitest';
 import ReservationNewPage, {
@@ -556,6 +556,37 @@ describe('ReservationNewPage', () => {
     fireEvent.change(screen.getByLabelText('Date fin de location'), { target: { value: '2027-08-26' } });
     fireEvent.click(screen.getByRole('button', { name: 'Aller au catalogue' }));
     expect(await screen.findByRole('button', { name: 'Aller à la Livraison' })).toBeInTheDocument();
+  });
+
+  it.each(['response', 'error'] as const)('keeps the latest catalogue when the previous request returns a late %s', async (outcome) => {
+    type Previews = Awaited<ReturnType<typeof getReservationAvailableItemPreviews>>;
+    const requests: { end: string; resolve: (value: Previews) => void; reject: (error: Error) => void }[] = [];
+    vi.mocked(getReservationAvailableItemPreviews).mockImplementation((_start, end) =>
+      new Promise((resolve, reject) => requests.push({ end, resolve, reject })),
+    );
+    render(<ReservationNewPage onNavigate={mockNavigate} param="titan" />);
+    fireEvent.click(await screen.findByTestId('client-select-CUST-001'));
+    fireEvent.click(screen.getByRole('button', { name: 'Continuer' }));
+    fireEvent.change(await screen.findByLabelText('Date début de location'), { target: { value: '2027-08-25' } });
+    const end = screen.getByLabelText('Date fin de location');
+    fireEvent.change(end, { target: { value: '2027-08-26' } });
+    await waitFor(() => expect(requests.some(request => request.end.startsWith('2027-08-26'))).toBe(true));
+    fireEvent.change(end, { target: { value: '2027-08-27' } });
+    await waitFor(() => expect(requests.some(request => request.end.startsWith('2027-08-27'))).toBe(true));
+    const previous = requests.find(request => request.end.startsWith('2027-08-26'))!;
+    const latest = requests.find(request => request.end.startsWith('2027-08-27'))!;
+
+    await act(async () => latest.resolve([mockCatalogData[1]] as Previews));
+    fireEvent.click(screen.getByRole('button', { name: 'Aller au catalogue' }));
+    expect(await screen.findByText('Table rectangulaire', { exact: true })).toBeInTheDocument();
+
+    await act(async () => {
+      if (outcome === 'error') previous.reject(new Error('Erreur de la période précédente'));
+      else previous.resolve([mockCatalogData[0]] as Previews);
+    });
+    expect(screen.getByText('Table rectangulaire', { exact: true })).toBeInTheDocument();
+    expect(screen.queryByText('Chaise Napoléon transparente', { exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByText('Erreur de la période précédente')).not.toBeInTheDocument();
   });
 
   it('updates the chosen customer from the wizard without creating a duplicate', async () => {

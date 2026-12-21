@@ -30,7 +30,7 @@ from apps.hahitantsoa.models import (
     normalize_hahitantsoa_venue_key,
 )
 from apps.hahitantsoa.selectors import _get_available_hahitantsoa_shared_inventory_items_for_period
-from apps.inventory.availability import get_inventory_availability_conflicts
+from apps.inventory.availability import is_inventory_item_available
 from apps.inventory.models import InventoryAvailability, InventoryAvailabilityStatus, InventoryItem
 from apps.payments.models import CONFIRMED_PAYMENT_STATUS_VALUES, Payment, PaymentKind
 from apps.reservations.attribution import capture_reservation_sensitive_actor_attribution
@@ -115,6 +115,7 @@ class HahitantsoaSharedAvailabilityItemPreview:
     inventory_item: InventoryItem
     period: ReservationPeriod
     status: str
+    available_quantity: int | None = None
 
 
 @dataclass(frozen=True)
@@ -318,7 +319,9 @@ def apply_hahitantsoa_event_draft_amendment_request(
             item_ids = {line.inventory_item_id for line in requested_lines}
             locked_items = {
                 item.id: item
-                for item in InventoryItem.objects.select_for_update().filter(id__in=item_ids)
+                for item in InventoryItem.objects.select_for_update()
+                .filter(id__in=item_ids)
+                .order_by("id")
             }
             for line in requested_lines:
                 if line.inventory_item_id not in locked_items:
@@ -331,12 +334,13 @@ def apply_hahitantsoa_event_draft_amendment_request(
                         f"Article indisponible pour la période modifiée: {item.name}.",
                         code="amendment_unavailable",
                     )
-                conflicts = get_inventory_availability_conflicts(
+                if not is_inventory_item_available(
                     inventory_item=item,
                     start_at=start_at,
                     end_at=end_at,
-                ).exclude(hahitantsoa_event_draft=locked_event_draft)
-                if conflicts.exists():
+                    requested_quantity=line.quantity,
+                    exclude_owner=("hahitantsoa", locked_event_draft.pk),
+                ):
                     raise ReservationLifecycleStateError(
                         f"Article indisponible pour la période modifiée: {item.name}.",
                         code="amendment_unavailable",
@@ -346,6 +350,27 @@ def apply_hahitantsoa_event_draft_amendment_request(
             active_lines = _locked_active_hahitantsoa_event_draft_lines(
                 event_draft=locked_event_draft
             )
+        # Date-only amendments also require a fresh capacity check under item locks.
+        if not requested_lines and active_lines:
+            from apps.inventory.quantity_availability import quantitative_availability_enabled
+
+            if quantitative_availability_enabled():
+                locked_items = {
+                    item.pk: item
+                    for item in _lock_inventory_items_for_active_lines(active_lines=active_lines)
+                }
+                for line in active_lines:
+                    if not is_inventory_item_available(
+                        inventory_item=locked_items[line.inventory_item_id],
+                        start_at=start_at,
+                        end_at=end_at,
+                        requested_quantity=line.quantity,
+                        exclude_owner=("hahitantsoa", locked_event_draft.pk),
+                    ):
+                        raise ReservationLifecycleStateError(
+                            "Article indisponible pour la période modifiée.",
+                            code="amendment_unavailable",
+                        )
         if target_rental_type == "logistics" and not active_lines:
             raise ReservationLifecycleStateError(
                 "An amendment for logistics rental must keep at least one article.",
@@ -509,13 +534,23 @@ def get_hahitantsoa_shared_availability_item_previews(
             end_at=period.end_at,
         )
     )
+    from apps.inventory.quantity_availability import quantitative_availability_enabled
+    from apps.inventory.stock_selectors import inventory_stock_summaries
+
+    summaries = (
+        inventory_stock_summaries(items, start_at=period.start_at, end_at=period.end_at)
+        if quantitative_availability_enabled()
+        else {}
+    )
     return tuple(
         HahitantsoaSharedAvailabilityItemPreview(
             inventory_item=item,
             period=period,
             status="available",
+            available_quantity=summaries.get(item.pk, {}).get("available_stock"),
         )
         for item in items
+        if not summaries or summaries[item.pk]["available_stock"] > 0
     )
 
 
@@ -569,6 +604,8 @@ def get_hahitantsoa_event_draft_availability_preview(
                 inventory_item_kind=line.inventory_item.kind,
                 start_at=period.start_at,
                 end_at=period.end_at,
+                requested_quantity=line.quantity,
+                exclude_owner=("hahitantsoa", event_draft.pk),
             ),
         )
         for line in lines
@@ -607,6 +644,8 @@ def get_hahitantsoa_event_draft_amendment_request_availability_preview(
                 inventory_item_kind=line.inventory_item.kind,
                 start_at=period.start_at,
                 end_at=period.end_at,
+                requested_quantity=line.quantity,
+                exclude_owner=("hahitantsoa", event_draft.pk),
             ),
         )
         for line in lines
@@ -815,7 +854,7 @@ def _locked_active_hahitantsoa_event_draft_lines(
     return tuple(
         event_draft.lines.filter(is_deleted=False)
         .select_related("inventory_item")
-        .select_for_update()
+        .select_for_update(of=("self",))
         .order_by("created_at", "id")
     )
 
@@ -842,6 +881,7 @@ def _availability_revalidation_failed(
             inventory_item_kind=line.inventory_item.kind,
             start_at=event_draft.start_at,
             end_at=event_draft.end_at,
+            requested_quantity=line.quantity,
         )
         if preview.status != "available":
             return True
@@ -1237,6 +1277,7 @@ def get_hahitantsoa_event_draft_confirmation_preflight(
             inventory_item_kind=inventory_item.kind,
             start_at=event_draft.start_at,
             end_at=event_draft.end_at,
+            requested_quantity=line.quantity,
         )
         if preview.status != "available":
             unavailable_line_count += 1
@@ -1295,6 +1336,16 @@ def confirm_hahitantsoa_event_draft(
     with transaction.atomic():
         locked_event_draft = _get_locked_hahitantsoa_event_draft(event_draft=event_draft)
         _assert_active_draft_state(event_draft=locked_event_draft)
+
+        from apps.documents.preconfirmation_revision import has_active_preconfirmation_revision
+
+        if has_active_preconfirmation_revision(
+            scope="hahitantsoa", dossier_id=locked_event_draft.pk
+        ):
+            raise ReservationLifecycleStateError(
+                "Une proposition de révision du contrat est en cours.",
+                code="preconfirmation_revision_active",
+            )
         _lock_hahitantsoa_venue(venue_key=locked_event_draft.venue_key)
 
         active_lines = _locked_active_hahitantsoa_event_draft_lines(event_draft=locked_event_draft)

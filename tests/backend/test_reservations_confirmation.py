@@ -7,6 +7,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from apps.audit.models import AuditEvent
+from apps.billing.models import BillingInvoice, BillingInvoiceSourceKind
 from apps.customers.models import Customer
 from apps.documents.models import DocumentInstance, DocumentInstanceStatus
 from apps.inventory.availability import is_inventory_item_available
@@ -90,6 +91,7 @@ class InventoryItemFactory:
         return InventoryItem.objects.create(
             name=f"Confirmation Item {cls.counter}",
             kind="material",
+            reported_inventory_quantity=1,
         )
 
 
@@ -1060,3 +1062,29 @@ def test_cancellation_rolls_back_when_audit_schedule_fails(
         == 1
     )
     assert AuditEvent.objects.filter(action="reservation.cancelled").count() == 0
+
+
+def test_cancellation_preserves_confirmed_payment_issued_invoice_and_documents(
+    django_user_model,
+):
+    draft, actor = _prepare_confirmable_draft(django_user_model=django_user_model)
+    confirm_reservation_draft(reservation_draft=draft, actor=actor)
+    invoice = BillingInvoice.objects.create(
+        reservation_draft=draft,
+        source_kind=BillingInvoiceSourceKind.COMMERCIAL_CLOSEOUT,
+        amount=Decimal("50000.00"),
+        issued_at=timezone.now(),
+    )
+    payments = draft.payments.order_by("pk")
+    documents = DocumentInstance.objects.filter(reservation_draft=draft).order_by("pk")
+    prior_payments = list(payments.values())
+    prior_documents = list(documents.values())
+    prior_invoice = BillingInvoice.objects.filter(pk=invoice.pk).values().get()
+    assert any(row["payment_status"] == PaymentStatus.CONFIRMED for row in prior_payments)
+    assert prior_documents
+
+    cancel_confirmed_reservation_draft(reservation_draft=draft, actor=actor)
+
+    assert list(payments.values()) == prior_payments
+    assert list(documents.values()) == prior_documents
+    assert BillingInvoice.objects.filter(pk=invoice.pk).values().get() == prior_invoice
