@@ -404,6 +404,21 @@ def test_mp08_multipack_preparation_outbound_return_and_cancel(
     )
     assert event.status == "dispatched"
 
+    # Invoice must be emitted before the delivery note stock issue
+    inv_pdf = b"%PDF-1.7\nmp08-inv\n%%EOF"
+    (tmp_path / "mp08-inv.pdf").write_bytes(inv_pdf)
+    DocumentInstance.objects.create(
+        reservation_draft=confirmed,
+        customer=customer,
+        template_key="titan.invoice.v1",
+        document_type="invoice",
+        business_scope="titan",
+        status="generated",
+        pdf_generated_at=now,
+        pdf_storage_path="mp08-inv.pdf",
+        pdf_content_checksum=sha256(inv_pdf).hexdigest(),
+    )
+
     # Delivery note PDF + outbound stock issue (exactly 110 chairs + 10 tables)
     bl_pdf = b"%PDF-1.7\nmp08-bl\n%%EOF"
     (tmp_path / "mp08-bl.pdf").write_bytes(bl_pdf)

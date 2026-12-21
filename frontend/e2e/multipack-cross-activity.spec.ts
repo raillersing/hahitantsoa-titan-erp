@@ -100,10 +100,13 @@ for (const [domain, offset] of [['titan', 71], ['hahitantsoa', 73]] as const) {
       expect(Number(draft.total_amount)).toBe(Number(draft.space_rental_amount) + expectedMaterials);
     }
 
-    // Generate proforma PDF and verify SHA-256 bytes
+    // Generate proforma PDF and verify SHA-256 bytes (real WeasyPrint can exceed 10s).
     await page.getByRole('button', { name: 'Générer Devis/Proforma', exact: true }).click();
     const [pdfResp] = await Promise.all([
-      page.waitForResponse(r => r.request().method() === 'POST' && /\/generate-pdf\/$/.test(new URL(r.url()).pathname)),
+      page.waitForResponse(
+        r => r.request().method() === 'POST' && /\/generate-pdf\/$/.test(new URL(r.url()).pathname),
+        { timeout: 60_000 },
+      ),
       page.getByRole('button', { name: 'Consulter les conditions financières' }).click(),
     ]);
     expect(pdfResp.ok()).toBe(true);
