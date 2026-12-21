@@ -335,7 +335,12 @@ class ReservationDraftSerializer(serializers.ModelSerializer):
     confirmed_by_id = serializers.UUIDField(read_only=True, allow_null=True)
     cancelled_at = serializers.DateTimeField(read_only=True)
     cancelled_by_id = serializers.UUIDField(read_only=True, allow_null=True)
-    lines = ReservationDraftLineSerializer(many=True)
+    lines = ReservationDraftLineSerializer(many=True, required=False, default=list)
+    package_selections = serializers.ListField(
+        child=serializers.DictField(),
+        required=False,
+        write_only=True,
+    )
     subtotal_amount = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
     total_amount = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
     required_deposit_amount = serializers.DecimalField(
@@ -372,6 +377,7 @@ class ReservationDraftSerializer(serializers.ModelSerializer):
             "cancelled_at",
             "cancelled_by_id",
             "lines",
+            "package_selections",
             "created_at",
             "updated_at",
             "created_by_id",
@@ -423,10 +429,16 @@ class ReservationDraftSerializer(serializers.ModelSerializer):
         except ValueError as error:
             raise serializers.ValidationError({"detail": str(error)}) from error
 
-        should_validate_lines = self.instance is None or "lines" in attrs
+        should_validate_lines = (
+            self.instance is None or "lines" in attrs or "package_selections" in attrs
+        )
         if should_validate_lines:
             lines = attrs.get("lines") or []
-            if not lines:
+            package_selections = attrs.get("package_selections")
+            has_packages = bool(package_selections)
+            if self.instance is not None and package_selections is None:
+                has_packages = self.instance.package_selections.exists()
+            if not lines and not has_packages:
                 raise serializers.ValidationError({"lines": "At least one line is required."})
 
             inventory_item_ids = [line["inventory_item"].id for line in lines]
@@ -434,6 +446,20 @@ class ReservationDraftSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     {"lines": "Each inventory item can appear only once per draft."}
                 )
+            if package_selections is not None:
+                seen_packages = set()
+                for entry in package_selections:
+                    if not isinstance(entry, dict) or set(entry) != {"package_id", "quantity"}:
+                        raise serializers.ValidationError(
+                            {"package_selections": "Chaque pack exige package_id et quantity."}
+                        )
+                    pkg_id = str(entry["package_id"])
+                    qty = entry["quantity"]
+                    if pkg_id in seen_packages or type(qty) is not int or qty < 1:
+                        raise serializers.ValidationError(
+                            {"package_selections": "Pack en double ou quantité invalide."}
+                        )
+                    seen_packages.add(pkg_id)
 
         discount_amount = attrs.get(
             "discount_amount",
@@ -464,9 +490,17 @@ class ReservationDraftSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({"detail": "An authenticated actor is required."})
         return actor
 
+    def to_representation(self, instance):
+        from apps.material_package.projection import serialize_dossier_package_selections
+
+        data = super().to_representation(instance)
+        data["package_selections"] = serialize_dossier_package_selections(instance)
+        return data
+
     @transaction.atomic
     def create(self, validated_data):
-        lines_data = validated_data.pop("lines")
+        lines_data = validated_data.pop("lines", [])
+        package_selections_data = validated_data.pop("package_selections", None)
         actor = self._actor()
         if "public_reference" in validated_data and not validated_data["public_reference"]:
             validated_data.pop("public_reference")
@@ -482,14 +516,26 @@ class ReservationDraftSerializer(serializers.ModelSerializer):
             **validated_data,
         )
 
-        for line_data in lines_data:
-            line_data["unit_rental_price"] = snapshot_inventory_rental_price(
-                inventory_item=line_data["inventory_item"]
+        if package_selections_data is not None:
+            from apps.material_package.services import apply_dossier_package_selections_and_lines
+
+            apply_dossier_package_selections_and_lines(
+                dossier=reservation_draft,
+                package_quantities={
+                    entry["package_id"]: entry["quantity"] for entry in package_selections_data
+                },
+                individual_lines_data=lines_data,
+                actor=actor,
             )
-            ReservationDraftLine.objects.create(
-                reservation_draft=reservation_draft,
-                **line_data,
-            )
+        else:
+            for line_data in lines_data:
+                line_data["unit_rental_price"] = snapshot_inventory_rental_price(
+                    inventory_item=line_data["inventory_item"]
+                )
+                ReservationDraftLine.objects.create(
+                    reservation_draft=reservation_draft,
+                    **line_data,
+                )
 
         recalculate_reservation_draft_totals(reservation_draft=reservation_draft)
 
@@ -519,6 +565,7 @@ class ReservationDraftSerializer(serializers.ModelSerializer):
             )
 
         lines_data = validated_data.pop("lines", None)
+        package_selections_data = validated_data.pop("package_selections", None)
         new_reference = validated_data.pop("public_reference", None)
         actor = self._actor()
         discount_changed = bool({"discount_amount", "discount_reason"} & validated_data.keys())
@@ -536,7 +583,18 @@ class ReservationDraftSerializer(serializers.ModelSerializer):
             instance.discount_applied_by = None
         instance.updated_by = actor
 
-        if lines_data is not None:
+        if package_selections_data is not None:
+            from apps.material_package.services import apply_dossier_package_selections_and_lines
+
+            apply_dossier_package_selections_and_lines(
+                dossier=instance,
+                package_quantities={
+                    entry["package_id"]: entry["quantity"] for entry in package_selections_data
+                },
+                individual_lines_data=lines_data if lines_data is not None else [],
+                actor=actor,
+            )
+        elif lines_data is not None:
             existing_prices = {
                 line.inventory_item_id: line.unit_rental_price for line in instance.lines.all()
             }

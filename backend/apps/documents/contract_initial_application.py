@@ -127,7 +127,9 @@ def apply_initial_verified_contract(
     ):
         raise ValueError("Contract requires valid positive commercial data.")
     if scope == "titan":
-        subtotal = sum((line.unit_rental_price * line.quantity for line in lines), Decimal("0"))
+        from apps.reservations.commercial import reservation_amounts
+
+        subtotal, _, _ = reservation_amounts(draft=draft, lines=lines)
         if not lines or draft.subtotal_amount != subtotal:
             raise ValueError("Contract material composition or subtotal is invalid.")
         draft.full_clean()

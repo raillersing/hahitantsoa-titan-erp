@@ -897,6 +897,11 @@ class HahitantsoaEventDraftSerializer(serializers.ModelSerializer):
         allow_blank=True,
         default=HahitantsoaEventType.OTHER,
     )
+    package_selections = serializers.ListField(
+        child=serializers.DictField(),
+        required=False,
+        write_only=True,
+    )
 
     class Meta:
         model = HahitantsoaEventDraft
@@ -931,6 +936,7 @@ class HahitantsoaEventDraftSerializer(serializers.ModelSerializer):
             "end_at",
             "notes",
             "lines",
+            "package_selections",
             "prerequisite_status",
             "payment_schedule",
             "created_at",
@@ -989,7 +995,12 @@ class HahitantsoaEventDraftSerializer(serializers.ModelSerializer):
         except ValueError as error:
             raise serializers.ValidationError({"detail": str(error)}) from error
 
-        should_validate_lines = self.instance is None or "lines" in attrs or "rental_type" in attrs
+        should_validate_lines = (
+            self.instance is None
+            or "lines" in attrs
+            or "rental_type" in attrs
+            or "package_selections" in attrs
+        )
         if should_validate_lines:
             if "lines" in attrs:
                 lines = attrs.get("lines") or []
@@ -997,6 +1008,7 @@ class HahitantsoaEventDraftSerializer(serializers.ModelSerializer):
                 lines = list(self.instance.lines.filter(is_deleted=False))
             else:
                 lines = []
+            package_selections = attrs.get("package_selections")
             inventory_item_ids = [
                 line["inventory_item"].id if isinstance(line, dict) else line.inventory_item_id
                 for line in lines
@@ -1005,8 +1017,25 @@ class HahitantsoaEventDraftSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     {"lines": "Each inventory item can appear only once per event draft."}
                 )
+            if package_selections is not None:
+                seen_packages = set()
+                for entry in package_selections:
+                    if not isinstance(entry, dict) or set(entry) != {"package_id", "quantity"}:
+                        raise serializers.ValidationError(
+                            {"package_selections": "Chaque pack exige package_id et quantity."}
+                        )
+                    pkg_id = str(entry["package_id"])
+                    qty = entry["quantity"]
+                    if pkg_id in seen_packages or type(qty) is not int or qty < 1:
+                        raise serializers.ValidationError(
+                            {"package_selections": "Pack en double ou quantité invalide."}
+                        )
+                    seen_packages.add(pkg_id)
             rental_type = attrs.get("rental_type", getattr(self.instance, "rental_type", "bare"))
-            if rental_type == "bare" and lines:
+            has_packages = bool(package_selections)
+            if self.instance is not None and package_selections is None:
+                has_packages = self.instance.package_selections.exists()
+            if rental_type == "bare" and (lines or has_packages):
                 raise serializers.ValidationError(
                     {"lines": "Location nue ne peut contenir aucun article ni pack."}
                 )
@@ -1027,7 +1056,8 @@ class HahitantsoaEventDraftSerializer(serializers.ModelSerializer):
 
     @transaction.atomic
     def create(self, validated_data):
-        lines_data = validated_data.pop("lines")
+        lines_data = validated_data.pop("lines", [])
+        package_selections_data = validated_data.pop("package_selections", None)
         if "public_reference" in validated_data and not validated_data["public_reference"]:
             validated_data.pop("public_reference")
         terms = get_hahitantsoa_commercial_terms()
@@ -1048,15 +1078,29 @@ class HahitantsoaEventDraftSerializer(serializers.ModelSerializer):
         _validate_event_draft_model(event_draft)
         event_draft.save()
 
-        for line_data in lines_data:
-            line_data.setdefault("unit_rental_price", line_data["inventory_item"].rental_price or 0)
-            line = HahitantsoaEventDraftLine(
-                event_draft=event_draft,
-                created_by=event_draft.created_by,
-                **line_data,
+        if package_selections_data is not None:
+            from apps.material_package.services import apply_dossier_package_selections_and_lines
+
+            apply_dossier_package_selections_and_lines(
+                dossier=event_draft,
+                package_quantities={
+                    entry["package_id"]: entry["quantity"] for entry in package_selections_data
+                },
+                individual_lines_data=lines_data,
+                actor=event_draft.created_by,
             )
-            _validate_event_draft_model(line)
-            line.save()
+        else:
+            for line_data in lines_data:
+                line_data.setdefault(
+                    "unit_rental_price", line_data["inventory_item"].rental_price or 0
+                )
+                line = HahitantsoaEventDraftLine(
+                    event_draft=event_draft,
+                    created_by=event_draft.created_by,
+                    **line_data,
+                )
+                _validate_event_draft_model(line)
+                line.save()
 
         _recalculate_event_draft_totals(event_draft)
 
@@ -1071,11 +1115,14 @@ class HahitantsoaEventDraftSerializer(serializers.ModelSerializer):
         return event_draft
 
     def to_representation(self, instance):
+        from apps.material_package.projection import serialize_dossier_package_selections
+
         representation = super().to_representation(instance)
         representation["lines"] = HahitantsoaEventDraftLineSerializer(
             instance.lines.filter(is_deleted=False).select_related("inventory_item"),
             many=True,
         ).data
+        representation["package_selections"] = serialize_dossier_package_selections(instance)
         representation["prerequisite_status"] = self.get_prerequisite_status(instance)
         return representation
 
@@ -1089,7 +1136,9 @@ class HahitantsoaEventDraftSerializer(serializers.ModelSerializer):
     def update(self, instance, validated_data):
         if "bare_rental_composition" in validated_data or "lines" in validated_data:
             instance = HahitantsoaEventDraft.objects.select_for_update().get(pk=instance.pk)
-        if "lines" in validated_data and instance.contract_signed_at is not None:
+        if (
+            "lines" in validated_data or "package_selections" in validated_data
+        ) and instance.contract_signed_at is not None:
             raise serializers.ValidationError(
                 {"lines": "Les articles d’un contrat signé doivent être modifiés par avenant."}
             )
@@ -1103,6 +1152,7 @@ class HahitantsoaEventDraftSerializer(serializers.ModelSerializer):
                     }
                 )
         lines_data = validated_data.pop("lines", None)
+        package_selections_data = validated_data.pop("package_selections", None)
         new_reference = validated_data.pop("public_reference", None)
         old_reference = instance.public_reference
 
@@ -1128,7 +1178,18 @@ class HahitantsoaEventDraftSerializer(serializers.ModelSerializer):
                 actor=instance.updated_by,
             )
 
-        if lines_data is not None:
+        if package_selections_data is not None:
+            from apps.material_package.services import apply_dossier_package_selections_and_lines
+
+            apply_dossier_package_selections_and_lines(
+                dossier=instance,
+                package_quantities={
+                    entry["package_id"]: entry["quantity"] for entry in package_selections_data
+                },
+                individual_lines_data=lines_data if lines_data is not None else [],
+                actor=instance.updated_by,
+            )
+        elif lines_data is not None:
             event_draft_lines = HahitantsoaEventDraftLine.objects.filter(event_draft=instance)
             acting_user = instance.updated_by
             updated_at = timezone.now()

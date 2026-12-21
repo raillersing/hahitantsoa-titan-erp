@@ -10,6 +10,16 @@ def snapshot_inventory_rental_price(*, inventory_item: InventoryItem) -> Decimal
 
 
 def reservation_amounts(*, draft: ReservationDraft, lines):
+    lines = list(lines)
+    if getattr(draft, "pk", None):
+        selections = list(draft.package_selections.all())
+        if selections:
+            from apps.material_package.projection import dossier_package_billing_breakdown
+
+            breakdown = dossier_package_billing_breakdown(selections=selections, lines=lines)
+            subtotal = breakdown.materials_total
+            total = subtotal + draft.delivery_fee - draft.discount_amount
+            return subtotal, total, (total * Decimal("0.25")).quantize(Decimal("0.01"))
     subtotal = sum((line.unit_rental_price * line.quantity for line in lines), Decimal("0"))
     total = subtotal + draft.delivery_fee - draft.discount_amount
     return subtotal, total, (total * Decimal("0.25")).quantize(Decimal("0.01"))

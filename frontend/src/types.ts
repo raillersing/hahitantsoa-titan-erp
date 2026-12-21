@@ -290,6 +290,20 @@ export type ReservationDraftLineInput = {
   notes?: string;
 };
 
+export type DossierPackageSelectionInput = {
+  package_id: string;
+  quantity: number;
+};
+
+export type DossierPackageSelection = {
+  package_id: string;
+  package_name: string;
+  quantity: number;
+  unit_price: string;
+  line_total: string;
+  composition: { inventory_item: string; quantity: number }[];
+};
+
 export type ReservationDraftCreatePayload = {
   customer_id: string;
   public_reference?: string;
@@ -300,6 +314,7 @@ export type ReservationDraftCreatePayload = {
   discount_amount?: number;
   discount_reason?: string;
   lines: ReservationDraftLineInput[];
+  package_selections?: DossierPackageSelectionInput[];
 };
 
 export type ReservationDraftUpdatePayload = {
@@ -312,6 +327,7 @@ export type ReservationDraftUpdatePayload = {
   discount_amount?: number;
   discount_reason?: string;
   lines?: ReservationDraftLineInput[];
+  package_selections?: DossierPackageSelectionInput[];
 };
 
 export type ReservationDraftLine = {
@@ -352,6 +368,7 @@ export type ReservationDraft = {
   cancelled_at: string | null;
   cancelled_by_id: string | null;
   lines: ReservationDraftLine[];
+  package_selections?: DossierPackageSelection[];
   created_at: string;
   updated_at: string;
   created_by_id?: string | null;
@@ -415,6 +432,7 @@ export type HahitantsoaEventDraftCreatePayload = {
   end_at: string;
   notes?: string;
   lines: HahitantsoaEventDraftLineInput[];
+  package_selections?: DossierPackageSelectionInput[];
 };
 
 export type HahitantsoaCommercialTerms = {
@@ -468,6 +486,7 @@ export type HahitantsoaEventDraftUpdatePayload = {
   end_at?: string;
   notes?: string;
   lines?: HahitantsoaEventDraftLineInput[];
+  package_selections?: DossierPackageSelectionInput[];
 };
 
 export type HahitantsoaEventDraftLine = {
@@ -513,6 +532,7 @@ export type HahitantsoaEventDraft = {
   end_at: string;
   notes: string;
   lines: HahitantsoaEventDraftLine[];
+  package_selections?: DossierPackageSelection[];
   created_at: string;
   updated_at: string;
   created_by_id?: string | null;

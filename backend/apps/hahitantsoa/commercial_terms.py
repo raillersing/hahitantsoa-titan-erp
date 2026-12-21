@@ -202,10 +202,21 @@ def get_hahitantsoa_payment_schedule(
 def hahitantsoa_event_amounts(*, event_draft: HahitantsoaEventDraft, lines):
     from apps.documents.formatting import parse_hahitantsoa_services_total
 
-    logistics_amount = sum(
-        (line.unit_rental_price * line.quantity for line in lines),
-        Decimal("0"),
-    ).quantize(MONEY_QUANTUM)
+    lines = list(lines)
+    selections = (
+        list(event_draft.package_selections.all()) if getattr(event_draft, "pk", None) else []
+    )
+    if selections:
+        from apps.material_package.projection import dossier_package_billing_breakdown
+
+        logistics_amount = dossier_package_billing_breakdown(
+            selections=selections, lines=lines
+        ).materials_total.quantize(MONEY_QUANTUM)
+    else:
+        logistics_amount = sum(
+            (line.unit_rental_price * line.quantity for line in lines),
+            Decimal("0"),
+        ).quantize(MONEY_QUANTUM)
     try:
         services_amount = parse_hahitantsoa_services_total(event_draft.service_notes).quantize(
             MONEY_QUANTUM

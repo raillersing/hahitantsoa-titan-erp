@@ -151,3 +151,101 @@ def replace_dossier_package_selections(*, dossier, quantities):
         rows.append(row)
     selections.exclude(package_id__in=normalized).delete()
     return rows
+
+
+@transaction.atomic
+def apply_dossier_package_selections_and_lines(
+    *, dossier, package_quantities: dict, individual_lines_data: list[dict], actor
+):
+    """Freeze packs and materialize aggregated operational lines under the dossier lock.
+
+    `individual_lines_data` represents complementary individual items NOT already
+    counted inside the selected packs. Shared components are aggregated into one
+    operational line per InventoryItem without double billing.
+    """
+    from django.utils import timezone
+
+    from apps.material_package.projection import project_package_selections
+    from apps.reservations.commercial import snapshot_inventory_rental_price
+
+    if isinstance(dossier, ReservationDraft):
+        owner_field = "reservation_draft"
+    elif isinstance(dossier, HahitantsoaEventDraft):
+        owner_field = "event_draft"
+    else:
+        raise serializers.ValidationError("Type de dossier incompatible.")
+
+    selections = replace_dossier_package_selections(dossier=dossier, quantities=package_quantities)
+    individual_by_item = {}
+    individual_notes = {}
+    for row in individual_lines_data:
+        item = row["inventory_item"]
+        individual_by_item[item.pk] = individual_by_item.get(item.pk, 0) + int(row["quantity"])
+        if row.get("notes"):
+            individual_notes[item.pk] = row["notes"]
+
+    projection = project_package_selections(
+        selections=selections, individual_quantities=individual_by_item
+    )
+    operational = projection.operational_quantities
+    if not operational:
+        return selections, []
+
+    items = {
+        item.pk: item
+        for item in InventoryItem.objects.select_for_update()
+        .filter(pk__in=operational, is_active=True, is_deleted=False)
+        .order_by("pk")
+    }
+    if set(items) != set(operational):
+        raise serializers.ValidationError("Un article composant un pack est indisponible.")
+
+    existing_by_item = {
+        line.inventory_item_id: line
+        for line in dossier.lines.select_for_update().order_by("created_at", "id")
+    }
+    now = timezone.now()
+    dossier.lines.filter(is_deleted=False).exclude(inventory_item_id__in=operational).update(
+        is_deleted=True, deleted_at=now, updated_by=actor, updated_at=now
+    )
+    materialized = []
+    for item_id, quantity in sorted(operational.items(), key=lambda pair: str(pair[0])):
+        item = items[item_id]
+        existing = existing_by_item.get(item_id)
+        price = (
+            existing.unit_rental_price
+            if existing is not None
+            else snapshot_inventory_rental_price(inventory_item=item)
+        )
+        notes = individual_notes.get(item_id, existing.notes if existing is not None else "")
+        if existing is None:
+            line = dossier.lines.model.objects.create(
+                **{owner_field: dossier},
+                inventory_item=item,
+                quantity=quantity,
+                unit_rental_price=price,
+                notes=notes,
+                created_by=actor,
+                updated_by=actor,
+            )
+        else:
+            existing.quantity = quantity
+            existing.unit_rental_price = price
+            existing.notes = notes
+            existing.is_deleted = False
+            existing.deleted_at = None
+            existing.updated_by = actor
+            existing.save(
+                update_fields=[
+                    "quantity",
+                    "unit_rental_price",
+                    "notes",
+                    "is_deleted",
+                    "deleted_at",
+                    "updated_by",
+                    "updated_at",
+                ]
+            )
+            line = existing
+        materialized.append(line)
+    return selections, materialized
