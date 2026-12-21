@@ -253,3 +253,119 @@ def test_preconfirmation_revision_signed_via_titansign_paper_scan_and_projected(
         with connections["default"].cursor() as cursor:
             cursor.execute("SET search_path TO public")
             cursor.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("scope,validity_days", [("titan", 2), ("hahitantsoa", 3)])
+def test_preconfirmation_preserves_short_business_validity_and_clamps_titansign_ttl(
+    scope, validity_days, django_user_model, settings, tmp_path
+):
+    """Commercial validity is never forced to 8 days; TitanSign clamps only its signing TTL."""
+    if connection.vendor != "postgresql":
+        pytest.skip("TitanSign request issuance requires PostgreSQL")
+
+    from datetime import datetime
+
+    from django.core.management import call_command
+
+    schema = f"ts_ttl_{uuid4().hex[:8]}"
+    settings.MEDIA_ROOT = tmp_path
+    settings.PRECONFIRMATION_REVISION_ENABLED = True
+    settings.TITANSIGN_ENABLED = True
+    settings.TITANSIGN_SCHEMA = schema
+    settings.TITANSIGN_PADES_SEAL_ENABLED = False
+    settings.TITANSIGN_PADES_SEAL_REQUIRED = False
+    settings.DOCUMENT_PDF_GENERATOR_CLASS = "apps.documents.pdf.WeasyPrintPDFGenerator"
+
+    with connection.cursor() as cursor:
+        cursor.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')
+    call_command("migrate_titansign", schema=schema)
+
+    actor = django_user_model.objects.create_user(
+        username=f"ttl-op-{scope}-{uuid4().hex[:6]}", is_staff=True, is_superuser=True
+    )
+    customer = Customer.objects.create(display_name=f"TTL {scope}", email="ttl@example.test")
+    now = timezone.now()
+    item = InventoryItem.objects.create(
+        name="Chaises TTL", kind="article", reported_inventory_quantity=300
+    )
+    common = dict(
+        customer=customer,
+        start_at=now + timedelta(days=5),
+        end_at=now + timedelta(days=6),
+        contract_signed_at=now,
+        contract_signed_by=actor,
+    )
+    if scope == "titan":
+        draft = ReservationDraft.objects.create(
+            **common, subtotal_amount=3010, total_amount=3010, required_deposit_amount=752.50
+        )
+        ReservationDraftLine.objects.create(
+            reservation_draft=draft, inventory_item=item, quantity=301, unit_rental_price=10
+        )
+        owner = {"reservation_draft": draft}
+        key, doc_type = "titan.material_contract.v1", "material_contract"
+    else:
+        draft = HahitantsoaEventDraft.objects.create(
+            **common,
+            event_name="TTL Event",
+            rental_type="logistics",
+            logistics_amount=3010,
+            total_amount=3010,
+            required_deposit_amount=3500,
+        )
+        HahitantsoaEventDraftLine.objects.create(
+            event_draft=draft, inventory_item=item, quantity=301, unit_rental_price=10
+        )
+        owner = {"hahitantsoa_event_draft": draft}
+        key, doc_type = "hahitantsoa.contract.v1", "contract"
+
+    orig_pdf = b"%PDF-1.7\norig-ttl\n%%EOF"
+    (tmp_path / "orig-ttl.pdf").write_bytes(orig_pdf)
+    orig_doc = DocumentInstance.objects.create(
+        **owner,
+        customer=customer,
+        template_key=key,
+        template_version="1.0.0",
+        document_type=doc_type,
+        business_scope=scope,
+        reservation_public_reference=draft.public_reference,
+        document_reference=f"CT-TTL-{scope.upper()}",
+        status="generated",
+        pdf_generated_at=now - timedelta(minutes=1),
+        pdf_content_checksum=sha256(orig_pdf).hexdigest(),
+        pdf_storage_path="orig-ttl.pdf",
+        proforma_validity_days=validity_days,
+        valid_until=now + timedelta(days=validity_days),
+    )
+
+    try:
+        before = timezone.now()
+        proposal = propose_preconfirmation_revision(
+            scope=scope,
+            dossier_id=draft.pk,
+            previous_document_id=orig_doc.pk,
+            operation_id=uuid4(),
+            reason="Test durée commerciale exacte",
+            quantities={item.pk: 300},
+            actor=actor,
+        )
+        issuance = issue_preconfirmation_revision(
+            scope=scope, dossier_id=draft.pk, proposal_id=proposal.pk, actor=actor
+        )
+        issued_doc = issuance.issued_document
+        issued_doc.refresh_from_db()
+        assert issued_doc.valid_until is not None
+        assert issued_doc.valid_until <= before + timedelta(days=validity_days, minutes=1)
+        assert issued_doc.valid_until >= before + timedelta(days=validity_days - 1)
+
+        ts_req = create_preconfirmation_titansign_request(
+            scope=scope, dossier_id=draft.pk, proposal_id=proposal.pk, actor=actor
+        )
+        expires_at = datetime.fromisoformat(ts_req["expires_at"])
+        assert expires_at <= issued_doc.valid_until
+        assert expires_at > before + timedelta(hours=12)
+    finally:
+        with connections["default"].cursor() as cursor:
+            cursor.execute("SET search_path TO public")
+            cursor.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')

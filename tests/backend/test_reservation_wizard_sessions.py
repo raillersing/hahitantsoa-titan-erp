@@ -123,7 +123,14 @@ def test_actor_key_replay_never_reverts_current_saved_state(api, actor):
 
 def test_expected_revision_and_lost_response_replay(api):
     session = create(api).json()
-    values = {"expected_version": 1, "step": 3, "state": {"step": 3}}
+    values = {
+        "expected_version": 1,
+        "step": 3,
+        "state": {
+            "step": 3,
+            "selectedPackages": [{"package_id": str(uuid.uuid4()), "quantity": 2}],
+        },
+    }
     first = api.put(detail(session), values, format="json")
     assert first.status_code == 200 and first.json()["version"] == 2
     replay = api.put(detail(session), values, format="json")

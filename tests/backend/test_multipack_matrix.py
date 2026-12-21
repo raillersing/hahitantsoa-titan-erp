@@ -159,38 +159,70 @@ def test_mp01_to_mp06_multi_packs_api_aggregation_no_double_billing_and_immutabi
     else:
         assert draft.logistics_amount == Decimal("20000.00")
 
-    # MP-06: Documents render frozen packs with zero double billing
+    # MP-06: Proforma, contract, invoice render frozen packs; delivery_note lists components
     if scope == "titan":
-        ctx = build_reservation_draft_commercial_document_context(
-            reservation_draft=draft, template_key="titan.proforma.v1"
+        for tpl_key in ("titan.proforma.v1", "titan.material_contract.v1", "titan.invoice.v1"):
+            ctx = build_reservation_draft_commercial_document_context(
+                reservation_draft=draft, template_key=tpl_key
+            )
+            assert len(ctx.reservation_draft.lines) == 1
+            assert ctx.reservation_draft.lines[0].inventory_item_kind == "material_pack"
+            assert ctx.reservation_draft.lines[0].inventory_item_name == "Pack A"
+            assert ctx.reservation_draft.lines[0].total_amount == Decimal("20000.00")
+        bl_ctx = build_reservation_draft_commercial_document_context(
+            reservation_draft=draft, template_key="titan.delivery_note.v1"
         )
-        assert len(ctx.reservation_draft.lines) == 1
-        assert ctx.reservation_draft.lines[0].inventory_item_kind == "material_pack"
-        assert ctx.reservation_draft.lines[0].inventory_item_name == "Pack A"
-        assert ctx.reservation_draft.lines[0].total_amount == Decimal("20000.00")
+        bl_qty_by_item = {
+            row.inventory_item_id: row.quantity for row in bl_ctx.reservation_draft.lines
+        }
+        assert bl_qty_by_item == {chair.pk: 100, table.pk: 10}
     else:
-        doc = DocumentInstance.objects.create(
+        for tpl_key, doc_type in (
+            ("hahitantsoa.proforma.v1", "proforma"),
+            ("hahitantsoa.contract.v1", "contract"),
+            ("hahitantsoa.invoice.v1", "invoice"),
+        ):
+            doc = DocumentInstance.objects.create(
+                hahitantsoa_event_draft=draft,
+                customer=customer,
+                template_key=tpl_key,
+                document_type=doc_type,
+                business_scope="hahitantsoa",
+                status="prepared",
+            )
+            ctx = _build_hahitantsoa_contract_runtime_context(document_instance=doc)
+            assert Decimal(str(ctx["event_draft"]["invoice_amount_decimal"])) == (
+                draft.space_rental_amount + Decimal("20000.00")
+            )
+            assert any(
+                row.get("inventory_item_kind") == "material_pack"
+                and row.get("inventory_item_name") == "Pack A"
+                for row in ctx["event_draft"]["lines"]
+            )
+        bl_doc = DocumentInstance.objects.create(
             hahitantsoa_event_draft=draft,
             customer=customer,
-            template_key="hahitantsoa.proforma.v1",
-            document_type="proforma",
+            template_key="hahitantsoa.delivery_note.v1",
+            document_type="delivery_note",
             business_scope="hahitantsoa",
             status="prepared",
         )
-        ctx = _build_hahitantsoa_contract_runtime_context(document_instance=doc)
-        assert Decimal(str(ctx["event_draft"]["invoice_amount_decimal"])) == (
-            draft.space_rental_amount + Decimal("20000.00")
+        bl_ctx = _build_hahitantsoa_contract_runtime_context(document_instance=bl_doc)
+        assert not any(
+            row.get("inventory_item_kind") == "material_pack"
+            for row in bl_ctx["event_draft"]["lines"]
         )
         assert any(
-            row.get("inventory_item_kind") == "material_pack"
-            and row.get("inventory_item_name") == "Pack A"
-            for row in ctx["event_draft"]["lines"]
+            row.get("inventory_item_name") == chair.name and row.get("quantity") == 100
+            for row in bl_ctx["event_draft"]["lines"]
         )
 
 
 @pytest.mark.django_db
 def test_mp07_shared_quantitative_availability_across_titan_and_hahitantsoa(django_user_model):
     """MP-07: Shared 500-chair pool blocks 501st unit across Titan & Hahitantsoa packs."""
+    from apps.payments.services import PaymentLifecycleError
+
     actor = django_user_model.objects.create_user(username="mp07-op", is_staff=True)
     customer = Customer.objects.create(display_name="MP07 Client")
     chair, _, pack_a, pack_b = _setup_catalog()
@@ -232,7 +264,40 @@ def test_mp07_shared_quantitative_availability_across_titan_and_hahitantsoa(djan
     summary = inventory_stock_summaries([chair], start_at=start, end_at=end, quantitative=True)
     assert summary[chair.pk]["available_stock"] == 0
 
-    # Cancel releases the 500-unit reservation block cleanly (MP-08)
+    # Explicit refusal when a Hahitantsoa pack tries to take even 1 pack (50 chairs > 0 left)
+    competing = HahitantsoaEventDraft.objects.create(
+        customer=customer,
+        event_name="Competing Pack MP07",
+        rental_type="logistics",
+        start_at=start,
+        end_at=end,
+        required_deposit_amount=Decimal("5000.00"),
+    )
+    apply_dossier_package_selections_and_lines(
+        dossier=competing,
+        package_quantities={pack_a.pk: 1},
+        individual_lines_data=[],
+        actor=actor,
+    )
+    recalculate_hahitantsoa_event_draft_totals(event_draft=competing)
+    DocumentInstance.objects.create(
+        hahitantsoa_event_draft=competing,
+        customer=customer,
+        template_key="hahitantsoa.contract.v1",
+        status="generated",
+        pdf_generated_at=now,
+    )
+    mark_hahitantsoa_event_draft_contract_signed(event_draft=competing, actor=actor)
+    with pytest.raises(PaymentLifecycleError):
+        record_confirmed_deposit(
+            actor=actor,
+            payment_method="cash",
+            amount=competing.required_deposit_amount,
+            idempotency_key="mp07-competing-refused",
+            hahitantsoa_event_draft=competing,
+        )
+
+    # Cancel releases the 500-unit reservation block cleanly
     cancelled = cancel_confirmed_reservation_draft(
         reservation_draft=confirmed, actor=actor
     ).reservation_draft
@@ -244,6 +309,136 @@ def test_mp07_shared_quantitative_availability_across_titan_and_hahitantsoa(djan
         [chair], start_at=start, end_at=end, quantitative=True
     )
     assert summary_after[chair.pk]["available_stock"] == 500
+
+
+@pytest.mark.django_db
+def test_mp08_multipack_preparation_outbound_return_and_cancel(
+    django_user_model, settings, tmp_path
+):
+    """MP-08: Multi-pack dossier handles preparation, outbound BL stock issue, and return."""
+    from hashlib import sha256
+
+    from apps.inventory.models import InventoryStockMovement
+    from apps.inventory.services import (
+        create_inventory_return_operation,
+        issue_delivery_note_stock,
+        validate_inventory_return_operation,
+    )
+    from apps.logistics.services import (
+        create_logistics_event,
+        transition_logistics_event_status,
+    )
+
+    settings.MEDIA_ROOT = tmp_path
+    actor = django_user_model.objects.create_user(
+        username="mp08-op", is_staff=True, is_superuser=True
+    )
+    customer = Customer.objects.create(display_name="MP08 Client")
+    chair, table, pack_a, _ = _setup_catalog()
+    now = timezone.now()
+    start, end = now + timedelta(days=14), now + timedelta(days=15)
+
+    draft = ReservationDraft.objects.create(customer=customer, start_at=start, end_at=end)
+    apply_dossier_package_selections_and_lines(
+        dossier=draft,
+        package_quantities={pack_a.pk: 2},  # 100 chairs, 10 tables
+        individual_lines_data=[{"inventory_item": chair, "quantity": 10}],  # +10 = 110 chairs
+        actor=actor,
+    )
+    recalculate_reservation_draft_totals(reservation_draft=draft)
+    DocumentInstance.objects.create(
+        reservation_draft=draft,
+        customer=customer,
+        template_key="titan.material_contract.v1",
+        status="generated",
+        pdf_generated_at=now,
+    )
+    mark_reservation_draft_contract_signed(reservation_draft=draft, actor=actor)
+    deposit = record_confirmed_deposit(
+        actor=actor,
+        payment_method="cash",
+        amount=draft.required_deposit_amount,
+        idempotency_key="mp08-dep",
+        reservation_draft=draft,
+    )
+    confirmed = deposit.reservation_draft
+    confirmed.refresh_from_db()
+    if confirmed.status != "confirmed":
+        confirmed = confirm_reservation_draft(
+            reservation_draft=confirmed, actor=actor
+        ).reservation_draft
+    assert confirmed.status == "confirmed"
+
+    # Preparation & dispatch event
+    prep_event = create_logistics_event(
+        reservation_draft=confirmed,
+        event_type="preparation",
+        actor=actor,
+        scheduled_at=start,
+    )
+    assert prep_event.status == "planned"
+    event = create_logistics_event(
+        reservation_draft=confirmed,
+        event_type="delivery",
+        actor=actor,
+        scheduled_at=start,
+    )
+    event = transition_logistics_event_status(
+        event=event, new_status="dispatched", actor=actor
+    )
+    assert event.status == "dispatched"
+
+    # Delivery note PDF + outbound stock issue (exactly 110 chairs + 10 tables)
+    bl_pdf = b"%PDF-1.7\nmp08-bl\n%%EOF"
+    (tmp_path / "mp08-bl.pdf").write_bytes(bl_pdf)
+    bl_doc = DocumentInstance.objects.create(
+        reservation_draft=confirmed,
+        customer=customer,
+        template_key="titan.delivery_note.v1",
+        document_type="delivery_note",
+        business_scope="titan",
+        status="generated",
+        pdf_generated_at=now,
+        pdf_storage_path="mp08-bl.pdf",
+        pdf_content_checksum=sha256(bl_pdf).hexdigest(),
+    )
+    outbound = issue_delivery_note_stock(
+        document_instance=bl_doc, actor=actor, logistics_event=event
+    )
+    out_by_item = {
+        m.inventory_item_id: (m.quantity if m.direction == "inbound" else -m.quantity)
+        for m in outbound
+    }
+    assert out_by_item == {chair.pk: -110, table.pk: -10}
+
+    # Return operation brings back 110 chairs and 10 tables intact
+    ret = create_inventory_return_operation(
+        actor=actor,
+        reservation_draft=confirmed,
+        logistics_event=event,
+        document_instance=bl_doc,
+        idempotency_key="mp08-ret",
+        lines=[
+            {"inventory_item": chair, "returned_quantity": 110},
+            {"inventory_item": table, "returned_quantity": 10},
+        ],
+    )
+    validated = validate_inventory_return_operation(return_operation=ret, actor=actor)
+    assert validated.return_operation.status == "validated"
+    net_chair = sum(
+        (m.quantity if m.direction == "inbound" else -m.quantity)
+        for m in InventoryStockMovement.objects.filter(
+            reservation_draft=confirmed, inventory_item=chair
+        )
+    )
+    net_table = sum(
+        (m.quantity if m.direction == "inbound" else -m.quantity)
+        for m in InventoryStockMovement.objects.filter(
+            reservation_draft=confirmed, inventory_item=table
+        )
+    )
+    assert net_chair == 0
+    assert net_table == 0
 
 
 @pytest.mark.django_db
@@ -314,6 +509,64 @@ def test_mp09_hahitantsoa_confirm_and_cancel_with_packs_and_bare_rental_guard(dj
         reason="Force majeure annulation test MP-09",
     )
     assert cancelled.status == "cancelled"
+
+
+@pytest.mark.django_db
+def test_mp09_titan_amendment_on_multipack_dossier(django_user_model):
+    """MP-09b: Amendment on a confirmed Titan multi-pack dossier updates availability & totals."""
+    from apps.reservations.amendments import create_reservation_draft_amendment
+
+    actor = django_user_model.objects.create_user(
+        username="mp09b-op", is_staff=True, is_superuser=True
+    )
+    customer = Customer.objects.create(display_name="MP09b Client")
+    chair, table, pack_a, _ = _setup_catalog()
+    now = timezone.now()
+    start, end = now + timedelta(days=16), now + timedelta(days=17)
+
+    draft = ReservationDraft.objects.create(customer=customer, start_at=start, end_at=end)
+    apply_dossier_package_selections_and_lines(
+        dossier=draft,
+        package_quantities={pack_a.pk: 2},  # 100 chairs, 10 tables
+        individual_lines_data=[],
+        actor=actor,
+    )
+    recalculate_reservation_draft_totals(reservation_draft=draft)
+    DocumentInstance.objects.create(
+        reservation_draft=draft,
+        customer=customer,
+        template_key="titan.material_contract.v1",
+        status="generated",
+        pdf_generated_at=now,
+    )
+    mark_reservation_draft_contract_signed(reservation_draft=draft, actor=actor)
+    dep = record_confirmed_deposit(
+        actor=actor,
+        payment_method="cash",
+        amount=draft.required_deposit_amount,
+        idempotency_key="mp09b-dep",
+        reservation_draft=draft,
+    )
+    confirmed = dep.reservation_draft
+    confirmed.refresh_from_db()
+    if confirmed.status != "confirmed":
+        confirmed = confirm_reservation_draft(
+            reservation_draft=confirmed, actor=actor
+        ).reservation_draft
+    assert confirmed.status == "confirmed"
+
+    res = create_reservation_draft_amendment(
+        reservation_draft=confirmed,
+        actor=actor,
+        reason="Ajustement complémentaire multi-packs MP-09",
+        changed_lines=[
+            {"inventory_item": chair, "quantity": 120},
+            {"inventory_item": table, "quantity": 10},
+        ],
+    )
+    assert res.amendment.pk is not None
+    summary = inventory_stock_summaries([chair], start_at=start, end_at=end, quantitative=True)
+    assert summary[chair.pk]["available_stock"] == 380
 
 
 def test_mp10_numeric_overflow_and_signed_pack_mutation_guards():

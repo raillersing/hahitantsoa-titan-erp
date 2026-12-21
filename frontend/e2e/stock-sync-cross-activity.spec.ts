@@ -234,7 +234,9 @@ for (const [id, winner, staleDomain, offset] of [
 
         if (signedDraftUrl && signedDraftId) {
           // Direct PATCH on signed dossier must ALWAYS be refused.
+          const staleCsrf = (await stale.context().cookies()).find(c => c.name === 'csrftoken')?.value ?? '';
           const directPatch = await stale.request.patch(signedDraftUrl, {
+            headers: staleCsrf ? { 'X-CSRFToken': staleCsrf } : undefined,
             data: { lines: [{ inventory_item_id: item!.id, quantity: 300 }] },
           });
           expect(directPatch.status()).toBe(400);
@@ -256,10 +258,13 @@ for (const [id, winner, staleDomain, offset] of [
             const prop = await propResp.json();
 
             // Issue definitive contract PDF and verify SHA-256 bytes.
+            // Real WeasyPrint PDF rendering for Hahitantsoa can exceed the 10s UI action timeout.
             const [issueResp] = await Promise.all([
-              stale.waitForResponse(r =>
-                r.request().method() === 'POST'
-                && r.url().endsWith(`/preconfirmation/${staleDomain}/${signedDraftId}/${prop.id}/issue/`),
+              stale.waitForResponse(
+                r =>
+                  r.request().method() === 'POST'
+                  && r.url().endsWith(`/preconfirmation/${staleDomain}/${signedDraftId}/${prop.id}/issue/`),
+                { timeout: 60_000 },
               ),
               stale.getByRole('button', { name: 'Émettre le contrat définitif' }).click(),
             ]);
@@ -273,15 +278,94 @@ for (const [id, winner, staleDomain, offset] of [
             expect(pdfBytes.subarray(0, 5).toString()).toBe('%PDF-');
             expect(createHash('sha256').update(pdfBytes).digest('hex')).toBe(issued.issuance.pdf_sha256);
 
-            // Signature must now be collected through TitanSign (no bypass).
+            // Snapshot previous signed contract PDF checksum before signing revision.
+            const prevDocId = prop.previous_document_id;
+            const prevDocMeta = await (await stale.request.get(`/api/v1/documents/instances/${prevDocId}/`)).json();
+            const prevDocChecksum = prevDocMeta.pdf_content_checksum;
+
+            // Create TitanSign request and complete real native dual-party signing.
             const tsBtn = stale.getByRole('button', { name: 'Créer la demande TitanSign' });
-            if (await tsBtn.isVisible({ timeout: 3_000 }).catch(() => false)) {
-              const [tsResp] = await Promise.all([
-                stale.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/titansign-request/')),
-                tsBtn.click(),
-              ]);
-              expect(tsResp.status()).toBe(201);
+            await expect(tsBtn).toBeVisible({ timeout: 10_000 });
+            const [tsResp] = await Promise.all([
+              stale.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/titansign-request/')),
+              tsBtn.click(),
+            ]);
+            expect(tsResp.status()).toBe(201);
+
+            const drawStroke = async (canvas: import('@playwright/test').Locator) => {
+              const box = await canvas.boundingBox();
+              expect(box).not.toBeNull();
+              await stale.mouse.move(box!.x + 30, box!.y + 30);
+              await stale.mouse.down();
+              await stale.mouse.move(box!.x + 120, box!.y + 60, { steps: 6 });
+              await stale.mouse.move(box!.x + 180, box!.y + 40, { steps: 6 });
+              await stale.mouse.up();
+            };
+
+            // Operator native visual capture
+            await stale.getByRole('button', { name: 'Démarrer la capture visuelle interne' }).click();
+            const opBox = stale.getByTestId('titansign-operator-capture-box');
+            await expect(opBox).toBeVisible({ timeout: 10_000 });
+            await opBox.locator('input[type="checkbox"]').check();
+            await drawStroke(opBox.getByLabel('Zone de signature interne'));
+            await opBox.getByRole('button', { name: 'Soumettre la capture interne' }).click();
+
+            // Client native visual capture (bounded counter dialog)
+            const clientSetup = stale.getByTestId('titansign-client-counter-setup');
+            await expect(clientSetup).toBeVisible({ timeout: 15_000 });
+            await clientSetup.getByLabel('Nom du signataire client').fill('Client E2E Signataire');
+            await clientSetup.getByRole('button', { name: 'Ouvrir la signature client au poste' }).click();
+            const clientDialog = stale.getByTestId('titansign-client-bounded-dialog');
+            await expect(clientDialog).toBeVisible({ timeout: 10_000 });
+            await clientDialog.locator('input[type="checkbox"]').check();
+            await drawStroke(clientDialog.getByLabel('Zone de signature client interne'));
+            await clientDialog.getByRole('button', { name: 'Valider la signature client et finaliser' }).click();
+
+            // Manual finalize if exposed
+            const finBtn = stale.getByRole('button', { name: 'Finaliser la signature interne' });
+            if (await finBtn.isVisible({ timeout: 3_000 }).catch(() => false)) {
+              await finBtn.click();
             }
+
+            // Refresh revision status and verify ERP-SYNC applied the revision
+            const refreshBtn = stale.getByRole('button', { name: 'Actualiser le statut' });
+            await expect.poll(async () => {
+              if (await refreshBtn.isVisible().catch(() => false)) await refreshBtn.click();
+              const revJson = await (await stale.request.get(
+                `/api/v1/documents/preconfirmation/${staleDomain}/${signedDraftId}/`,
+              )).json();
+              return revJson.proposals.find((p: { id: string }) => p.id === prop.id)?.state;
+            }, { timeout: 25_000 }).toBe('applied');
+
+            // Verify live dossier updated to 300 and previous signed PDF preserved untouched
+            const updatedDossier = await (await stale.request.get(signedDraftUrl)).json();
+            expect(updatedDossier.status).toBe('draft');
+            expect(updatedDossier.lines).toEqual(expect.arrayContaining([
+              expect.objectContaining({ inventory_item_id: item!.id, quantity: 300 }),
+            ]));
+            const prevBytes = await (await stale.request.get(`/api/v1/documents/instances/${prevDocId}/pdf/`)).body();
+            expect(createHash('sha256').update(prevBytes).digest('hex')).toBe(prevDocChecksum);
+
+            // Reopen deposit payment and confirm for the revised 300 units
+            const titanStale = staleDomain === 'titan';
+            const revisedDeposit = String(updatedDossier.required_deposit_amount);
+            await stale.getByRole('spinbutton', {
+              name: titanStale ? "Montant de l'acompte" : 'Montant du versement contractuel (Ar)',
+              exact: true,
+            }).fill(revisedDeposit);
+            const reopenedPaid = await submit(
+              stale,
+              titanStale ? "Enregistrer et confirmer l'acompte" : 'Enregistrer et confirmer le versement',
+              /\/payments\/deposits\/record\/$/,
+            );
+            await assertConfirmed(stale, reopenedPaid, signedDraftUrl);
+
+            // Confirm zero remaining stock on the shared pool
+            await open(page, winner, date, 0);
+            const finalPayments = await (await stale.request.get(
+              `/api/v1/payments/?${staleDomain === 'titan' ? 'reservation_draft_id' : 'hahitantsoa_event_draft_id'}=${signedDraftId}`,
+            )).json();
+            expect(finalPayments.length).toBe(1);
           } else {
             // Flag OFF guard verified: direct PATCH refused and zero side effects.
             expect(await directPatch.json()).toBeTruthy();

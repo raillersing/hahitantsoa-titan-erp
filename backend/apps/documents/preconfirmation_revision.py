@@ -425,10 +425,15 @@ def issue_preconfirmation_revision(*, scope, dossier_id, proposal_id, actor):
             "Les conditions tarifaires ont évolué depuis la proposition. Remplacez-la."
         )
 
-    validity_days = 8
-    if previous_document.proforma_validity_days:
-        validity_days = max(8, min(int(previous_document.proforma_validity_days), 90))
     now = timezone.now()
+    if previous_document.proforma_validity_days:
+        validity_days = max(1, min(int(previous_document.proforma_validity_days), 90))
+    elif scope == "hahitantsoa":
+        from apps.hahitantsoa.commercial_terms import get_hahitantsoa_commercial_terms
+
+        validity_days = max(1, int(get_hahitantsoa_commercial_terms().contract_validity_days or 7))
+    else:
+        validity_days = 7
     prev_ref = previous_document.document_reference or previous_document.pk
     note_text = (
         f"Révision préconfirmation remplaçant le contrat {prev_ref}. Motif : {proposal.reason}"

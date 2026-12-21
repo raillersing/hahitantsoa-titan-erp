@@ -31,7 +31,7 @@ from __future__ import annotations
 import io
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from hashlib import sha256
 from hmac import compare_digest
@@ -1277,6 +1277,21 @@ class DjangoCommercialSignatureGateway:
                 revision_id=canonical_rev.revision_id,
             )
 
+            effective_policies = self._policies
+            if doc.valid_until is not None:
+                key = (self._tenant_id, activity, policy_key)
+                base_policy = self._policies.get(key)
+                if base_policy is not None:
+                    delta = doc.valid_until.astimezone(UTC) - timezone.now().astimezone(UTC)
+                    remaining_seconds = int(delta.total_seconds())
+                    if remaining_seconds < 1:
+                        raise SignatureLifecycleError("signature_revision_obsolete")
+                    if remaining_seconds < base_policy.ttl_seconds:
+                        effective_policies = {
+                            **self._policies,
+                            key: replace(base_policy, ttl_seconds=remaining_seconds),
+                        }
+
             req = issue_erp_request(
                 actor_id=actor_pk,
                 target=core_target,
@@ -1288,7 +1303,7 @@ class DjangoCommercialSignatureGateway:
                     participants=participants,
                     available_methods=self._available_methods,
                 ),
-                policies=self._policies,
+                policies=effective_policies,
                 using=self._using,
             )
             if doc.valid_until is not None and req.expires_at > doc.valid_until:
