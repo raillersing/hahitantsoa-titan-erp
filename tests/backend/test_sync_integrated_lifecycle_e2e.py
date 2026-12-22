@@ -1456,3 +1456,231 @@ def test_real_integrated_f05_closeout_coherence_rejects_divergences_then_closes(
     else:
         res = closeout_hahitantsoa_event_draft(event_draft=draft, actor=actor)
     assert res.closeout_status == "closed"
+
+
+@pytest.mark.parametrize("scope", ["titan", "hahitantsoa"])
+def test_signed_unconfirmed_dossier_allows_versioned_amendment_before_deposit(
+    scope, tmp_path, monkeypatch, settings, django_user_model
+):
+    """INV-006 + DEC-009: signed drafts are immutable yet amendable via V2 before confirmation."""
+    from apps.hahitantsoa.services import (
+        apply_hahitantsoa_event_draft_amendment_request,
+        get_hahitantsoa_event_draft_amendment_preflight,
+    )
+    from apps.inventory.models import InventoryAvailability
+    from apps.reservations.confirmation import ReservationLifecycleStateError
+
+    actor = django_user_model.objects.create_user(
+        username=f"inv006-op-{scope}-{uuid4().hex[:5]}", is_staff=True
+    )
+    reviewer = django_user_model.objects.create_user(
+        username=f"inv006-rev-{scope}-{uuid4().hex[:5]}", is_staff=True
+    )
+    storage = FileSystemStorage(location=str(tmp_path))
+    monkeypatch.setattr("apps.documents.runtime.default_storage", storage)
+    monkeypatch.setattr("django.core.files.storage.default_storage", storage)
+    if find_spec("weasyprint") is not None:
+        settings.DOCUMENT_PDF_GENERATOR_CLASS = "apps.documents.pdf.WeasyPrintPDFGenerator"
+    else:
+        settings.DOCUMENT_PDF_GENERATOR_CLASS = f"{__name__}._DeterministicTestPDFGenerator"
+
+    customer = Customer.objects.create(
+        display_name=f"INV006 Client {scope}",
+        email=f"inv006-{scope}@example.test",
+        created_by=actor,
+    )
+    chairs = InventoryItem.objects.create(
+        name=f"Chaise-INV006-{scope}-{uuid4().hex[:4]}",
+        code=f"CI-{uuid4().hex[:6].upper()}",
+        kind="material",
+        reported_inventory_quantity=500,
+        rental_price=Decimal("50000.00"),
+        is_active=True,
+        created_by=actor,
+        updated_by=actor,
+    )
+    base_day = (timezone.localtime(timezone.now()) + timedelta(days=6)).replace(
+        hour=10, minute=0, second=0, microsecond=0
+    )
+    while base_day.weekday() == 6:
+        base_day += timedelta(days=1)
+    start = base_day
+    end = base_day + timedelta(hours=6)
+
+    if scope == "titan":
+        draft = ReservationDraft.objects.create(
+            customer=customer,
+            start_at=start,
+            end_at=end,
+            subtotal_amount=Decimal("500000.00"),
+            total_amount=Decimal("500000.00"),
+            required_deposit_amount=Decimal("125000.00"),
+            created_by=actor,
+        )
+        ReservationDraftLine.objects.create(
+            reservation_draft=draft,
+            inventory_item=chairs,
+            quantity=10,
+            unit_rental_price=Decimal("50000.00"),
+            created_by=actor,
+        )
+        owner = {"reservation_draft": draft}
+        block_filter = {"reservation_draft": draft, "is_deleted": False}
+    else:
+        draft = HahitantsoaEventDraft.objects.create(
+            customer=customer,
+            event_name=f"Hahitantsoa INV006 {uuid4().hex[:4]}",
+            rental_type="logistics",
+            space_rental_amount=Decimal("1500000.00"),
+            logistics_amount=Decimal("500000.00"),
+            total_amount=Decimal("2000000.00"),
+            required_deposit_amount=Decimal("1500000.00"),
+            start_at=start,
+            end_at=end,
+            created_by=actor,
+        )
+        HahitantsoaEventDraftLine.objects.create(
+            event_draft=draft,
+            inventory_item=chairs,
+            quantity=10,
+            unit_rental_price=Decimal("50000.00"),
+            created_by=actor,
+        )
+        owner = {"hahitantsoa_event_draft": draft}
+        block_filter = {"hahitantsoa_event_draft": draft, "is_deleted": False}
+
+    # V1 signed contract via official paper scan flow; NO deposit yet
+    v1_proposal = prepare_initial_contract_proposal(scope=scope, dossier_id=draft.pk, actor=actor)
+    v1_review = _upload_and_approve_scan(
+        scope=scope,
+        draft=draft,
+        owner=owner,
+        proposal=v1_proposal,
+        actor=actor,
+        reviewer=reviewer,
+        label="inv006-v1",
+    )
+    v1_receipt = apply_initial_approved_paper_contract(
+        scope=scope,
+        dossier_id=draft.pk,
+        proposal_id=v1_proposal.pk,
+        review_id=v1_review.pk,
+        operation_id=uuid4(),
+        actor=actor,
+    )
+    draft.refresh_from_db()
+    assert draft.status == "draft"
+    assert draft.contract_signed_at is not None
+    assert draft.confirmed_at is None
+    assert InventoryAvailability.objects.filter(**block_filter).count() == 0
+    from apps.documents.contract_revision_proposals import read_proposal_chain
+
+    v1_chain = read_proposal_chain(scope=scope, dossier_id=draft.pk, proposal=v1_receipt.proposal)
+    v1_doc_id = v1_chain[-1]["content"]["artifacts"]["identity"]["document_id"]
+    v1_doc = draft.document_instances.get(pk=v1_doc_id)
+    v1_checksum = v1_doc.pdf_content_checksum
+
+    # Corrective amendment stays forbidden before confirmation; standard versioned amendment works
+    if scope == "titan":
+        v2_req = {
+            "reason": "Ajustement avant encaissement",
+            "notes": "Réduction 10 -> 8 chaises avant acompte",
+            "lines": [{"inventory_item_id": str(chairs.pk), "quantity": 8, "notes": ""}],
+        }
+        with pytest.raises(ValueError, match="not eligible"):
+            prepare_titan_corrective_amendment(dossier_id=draft.pk, request=v2_req, actor=actor)
+        v2_proposal = prepare_titan_signed_amendment(
+            dossier_id=draft.pk, request=v2_req, actor=actor
+        )
+    else:
+        std_pf = get_hahitantsoa_event_draft_amendment_preflight(
+            event_draft=draft, corrective=False
+        )
+        corr_pf = get_hahitantsoa_event_draft_amendment_preflight(
+            event_draft=draft, corrective=True
+        )
+        assert std_pf.can_amend is True
+        assert std_pf.blockers == ()
+        assert corr_pf.can_amend is False
+        assert corr_pf.blockers == ("draft_not_confirmed_for_amendment",)
+
+        v2_req_obj = _prepare_hahitantsoa_request(
+            draft=draft,
+            actor=actor,
+            reason="Ajustement avant versement",
+            lines=[(chairs, 8)],
+            corrective=False,
+        )
+        # Legacy unversioned apply remains forbidden on versioned signed drafts
+        with pytest.raises(ReservationLifecycleStateError) as legacy_exc:
+            apply_hahitantsoa_event_draft_amendment_request(
+                event_draft=draft, amendment_request=v2_req_obj, actor=actor
+            )
+        assert legacy_exc.value.code == "signed_amendment_required"
+        with pytest.raises(ValueError, match="not eligible"):
+            prepare_hahitantsoa_corrective_amendment(
+                dossier_id=draft.pk, request_id=v2_req_obj.pk, actor=actor
+            )
+        v2_proposal = prepare_hahitantsoa_signed_amendment(
+            dossier_id=draft.pk, request_id=v2_req_obj.pk, actor=actor
+        )
+
+    v2_review = _upload_and_approve_scan(
+        scope=scope,
+        draft=draft,
+        owner=owner,
+        proposal=v2_proposal,
+        actor=actor,
+        reviewer=reviewer,
+        label="inv006-v2",
+    )
+    if scope == "titan":
+        v2_receipt = apply_titan_approved_amendment(
+            dossier_id=draft.pk,
+            proposal_id=v2_proposal.pk,
+            review_id=v2_review.pk,
+            operation_id=uuid4(),
+            actor=actor,
+        )
+    else:
+        v2_receipt = apply_hahitantsoa_approved_amendment(
+            dossier_id=draft.pk,
+            proposal_id=v2_proposal.pk,
+            review_id=v2_review.pk,
+            operation_id=uuid4(),
+            actor=actor,
+        )
+
+    assert v2_receipt.revision_number == 2
+    draft.refresh_from_db()
+    assert draft.status == "draft"
+    assert draft.confirmed_at is None
+    assert draft.required_deposit_received_at is None
+    assert InventoryAvailability.objects.filter(**block_filter).count() == 0
+    assert draft.lines.get(inventory_item=chairs, is_deleted=False).quantity == 8
+    v1_doc.refresh_from_db()
+    assert v1_doc.pdf_content_checksum == v1_checksum
+
+    expected_total = Decimal("400000.00") if scope == "titan" else Decimal("1900000.00")
+    expected_deposit = Decimal("100000.00") if scope == "titan" else Decimal("1500000.00")
+    assert draft.total_amount == expected_total
+    assert draft.required_deposit_amount == expected_deposit
+
+    # DEC-009: deposit after V2 amendment triggers confirmation and availability block
+    record_confirmed_deposit(
+        actor=actor,
+        payment_method=PaymentMethod.CASH,
+        amount=expected_deposit,
+        idempotency_key=f"inv006-dep-{draft.pk}",
+        payment_kind=PaymentKind.DEPOSIT,
+        **owner,
+    )
+    draft.refresh_from_db()
+    if draft.status != "confirmed":
+        if scope == "titan":
+            confirm_reservation_draft(reservation_draft=draft, actor=actor)
+        else:
+            confirm_hahitantsoa_event_draft(event_draft=draft, actor=actor)
+        draft.refresh_from_db()
+    assert draft.status == "confirmed"
+    assert InventoryAvailability.objects.filter(**block_filter).count() == 1

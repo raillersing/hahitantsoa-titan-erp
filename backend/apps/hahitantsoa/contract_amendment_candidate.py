@@ -53,20 +53,26 @@ def _has_post_execution_state(draft) -> bool:
 def plan_hahitantsoa_amendment(*, draft, request_id, corrective: bool = False):
     if (
         draft.is_deleted
-        or draft.status != "confirmed"
-        or draft.confirmed_at is None
         or draft.contract_signed_at is None
         or draft.contract_signed_by_id is None
         or HahitantsoaEventCloseout.objects.filter(event_draft=draft).exists()
     ):
         raise ValueError("Event dossier is not eligible for a signed amendment.")
     if corrective:
-        if not _has_post_execution_state(draft):
+        if (
+            draft.status != "confirmed"
+            or draft.confirmed_at is None
+            or not _has_post_execution_state(draft)
+        ):
             raise ValueError("Event dossier is not eligible for a corrective signed amendment.")
         if timezone.localdate() > timezone.localtime(draft.end_at).date():
             raise ValueError("Corrective amendment deadline passed.")
     else:
-        if _has_post_execution_state(draft):
+        if (
+            draft.status not in {"draft", "confirmed"}
+            or (draft.status == "confirmed" and draft.confirmed_at is None)
+            or _has_post_execution_state(draft)
+        ):
             raise ValueError("Event dossier is not eligible for a signed amendment.")
         if timezone.localdate() > timezone.localtime(draft.start_at).date():
             raise ValueError("Amendment deadline passed.")

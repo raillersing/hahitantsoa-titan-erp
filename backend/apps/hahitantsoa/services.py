@@ -239,6 +239,12 @@ def apply_hahitantsoa_event_draft_amendment_request(
                 "Un avenant versionné doit être proposé et signé avant application.",
                 code="signed_amendment_required",
             )
+        if not _is_confirmed(event_draft=locked_event_draft):
+            raise ReservationLifecycleStateError(
+                "Hahitantsoa event draft amendment application preflight failed: "
+                "draft_not_confirmed_for_amendment",
+                code="draft_not_confirmed_for_amendment",
+            )
         if locked_request.changed_start_at is not None or locked_request.changed_end_at is not None:
             raise ReservationLifecycleStateError(
                 "Les dates du dossier ne peuvent pas être modifiées par avenant.",
@@ -937,7 +943,13 @@ def get_hahitantsoa_event_draft_amendment_preflight(
     active_line_count = len(_active_hahitantsoa_event_draft_lines(event_draft=event_draft))
     blockers: list[str] = []
 
-    if not _is_confirmed(event_draft=event_draft):
+    signed_versioned_draft = (
+        not corrective
+        and event_draft.status == "draft"
+        and _is_contract_signed(event_draft=event_draft)
+        and event_draft.contract_revision_proposals.exists()
+    )
+    if not _is_confirmed(event_draft=event_draft) and not signed_versioned_draft:
         blockers.append("draft_not_confirmed_for_amendment")
     else:
         from apps.hahitantsoa.closeout import is_hahitantsoa_event_closed

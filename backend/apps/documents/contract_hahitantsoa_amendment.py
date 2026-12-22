@@ -191,13 +191,14 @@ def apply_hahitantsoa_verified_amendment(
     draft.updated_by = actor
     draft.full_clean()
     draft.save(update_fields=[*APPLICATION_FIELDS, "updated_by", "updated_at"])
-    _replace_hahitantsoa_availability_blocks(
-        event_draft=draft,
-        lines=candidate.lines,
-        start_at=draft.start_at,
-        end_at=draft.end_at,
-        actor=actor,
-    )
+    if draft.status == "confirmed":
+        _replace_hahitantsoa_availability_blocks(
+            event_draft=draft,
+            lines=candidate.lines,
+            start_at=draft.start_at,
+            end_at=draft.end_at,
+            actor=actor,
+        )
     request = HahitantsoaEventDraftAmendmentRequest.objects.select_for_update().get(
         pk=request_data["request_id"], event_draft=draft
     )

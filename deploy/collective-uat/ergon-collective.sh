@@ -504,6 +504,10 @@ cmd_toggle_titansign() {
 
 # COL-F01: Quiesced consistent backup window (app writers stopped with guaranteed restart trap)
 # + encrypted secrets/keyring/certs archive (AES-256-CBC PBKDF2).
+_BACKUP_WAS_RUNNING="0"
+_BACKUP_STAGE_SEC=""
+_BACKUP_RESUMED="0"
+
 cmd_backup() {
   require_tools
   load_env_safely
@@ -511,7 +515,10 @@ cmd_backup() {
   mkdir -m 700 -p "$BACKUPS_ROOT"
   chmod 700 "$BACKUPS_ROOT"
 
-  local ts bdir was_running="0" stage_sec="" backend_cid edge_cid served_sha edge_sha
+  _BACKUP_WAS_RUNNING="0"
+  _BACKUP_STAGE_SEC=""
+  _BACKUP_RESUMED="0"
+  local ts bdir backend_cid edge_cid served_sha edge_sha
   ts="$(date -u +%Y%m%dT%H%M%SZ)-$(openssl rand -hex 3)"
   bdir="$BACKUPS_ROOT/collective-backup-$ts"
   if [ -e "$bdir" ] || [ -L "$bdir" ]; then
@@ -530,26 +537,32 @@ cmd_backup() {
     exit 1
   fi
   if [ -n "$(dc ps -q --status running backend 2>/dev/null || true)" ]; then
-    was_running="1"
+    _BACKUP_WAS_RUNNING="1"
   fi
 
   resume_writers() {
-    if [ "$was_running" = "1" ]; then
+    if [ "${_BACKUP_WAS_RUNNING:-0}" = "1" ] && [ "${_BACKUP_RESUMED:-0}" = "0" ]; then
+      _BACKUP_RESUMED="1"
       echo "[quiesce] Redémarrage garanti des services applicatifs (backend, edge)..."
       dc up -d --no-build --no-recreate --wait backend edge
     fi
   }
   cleanup_backup() {
     local status=$?
-    if [ -n "$stage_sec" ]; then rm -rf -- "$stage_sec"; fi
-    resume_writers || status=1
+    if [ -n "${_BACKUP_STAGE_SEC:-}" ]; then
+      rm -rf -- "${_BACKUP_STAGE_SEC}"
+      _BACKUP_STAGE_SEC=""
+    fi
+    if ! resume_writers; then
+      status=1
+    fi
     exit "$status"
   }
   trap cleanup_backup EXIT
 
   local quiesced_at resumed_at
   quiesced_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  if [ "$was_running" = "1" ]; then
+  if [ "${_BACKUP_WAS_RUNNING:-0}" = "1" ]; then
     echo "[1/5] Mise en quiescence des écrivains applicatifs (arrêt temporaire edge, backend — db/redis actifs)..."
     dc stop edge backend >/dev/null
   else
@@ -605,29 +618,29 @@ SELECT k, v FROM counts ORDER BY k;
   fi
 
   echo "[4/5] Chiffrement protégé des secrets, clés versionnées, références tenant et certificats de test..."
-  stage_sec="$(mktemp -d "$CONFIG_DIR/.backup-sec-XXXXXX")"
-  chmod 700 "$stage_sec"
-  cp -p "$ENV_FILE" "$stage_sec/collective.env"
-  chmod 600 "$stage_sec/collective.env"
+  _BACKUP_STAGE_SEC="$(mktemp -d "$CONFIG_DIR/.backup-sec-XXXXXX")"
+  chmod 700 "$_BACKUP_STAGE_SEC"
+  cp -p "$ENV_FILE" "$_BACKUP_STAGE_SEC/collective.env"
+  chmod 600 "$_BACKUP_STAGE_SEC/collective.env"
   for opt in credentials.txt seeded.marker; do
     if [ -f "$CONFIG_DIR/$opt" ] && [ ! -L "$CONFIG_DIR/$opt" ]; then
-      cp -p "$CONFIG_DIR/$opt" "$stage_sec/$opt"
-      chmod 600 "$stage_sec/$opt"
+      cp -p "$CONFIG_DIR/$opt" "$_BACKUP_STAGE_SEC/$opt"
+      chmod 600 "$_BACKUP_STAGE_SEC/$opt"
     fi
   done
   if [ -d "$CERTS_DIR" ] && [ ! -L "$CERTS_DIR" ]; then
-    cp -a "$CERTS_DIR" "$stage_sec/certs"
+    cp -a "$CERTS_DIR" "$_BACKUP_STAGE_SEC/certs"
   fi
-  docker cp "$edge_cid:/data/caddy/pki/authorities/local" "$stage_sec/caddy-local-ca"
-  test -s "$stage_sec/caddy-local-ca/root.crt"
-  test -s "$stage_sec/caddy-local-ca/root.key"
-  openssl verify -CAfile "$stage_sec/caddy-local-ca/root.crt" "$stage_sec/caddy-local-ca/intermediate.crt" >/dev/null
+  docker cp "$edge_cid:/data/caddy/pki/authorities/local" "$_BACKUP_STAGE_SEC/caddy-local-ca"
+  test -s "$_BACKUP_STAGE_SEC/caddy-local-ca/root.crt"
+  test -s "$_BACKUP_STAGE_SEC/caddy-local-ca/root.key"
+  openssl verify -CAfile "$_BACKUP_STAGE_SEC/caddy-local-ca/root.crt" "$_BACKUP_STAGE_SEC/caddy-local-ca/intermediate.crt" >/dev/null
   local secrets_sha
-  secrets_sha="$(sha256sum "$stage_sec/collective.env" | awk '{print $1}')"
-  tar -C "$stage_sec" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass "file:$BACKUP_KEY_FILE" -out "$bdir/secrets.tar.enc"
+  secrets_sha="$(sha256sum "$_BACKUP_STAGE_SEC/collective.env" | awk '{print $1}')"
+  tar -C "$_BACKUP_STAGE_SEC" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass "file:$BACKUP_KEY_FILE" -out "$bdir/secrets.tar.enc"
   chmod 600 "$bdir/secrets.tar.enc"
-  rm -rf "$stage_sec"
-  stage_sec=""
+  rm -rf "$_BACKUP_STAGE_SEC"
+  _BACKUP_STAGE_SEC=""
 
   local media_count
   media_count="$(wc -l <"$bdir/media.sha256" | tr -d ' ')"
