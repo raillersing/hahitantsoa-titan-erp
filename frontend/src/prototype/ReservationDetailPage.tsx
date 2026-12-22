@@ -1809,9 +1809,11 @@ export default function ReservationDetailPage({
                   className="flex items-center gap-2 rounded-xl bg-amber-600 px-4 py-2.5 font-bold text-white shadow-sm hover:bg-amber-700 text-xs transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <i className="fa-solid fa-money-bill-transfer" aria-hidden="true"></i>
-                  {confirmedDepositAmount >= requiredDepositAmount
+                  {requiredDepositAmount > 0 && confirmedDepositAmount >= requiredDepositAmount
                     ? "Encaisser un versement"
-                    : `Encaisser l'acompte (25% = ${formatMoney(depositShortfall > 0 ? depositShortfall : requiredDepositAmount)})`}
+                    : requiredDepositAmount > 0
+                    ? `Encaisser l'acompte (25% = ${formatMoney(depositShortfall > 0 ? depositShortfall : requiredDepositAmount)})`
+                    : "Encaisser l'acompte"}
                 </button>
               )}
             </div>
@@ -1828,21 +1830,21 @@ export default function ReservationDetailPage({
               <span className="text-[10px] font-bold text-slate-500 uppercase block">Acompte Réglé à ce jour</span>
               <span className="text-base font-black text-emerald-700 dark:text-emerald-300">{formatMoney(confirmedDepositAmount)}</span>
               <span className="text-[10px] text-emerald-600 block mt-0.5">
-                {requiredDepositAmount > 0 ? `${Math.min(100, Math.round((confirmedDepositAmount / requiredDepositAmount) * 100))}% de l'acompte couvert` : "—"}
+                {requiredDepositAmount > 0 ? `${Math.min(100, Math.round((confirmedDepositAmount / requiredDepositAmount) * 100))}% de l'acompte couvert` : "Montant requis non déterminé"}
               </span>
             </div>
             <div className="rounded-2xl bg-white/90 dark:bg-slate-900/70 p-3.5 border border-amber-200 dark:border-amber-800 shadow-2xs">
               <span className="text-[10px] font-bold text-slate-500 uppercase block">Manquant pour Confirmer</span>
-              <span className={`text-base font-black ${depositShortfall > 0 ? "text-rose-600 dark:text-rose-400" : "text-emerald-600 dark:text-emerald-400"}`}>
-                {depositShortfall > 0 ? formatMoney(depositShortfall) : "Seuil atteint (100%)"}
+              <span className={`text-base font-black ${requiredDepositAmount <= 0 ? "text-slate-600 dark:text-slate-300" : depositShortfall > 0 ? "text-rose-600 dark:text-rose-400" : "text-emerald-600 dark:text-emerald-400"}`}>
+                {requiredDepositAmount <= 0 ? "Montant non déterminé" : depositShortfall > 0 ? formatMoney(depositShortfall) : "Seuil atteint (100%)"}
               </span>
-              <span className="text-[10px] text-slate-400 block mt-0.5">{depositShortfall > 0 ? "Reste à encaisser" : "Prêt pour confirmation"}</span>
+              <span className="text-[10px] text-slate-400 block mt-0.5">{requiredDepositAmount <= 0 ? "Ajoutez des articles chiffrés" : depositShortfall > 0 ? "Reste à encaisser" : "Prêt pour confirmation"}</span>
             </div>
             <div className="rounded-2xl bg-white/90 dark:bg-slate-900/70 p-3.5 border border-amber-200 dark:border-amber-800 shadow-2xs">
               <span className="text-[10px] font-bold text-slate-500 uppercase block">Caution Séquestre (Article 7)</span>
               <span className="text-base font-black text-slate-800 dark:text-slate-100">{formatMoney(cautionAmount)}</span>
               <span className="text-[10px] text-amber-700 dark:text-amber-300 block mt-0.5">
-                {cautionPaidAmount >= cautionAmount ? "✓ Séquestrée" : "Exigible à J-5 (hors devis)"}
+                {cautionAmount <= 0 ? "Non déterminée" : cautionPaidAmount >= cautionAmount ? "✓ Séquestrée" : "Exigible à J-5 (hors devis)"}
               </span>
             </div>
           </div>
@@ -1858,9 +1860,9 @@ export default function ReservationDetailPage({
                 <i className={`fa-solid ${draft.contract_signed_at ? "fa-circle-check text-emerald-600" : "fa-circle-xmark text-slate-500"}`} aria-hidden="true"></i>
                 2. Contrat signé ({draft.contract_signed_at ? "Signé" : "En attente"})
               </span>
-              <span className={`flex items-center gap-1.5 font-bold ${confirmedDepositAmount >= requiredDepositAmount ? "text-emerald-800 dark:text-emerald-200" : "text-amber-900 dark:text-amber-100"}`}>
-                <i className={`fa-solid ${confirmedDepositAmount >= requiredDepositAmount ? "fa-circle-check text-emerald-600" : "fa-circle-xmark text-amber-500"}`} aria-hidden="true"></i>
-                3. Acompte de 25% ({confirmedDepositAmount >= requiredDepositAmount ? "Reçu" : "En attente"})
+              <span className={`flex items-center gap-1.5 font-bold ${requiredDepositAmount > 0 && confirmedDepositAmount >= requiredDepositAmount ? "text-emerald-800 dark:text-emerald-200" : "text-amber-900 dark:text-amber-100"}`}>
+                <i className={`fa-solid ${requiredDepositAmount > 0 && confirmedDepositAmount >= requiredDepositAmount ? "fa-circle-check text-emerald-600" : "fa-circle-xmark text-amber-500"}`} aria-hidden="true"></i>
+                3. Acompte de 25% ({requiredDepositAmount <= 0 ? "Non déterminé" : confirmedDepositAmount >= requiredDepositAmount ? "Reçu" : "En attente"})
               </span>
             </div>
 
@@ -2171,17 +2173,21 @@ export default function ReservationDetailPage({
                   </p>
                 </div>
                 <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wide border ${
-                  cautionPaidAmount >= cautionAmount
+                  cautionAmount > 0 && cautionPaidAmount >= cautionAmount
                     ? "bg-emerald-100 text-emerald-800 border-emerald-300"
                     : cautionPaidAmount > 0
                       ? "bg-amber-100 text-amber-800 border-amber-300"
-                      : "bg-rose-100 text-rose-800 border-rose-300"
+                      : cautionAmount <= 0
+                        ? "bg-slate-100 text-slate-700 border-slate-300"
+                        : "bg-rose-100 text-rose-800 border-rose-300"
                 }`}>
-                  {cautionPaidAmount >= cautionAmount
-                    ? "✓ Caution Versée & Séquestrée"
-                    : cautionPaidAmount > 0
-                      ? "Partiellement versée"
-                      : "⚠️ Caution non versée (En attente)"}
+                  {cautionAmount <= 0
+                    ? "Caution non déterminée"
+                    : cautionPaidAmount >= cautionAmount
+                      ? "✓ Caution Versée & Séquestrée"
+                      : cautionPaidAmount > 0
+                        ? "Partiellement versée"
+                        : "⚠️ Caution non versée (En attente)"}
                 </span>
               </div>
 
@@ -2234,9 +2240,11 @@ export default function ReservationDetailPage({
                       className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] shadow-2xs transition cursor-pointer"
                     >
                       <i className="fa-solid fa-shield-halved mr-1"></i>
-                      {cautionPaidAmount >= cautionAmount
+                      {cautionAmount > 0 && cautionPaidAmount >= cautionAmount
                         ? "Encaisser complément caution"
-                        : `+ Encaisser Caution (${formatMoney(Math.max(0, cautionAmount - cautionPaidAmount))})`}
+                        : cautionAmount > 0
+                        ? `+ Encaisser Caution (${formatMoney(Math.max(0, cautionAmount - cautionPaidAmount))})`
+                        : "+ Encaisser Caution"}
                     </button>
                   )}
                 </div>
