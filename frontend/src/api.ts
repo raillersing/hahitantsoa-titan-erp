@@ -2346,6 +2346,9 @@ function buildAuditQuery(params?: AuditEventQueryParams): string {
   if (params.actor_id) qs.set("actor_id", params.actor_id);
   if (params.created_after) qs.set("created_after", params.created_after);
   if (params.created_before) qs.set("created_before", params.created_before);
+  if (params.search) qs.set("search", params.search);
+  if (params.page) qs.set("page", String(params.page));
+  if (params.page_size) qs.set("page_size", String(params.page_size));
   const qsStr = qs.toString();
   return qsStr ? `?${qsStr}` : "";
 }
@@ -2355,6 +2358,16 @@ export function getAuditEvents(
   signal?: AbortSignal,
 ): Promise<AuditEvent[]> {
   return getAuthenticatedJson(`/api/v1/audit/events/${buildAuditQuery(params)}`, signal);
+}
+
+export function getAuditEventsPage(
+  params: AuditEventQueryParams,
+  signal?: AbortSignal,
+): Promise<import("./types").AuditEventPage> {
+  return getAuthenticatedJson(
+    `/api/v1/audit/events/${buildAuditQuery({ page: 1, page_size: 50, ...params })}`,
+    signal,
+  );
 }
 
 export function getAuditEvent(id: string, signal?: AbortSignal): Promise<AuditEvent> {

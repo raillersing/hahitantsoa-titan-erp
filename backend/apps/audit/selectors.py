@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from django.db.models import Q
+
 from apps.audit.models import AuditEvent
 
 
@@ -15,6 +17,7 @@ def filter_audit_events(
     actor_id: str | None = None,
     created_after: str | None = None,
     created_before: str | None = None,
+    search: str | None = None,
 ):
     qs = audit_events_queryset()
     if action:
@@ -29,4 +32,14 @@ def filter_audit_events(
         qs = qs.filter(created_at__gte=created_after)
     if created_before:
         qs = qs.filter(created_at__lte=created_before)
+    if search and search.strip():
+        q = search.strip()
+        qs = qs.filter(
+            Q(action__icontains=q)
+            | Q(target_type__icontains=q)
+            | Q(target_id__icontains=q)
+            | Q(actor__username__icontains=q)
+            | Q(actor__first_name__icontains=q)
+            | Q(actor__last_name__icontains=q)
+        )
     return qs

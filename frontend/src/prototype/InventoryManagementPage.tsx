@@ -701,7 +701,9 @@ export default function InventoryManagementPage({ onNavigate }: { onNavigate: (s
                   </td>}
                   <td className="p-4 font-bold text-slate-800 cursor-pointer" onClick={() => onNavigate("inventory-item", item.id)}>
                     {item.name}
-                    <div className="text-xs text-slate-500 font-normal">{item.id}</div>
+                    <div className="text-xs text-slate-500 font-normal font-mono">
+                      {item.code || "Sans code"}
+                    </div>
                   </td>
                   {isColumnVisible("type") && <td className="p-4">
                     <span className={`px-2 py-1 text-[10px] font-bold uppercase rounded-full ${

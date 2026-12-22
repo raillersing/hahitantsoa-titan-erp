@@ -23,4 +23,5 @@ COPY deploy/collective-uat/Caddyfile.collective /etc/caddy/Caddyfile
 COPY --from=build /app/dist /srv/frontend
 RUN printf '{"git_sha":"%s","environment":"collective-reception-non-production"}\n' "${ERGON_GIT_SHA}" \
     >/srv/frontend/build-meta.json \
+    && chmod -R a+rX /srv/frontend \
     && caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile

@@ -182,3 +182,44 @@ def test_filter_created_after_with_no_match_returns_empty(staff_authenticated_cl
     response = staff_authenticated_client.get(f"{AUDIT_EVENT_LIST_URL}?created_after={after}")
     assert response.status_code == 200
     assert response.json() == []
+
+
+def test_paginated_audit_events_and_actor_display_name(staff_authenticated_client, staff_user):
+    staff_user.first_name = "Ando"
+    staff_user.last_name = "Rabearisoa"
+    staff_user.save(update_fields=["first_name", "last_name"])
+
+    events = [
+        AuditEvent(
+            actor=staff_user,
+            action="payment.created" if idx % 2 == 0 else "document.instance_generated",
+            target_type="payment" if idx % 2 == 0 else "document_instance",
+            target_id=f"H-{idx:03d}/2026",
+        )
+        for idx in range(120)
+    ]
+    AuditEvent.objects.bulk_create(events)
+
+    response = staff_authenticated_client.get(f"{AUDIT_EVENT_LIST_URL}?page=2&page_size=50")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["count"] == 120
+    assert payload["page"] == 2
+    assert payload["page_size"] == 50
+    assert payload["total_pages"] == 3
+    assert len(payload["results"]) == 50
+    assert payload["results"][0]["actor_username"] == staff_user.username
+    assert payload["results"][0]["actor_display_name"] == "Ando Rabearisoa"
+
+    filtered = staff_authenticated_client.get(
+        f"{AUDIT_EVENT_LIST_URL}?page=1&page_size=25&search=H-042/2026"
+    )
+    assert filtered.status_code == 200
+    assert filtered.json()["count"] == 1
+    assert filtered.json()["results"][0]["target_id"] == "H-042/2026"
+
+    clamped = staff_authenticated_client.get(f"{AUDIT_EVENT_LIST_URL}?page=99&page_size=500")
+    assert clamped.status_code == 200
+    assert clamped.json()["page_size"] == 200
+    assert clamped.json()["page"] == 1
+    assert len(clamped.json()["results"]) == 120

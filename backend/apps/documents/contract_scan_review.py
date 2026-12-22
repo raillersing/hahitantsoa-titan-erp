@@ -95,7 +95,7 @@ def _candidate_is_current(*, draft, owner_field, target, effective):
         and effective.proposal.content_sha256 == target["predecessor_sha256"]
         and draft.contract_signed_at is not None
         and draft.contract_signed_by_id is not None
-        and (draft.status == "confirmed" or owner_field == "reservation_draft_id")
+        and draft.status in {"draft", "confirmed"}
     )
 
 

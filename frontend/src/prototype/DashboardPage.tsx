@@ -287,7 +287,7 @@ export default function DashboardPage({ onNavigate, canSensitiveWrite = false }:
               <i className="fas fa-building text-xl"></i>
             </div>
             <span className="text-xs font-semibold text-blue-600 bg-blue-50 px-2 py-1 rounded-full">
-              {activeEventDrafts} événement(s) Hah
+              {activeEventDrafts} événement(s) Hahitantsoa
             </span>
           </div>
           <p className="text-2xl font-bold tabular-nums tracking-tight text-slate-950">{activeReservations}</p>

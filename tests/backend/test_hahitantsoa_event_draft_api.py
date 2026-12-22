@@ -2321,3 +2321,117 @@ def test_event_draft_list_filter_by_customer(authenticated_client) -> None:
     results = response.json()
     assert len(results) == 1
     assert results[0]["id"] == str(matching.id)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("rental_type", "logistics"), ("required_deposit_amount", "1.00")],
+)
+def test_signed_draft_rejects_direct_commercial_patch(authenticated_client, field, value):
+    start_at, end_at = _period()
+    draft = HahitantsoaEventDraft.objects.create(
+        customer=_customer(),
+        event_name="Contrat signé",
+        start_at=start_at,
+        end_at=end_at,
+        created_by=authenticated_client.test_user,
+        contract_signed_at=timezone.now(),
+        contract_signed_by=authenticated_client.test_user,
+    )
+    initial_value = getattr(draft, field)
+    response = authenticated_client.patch(
+        f"{EVENT_DRAFT_LIST_URL}{draft.pk}/",
+        data={field: value},
+        content_type="application/json",
+    )
+
+    assert response.status_code == 400
+    assert "conditions signées" in str(response.json()[field])
+    assert "avenant" in str(response.json()[field])
+    draft.refresh_from_db()
+    assert getattr(draft, field) == initial_value
+
+
+def test_signed_draft_saving_same_guest_count_keeps_historical_amounts(authenticated_client):
+    start_at, end_at = _period()
+    draft = HahitantsoaEventDraft.objects.create(
+        customer=_customer(),
+        event_name="Contrat signé à un tarif historique",
+        start_at=start_at,
+        end_at=end_at,
+        guest_count=50,
+        space_rental_amount=1_234_567,
+        total_amount=1_234_567,
+        created_by=authenticated_client.test_user,
+        contract_signed_at=timezone.now(),
+        contract_signed_by=authenticated_client.test_user,
+    )
+    response = authenticated_client.patch(
+        f"{EVENT_DRAFT_LIST_URL}{draft.pk}/",
+        data={"guest_count": draft.guest_count},
+        content_type="application/json",
+    )
+
+    assert response.status_code == 200
+    draft.refresh_from_db()
+    assert draft.space_rental_amount == 1_234_567
+    assert draft.total_amount == 1_234_567
+
+
+def test_unsigned_draft_rejects_arbitrary_deposit_and_recalculates_on_rental_type_change(
+    authenticated_client,
+):
+    start_at, end_at = _period()
+    draft = HahitantsoaEventDraft.objects.create(
+        customer=_customer(),
+        event_name="Brouillon bare vers logistics",
+        start_at=start_at,
+        end_at=end_at,
+        rental_type="bare",
+        required_deposit_amount=1_000_000,
+        created_by=authenticated_client.test_user,
+    )
+    bad = authenticated_client.patch(
+        f"{EVENT_DRAFT_LIST_URL}{draft.pk}/",
+        data={"required_deposit_amount": "1.00"},
+        content_type="application/json",
+    )
+    assert bad.status_code == 400
+    assert "required_deposit_amount" in bad.json()
+
+    to_logistics = authenticated_client.patch(
+        f"{EVENT_DRAFT_LIST_URL}{draft.pk}/",
+        data={"rental_type": "logistics"},
+        content_type="application/json",
+    )
+    assert to_logistics.status_code == 200
+    assert to_logistics.json()["required_deposit_amount"] == "1500000.00"
+
+    to_bare = authenticated_client.patch(
+        f"{EVENT_DRAFT_LIST_URL}{draft.pk}/",
+        data={"rental_type": "bare"},
+        content_type="application/json",
+    )
+    assert to_bare.status_code == 200
+    assert to_bare.json()["required_deposit_amount"] == "1000000.00"
+
+
+def test_unsigned_draft_create_rejects_arbitrary_deposit_amount(authenticated_client):
+    start_at, end_at = _period()
+    response = authenticated_client.post(
+        EVENT_DRAFT_LIST_URL,
+        data={
+            "customer_id": str(_customer().id),
+            "event_name": "Dépôt arbitraire interdit",
+            "event_type": "other",
+            "rental_type": "bare",
+            "required_deposit_amount": "1.00",
+            "start_at": start_at.isoformat(),
+            "end_at": end_at.isoformat(),
+            "guest_count": 50,
+            "lines": [],
+        },
+        content_type="application/json",
+    )
+    assert response.status_code == 400
+    assert "required_deposit_amount" in response.json()

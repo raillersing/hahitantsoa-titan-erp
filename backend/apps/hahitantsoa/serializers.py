@@ -42,6 +42,7 @@ from apps.hahitantsoa.services import (
     HahitantsoaEventDraftPrerequisiteStatus,
     HahitantsoaEventDraftPrerequisiteStatusItem,
     HahitantsoaSharedAvailabilityItemPreview,
+    assert_hahitantsoa_event_draft_mutable,
     create_hahitantsoa_event_draft_amendment_request,
     get_hahitantsoa_event_draft_amendment_preflight,
     get_hahitantsoa_event_draft_amendment_request_availability_preview,
@@ -51,6 +52,7 @@ from apps.hahitantsoa.services import (
     get_hahitantsoa_shared_availability_item_previews,
 )
 from apps.inventory.models import InventoryItem
+from apps.reservations.confirmation import ReservationLifecycleStateError
 from apps.reservations.periods import validate_reservation_period
 from apps.reservations.serializers import ReservationAvailabilityPreviewRequestSerializer
 
@@ -1067,13 +1069,23 @@ class HahitantsoaEventDraftSerializer(serializers.ModelSerializer):
             guest_count=validated_data.get("guest_count", 0),
             duration_option=validated_data.get("duration_option", HahitantsoaDurationOption.DAY),
         )
-        validated_data.setdefault(
-            "required_deposit_amount",
-            default_deposit_amount(
-                terms=terms,
-                rental_type=validated_data.get("rental_type", "bare"),
-            ),
+        expected_deposit = default_deposit_amount(
+            terms=terms,
+            rental_type=validated_data.get("rental_type", "bare"),
         )
+        if (
+            "required_deposit_amount" in validated_data
+            and validated_data["required_deposit_amount"] != expected_deposit
+        ):
+            raise serializers.ValidationError(
+                {
+                    "required_deposit_amount": (
+                        "Le versement contractuel requis doit correspondre aux "
+                        "paramètres commerciaux applicables."
+                    )
+                }
+            )
+        validated_data["required_deposit_amount"] = expected_deposit
         event_draft = HahitantsoaEventDraft(**validated_data)
         _validate_event_draft_model(event_draft)
         event_draft.save()
@@ -1134,8 +1146,39 @@ class HahitantsoaEventDraftSerializer(serializers.ModelSerializer):
 
     @transaction.atomic
     def update(self, instance, validated_data):
-        if "bare_rental_composition" in validated_data or "lines" in validated_data:
-            instance = HahitantsoaEventDraft.objects.select_for_update().get(pk=instance.pk)
+        instance = HahitantsoaEventDraft.objects.select_for_update().get(pk=instance.pk)
+        try:
+            assert_hahitantsoa_event_draft_mutable(event_draft=instance)
+        except ReservationLifecycleStateError as error:
+            raise serializers.ValidationError({"detail": str(error), "code": error.code}) from error
+        signed = instance.contract_signed_at is not None
+        signed_commercial_fields = (
+            "customer",
+            "event_name",
+            "event_type",
+            "start_at",
+            "end_at",
+            "venue_name",
+            "location_details",
+            "rental_type",
+            "duration_option",
+            "guest_count",
+            "space_rental_amount",
+            "logistics_amount",
+            "total_amount",
+            "required_deposit_amount",
+            "service_notes",
+        )
+        if signed:
+            changed = {
+                field: "Une modification des conditions signées exige un avenant."
+                for field in signed_commercial_fields
+                if field in validated_data and validated_data[field] != getattr(instance, field)
+            }
+            if changed:
+                raise serializers.ValidationError(changed)
+            for field in signed_commercial_fields:
+                validated_data.pop(field, None)
         if (
             "lines" in validated_data or "package_selections" in validated_data
         ) and instance.contract_signed_at is not None:
@@ -1156,14 +1199,38 @@ class HahitantsoaEventDraftSerializer(serializers.ModelSerializer):
         new_reference = validated_data.pop("public_reference", None)
         old_reference = instance.public_reference
 
+        old_rental_type = instance.rental_type
+        requested_deposit_present = "required_deposit_amount" in validated_data
+        requested_deposit = validated_data.get("required_deposit_amount")
         for field, value in validated_data.items():
             setattr(instance, field, value)
-        if "duration_option" in validated_data or "guest_count" in validated_data:
+        terms = None
+        if not signed and ("duration_option" in validated_data or "guest_count" in validated_data):
+            terms = get_hahitantsoa_commercial_terms()
             instance.space_rental_amount = calculate_space_rental_amount(
-                terms=get_hahitantsoa_commercial_terms(),
+                terms=terms,
                 guest_count=instance.guest_count,
                 duration_option=instance.duration_option,
             )
+        if not signed and (
+            requested_deposit_present
+            or ("rental_type" in validated_data and instance.rental_type != old_rental_type)
+        ):
+            terms = terms or get_hahitantsoa_commercial_terms()
+            expected_deposit = default_deposit_amount(
+                terms=terms,
+                rental_type=instance.rental_type,
+            )
+            if requested_deposit_present and requested_deposit != expected_deposit:
+                raise serializers.ValidationError(
+                    {
+                        "required_deposit_amount": (
+                            "Le versement contractuel requis doit correspondre aux "
+                            "paramètres commerciaux applicables."
+                        )
+                    }
+                )
+            instance.required_deposit_amount = expected_deposit
         _validate_event_draft_model(instance)
         instance.save()
 
@@ -1252,7 +1319,8 @@ class HahitantsoaEventDraftSerializer(serializers.ModelSerializer):
                         ]
                     )
 
-        _recalculate_event_draft_totals(instance)
+        if not signed:
+            _recalculate_event_draft_totals(instance)
         return instance
 
 

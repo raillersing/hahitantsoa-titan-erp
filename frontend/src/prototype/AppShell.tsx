@@ -140,6 +140,8 @@ export default function AppShell({
     profile: "Profil utilisateur",
     "bank-settings": "Paramètres bancaires",
     "hahitantsoa-settings": "Conditions commerciales",
+    hr: "Ressources humaines",
+    "hr-payroll": "Paie & Congés",
   };
 
   const [darkMode, setDarkMode] = React.useState(() => {

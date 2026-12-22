@@ -18,6 +18,18 @@ const MOVEMENT_TYPE_LABELS: Record<string, string> = {
   other: "Autre",
 };
 
+function formatMovementDateTime(value: string): string {
+  try {
+    return new Intl.DateTimeFormat("fr-MG", {
+      dateStyle: "short",
+      timeStyle: "short",
+      timeZone: "Indian/Antananarivo",
+    }).format(new Date(value));
+  } catch {
+    return value;
+  }
+}
+
 function getMovementLabel(m: InventoryStockMovement): string {
   return MOVEMENT_TYPE_LABELS[m.movement_type] || m.movement_type;
 }
@@ -211,7 +223,9 @@ export default function StockMovementsPage({ onNavigate }: { onNavigate: (scope:
                 const article = itemsMap.get(m.inventory_item);
                 return (
                   <tr key={m.id} className="hover:bg-slate-50 dark:bg-slate-900/50">
-                    <td className="p-4 text-slate-600 dark:text-slate-400 whitespace-nowrap">{m.created_at}</td>
+                    <td className="p-4 text-slate-600 dark:text-slate-400 whitespace-nowrap" title={m.created_at}>
+                      {formatMovementDateTime(m.created_at)}
+                    </td>
                     <td className="p-4">
                       <span className={`px-2 py-1 text-xs font-bold rounded-md ${
                         label === "Entrée" ? "bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-400" :

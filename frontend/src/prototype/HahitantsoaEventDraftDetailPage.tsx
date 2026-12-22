@@ -2144,10 +2144,32 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                   </span>
                 </div>
                 <h2 className="text-lg font-black text-amber-950 dark:text-amber-100 mt-1">
-                  En attente du contrat signé et du versement contractuel
+                  {contractSigned && requiredDepositAmount > 0 && confirmedDepositAmount >= requiredDepositAmount
+                    ? preflight?.blockers?.includes("active_availability_conflict") ||
+                      (preflight?.unavailable_line_count ?? 0) > 0
+                      ? "Confirmation bloquée — conflit de disponibilité matériel"
+                      : "Contrat signé et versement reçu — vérification de confirmation requise"
+                    : contractSigned
+                    ? requiredDepositAmount <= 0
+                      ? "Contrat signé — versement contractuel non déterminé"
+                      : "En attente du versement contractuel"
+                    : "En attente du contrat signé et du versement contractuel"}
                 </h2>
                 <p className="text-xs text-amber-800 dark:text-amber-200 mt-0.5 leading-relaxed max-w-3xl">
-                  Ce dossier est actuellement une option / devis. La réservation devient <strong>définitivement confirmée</strong> après signature du contrat et encaissement du versement contractuel (<strong>{String(draft?.rental_type || "").toLowerCase().includes("logistic") ? "1 500 000 Ar" : "1 000 000 Ar"}</strong> selon l'Article 5).
+                  {contractSigned && requiredDepositAmount > 0 && confirmedDepositAmount >= requiredDepositAmount
+                    ? preflight?.blockers?.includes("active_availability_conflict") ||
+                      (preflight?.unavailable_line_count ?? 0) > 0
+                      ? "Le contrat est signé et le versement contractuel est intégralement encaissé, mais au moins un article ou une prestation est indisponible sur ce créneau. Résolvez le conflit de disponibilité ou demandez un avenant / une révision avant confirmation."
+                      : "Le contrat est signé et le versement contractuel est intégralement encaissé. Consultez les blocages éventuels dans le parcours opérationnel ci-dessous avant confirmation."
+                    : requiredDepositAmount <= 0 ? (
+                      <>
+                        Ce dossier est actuellement une option / devis. Le montant du versement contractuel requis n'est pas encore déterminé ; vérifiez les conditions commerciales avant tout encaissement ou confirmation.
+                      </>
+                    ) : (
+                      <>
+                        Ce dossier est actuellement une option / devis. La réservation devient <strong>définitivement confirmée</strong> après signature du contrat et encaissement du versement contractuel (<strong>{formatMoney(requiredDepositAmount)}</strong> selon l'Article 5).
+                      </>
+                    )}
                 </p>
               </div>
             </div>
@@ -2170,9 +2192,11 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                   className="flex items-center gap-2 rounded-xl bg-amber-600 px-4 py-2.5 font-bold text-white shadow-sm hover:bg-amber-700 text-xs transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <i className="fa-solid fa-money-bill-transfer"></i>
-                  {confirmedDepositAmount >= requiredDepositAmount
+                  {requiredDepositAmount > 0 && confirmedDepositAmount >= requiredDepositAmount
                     ? "Encaisser un versement"
-                    : `Encaisser le versement (${formatMoney(depositShortfall > 0 ? depositShortfall : requiredDepositAmount)})`}
+                    : requiredDepositAmount > 0
+                    ? `Encaisser le versement (${formatMoney(depositShortfall > 0 ? depositShortfall : requiredDepositAmount)})`
+                    : "Encaisser le versement"}
                 </button>
               )}
             </div>
@@ -2194,16 +2218,16 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
             </div>
             <div className="rounded-2xl bg-white/90 dark:bg-slate-900/70 p-3.5 border border-amber-200 dark:border-amber-800 shadow-2xs">
               <span className="text-[10px] font-bold text-slate-500 uppercase block">Manquant pour Confirmer</span>
-              <span className={`text-base font-black ${depositShortfall > 0 ? "text-rose-600 dark:text-rose-400" : "text-emerald-600 dark:text-emerald-400"}`}>
-                {depositShortfall > 0 ? formatMoney(depositShortfall) : "Seuil atteint (100%)"}
+              <span className={`text-base font-black ${requiredDepositAmount <= 0 ? "text-slate-600 dark:text-slate-300" : depositShortfall > 0 ? "text-rose-600 dark:text-rose-400" : "text-emerald-600 dark:text-emerald-400"}`}>
+                {requiredDepositAmount <= 0 ? "Montant non déterminé" : depositShortfall > 0 ? formatMoney(depositShortfall) : "Seuil atteint (100%)"}
               </span>
-              <span className="text-[10px] text-slate-400 block mt-0.5">{depositShortfall > 0 ? "Reste à encaisser" : "Prêt pour confirmation"}</span>
+              <span className="text-[10px] text-slate-400 block mt-0.5">{requiredDepositAmount <= 0 ? "Conditions à vérifier" : depositShortfall > 0 ? "Reste à encaisser" : "Prêt pour confirmation"}</span>
             </div>
             <div className="rounded-2xl bg-white/90 dark:bg-slate-900/70 p-3.5 border border-amber-200 dark:border-amber-800 shadow-2xs">
               <span className="text-[10px] font-bold text-slate-500 uppercase block">Caution Séquestre (Article 7)</span>
               <span className="text-base font-black text-slate-800 dark:text-slate-100">{formatMoney(cautionAmount)}</span>
               <span className="text-[10px] text-amber-700 dark:text-amber-300 block mt-0.5">
-                {cautionPaidAmount >= cautionAmount ? "✓ Séquestrée" : "Exigible à J-10 (hors devis)"}
+                {cautionAmount <= 0 ? "Non déterminée" : cautionPaidAmount >= cautionAmount ? "✓ Séquestrée" : "Exigible à J-10 (hors devis)"}
               </span>
             </div>
           </div>
@@ -2219,9 +2243,9 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                 <i className={`fa-solid ${contractSigned ? "fa-circle-check text-emerald-600" : "fa-circle-xmark text-slate-400"}`}></i>
                 2. Signature client ({contractSigned ? "Signé" : "En attente"})
               </span>
-              <span className={`flex items-center gap-1.5 font-bold ${confirmedDepositAmount >= requiredDepositAmount ? "text-emerald-800 dark:text-emerald-200" : "text-amber-900 dark:text-amber-100"}`}>
-                <i className={`fa-solid ${confirmedDepositAmount >= requiredDepositAmount ? "fa-circle-check text-emerald-600" : "fa-circle-xmark text-amber-500"}`}></i>
-                3. Versement contractuel ({confirmedDepositAmount >= requiredDepositAmount ? "Reçu" : "En attente"})
+              <span className={`flex items-center gap-1.5 font-bold ${requiredDepositAmount > 0 && confirmedDepositAmount >= requiredDepositAmount ? "text-emerald-800 dark:text-emerald-200" : "text-amber-900 dark:text-amber-100"}`}>
+                <i className={`fa-solid ${requiredDepositAmount > 0 && confirmedDepositAmount >= requiredDepositAmount ? "fa-circle-check text-emerald-600" : "fa-circle-xmark text-amber-500"}`}></i>
+                3. Versement contractuel ({requiredDepositAmount <= 0 ? "Non déterminé" : confirmedDepositAmount >= requiredDepositAmount ? "Reçu" : "En attente"})
               </span>
             </div>
 
@@ -2606,17 +2630,21 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                   </p>
                 </div>
                 <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wide border ${
-                  cautionPaidAmount >= cautionAmount
+                  cautionAmount > 0 && cautionPaidAmount >= cautionAmount
                     ? "bg-emerald-100 text-emerald-800 border-emerald-300"
                     : cautionPaidAmount > 0
                       ? "bg-amber-100 text-amber-800 border-amber-300"
-                      : "bg-rose-100 text-rose-800 border-rose-300"
+                      : cautionAmount <= 0
+                        ? "bg-slate-100 text-slate-700 border-slate-300"
+                        : "bg-rose-100 text-rose-800 border-rose-300"
                 }`}>
-                  {cautionPaidAmount >= cautionAmount
-                    ? "✓ Caution Versée & Séquestrée"
-                    : cautionPaidAmount > 0
-                      ? "Partiellement versée"
-                      : "⚠️ Caution non versée (En attente)"}
+                  {cautionAmount <= 0
+                    ? "Caution non déterminée"
+                    : cautionPaidAmount >= cautionAmount
+                      ? "✓ Caution Versée & Séquestrée"
+                      : cautionPaidAmount > 0
+                        ? "Partiellement versée"
+                        : "⚠️ Caution non versée (En attente)"}
                 </span>
               </div>
 
@@ -2669,9 +2697,11 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                       className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] shadow-2xs transition cursor-pointer"
                     >
                       <i className="fa-solid fa-shield-halved mr-1"></i>
-                      {cautionPaidAmount >= cautionAmount
+                      {cautionAmount > 0 && cautionPaidAmount >= cautionAmount
                         ? "Encaisser complément caution"
-                        : `+ Encaisser Caution (${formatMoney(Math.max(0, cautionAmount - cautionPaidAmount))})`}
+                        : cautionAmount > 0
+                        ? `+ Encaisser Caution (${formatMoney(Math.max(0, cautionAmount - cautionPaidAmount))})`
+                        : "+ Encaisser Caution"}
                     </button>
                   )}
                 </div>
