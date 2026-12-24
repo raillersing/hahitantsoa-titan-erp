@@ -871,7 +871,7 @@ def test_payment_receipt_matches_official_source_model(
     assert expected_logo in html
 
     # 2. Title
-    assert "Reçu de paiement d'acompte" in html
+    assert "Reçu de versement contractuel" in html
 
     # 3. Block 1 - General Info
     assert ">Date<" in html
@@ -887,7 +887,7 @@ def test_payment_receipt_matches_official_source_model(
     # 5. Block 3 - History & Totals
     assert "<u>Historique des paiements</u>" in html
     assert "<th>Date</th>" not in html
-    assert "TOTAL ACOMPTE" in html
+    assert "TOTAL VERSÉ" in html
 
     # 6. Block 4 - Proforma & Balance
     assert ">N° Proforma<" in html
@@ -920,8 +920,8 @@ def test_payment_receipt_handles_solde_balance_kind() -> None:
         template_path,
         {"context": context, "bank": _build_preview_bank(definition), "show_variables": False},
     )
-    assert "Reçu de paiement d'acompte" in html_deposit
-    assert "TOTAL ACOMPTE" in html_deposit
+    assert "Reçu de versement contractuel" in html_deposit
+    assert "TOTAL VERSÉ" in html_deposit
 
     # Night security payment
     context["payment"]["payment_kind"] = "night_security"
@@ -982,7 +982,7 @@ def test_payment_receipt_source_fidelity_with_official_mamitiana_scenario() -> N
 
     # Bounded verification of the exact source model
     assert "hahitantsoa-logo.png" in html
-    assert "Reçu de paiement d'acompte" in html
+    assert "Reçu de versement contractuel" in html
     assert "28/07/2026" in html
     assert "HAH-2026-0001-REC-04" in html
     assert "RANDRIANARIMALALA Mamitiana" in html
@@ -997,7 +997,7 @@ def test_payment_receipt_source_fidelity_with_official_mamitiana_scenario() -> N
     assert "02/07/2026" in html
     assert "3 650 250 Ar" in html
     assert "22/07/2026" in html
-    assert "TOTAL ACOMPTE" in html
+    assert "TOTAL VERSÉ" in html
     assert "9 510 500 Ar" in html
     assert "118/026" in html
     assert "Reste à payer" in html

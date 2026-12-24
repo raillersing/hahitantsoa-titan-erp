@@ -1121,7 +1121,19 @@ def mark_hahitantsoa_event_draft_required_deposit_received(
             )
         locked_payments = _lock_confirmed_required_deposit_payments(event_draft=locked_event_draft)
         confirmed_amount = sum((payment.amount for payment in locked_payments), Decimal("0"))
-        if not locked_payments or (
+        if not locked_payments:
+            raise ReservationLifecycleStateError(
+                "Hahitantsoa event draft must have its required deposit fully confirmed.",
+                code="required_deposit_payment_truth_missing",
+            )
+        if locked_event_draft.total_amount > Decimal(
+            "0"
+        ) and locked_event_draft.required_deposit_amount <= Decimal("0"):
+            raise ReservationLifecycleStateError(
+                "Le montant du versement contractuel requis doit être strictement positif.",
+                code="required_deposit_amount_missing",
+            )
+        if (
             locked_event_draft.required_deposit_amount > Decimal("0")
             and confirmed_amount < locked_event_draft.required_deposit_amount
         ):
@@ -1475,18 +1487,24 @@ def cancel_hahitantsoa_event(
     event_draft: HahitantsoaEventDraft,
     actor: object | None,
     reason: str,
+    cancelled_by_provider: bool = False,
 ) -> HahitantsoaEventDraft:
     """Cancel a confirmed Hahitantsoa event draft under force majeure.
 
-    Per Hahitantsoa contract terms:
+    Per Hahitantsoa contract Articles 10 & 11:
     - Only allowed for confirmed events.
-    - Requires sensitive reservation authorization.
+    - Requires sensitive reservation authorization (and superadmin for provider force majeure).
     - Requires a detailed cancellation reason (at least 15 characters).
-    - Strictly NO refund of any received deposit or payments (funds remain acquired).
+    - Client cancellation: strictly NO refund of received commercial payments.
+    - Provider force majeure (Article 10 al. 3): recorded explicitly to allow full refund.
     - Releases inventory reservation blocks so materials are available again.
     - Releases venue occupancy lock.
     - Emits hahitantsoa.event_cancelled audit event.
     """
+    if cancelled_by_provider:
+        from apps.identity.authorization import require_super_admin_actor
+
+        require_super_admin_actor(actor=actor)
     capture_reservation_sensitive_actor_attribution(actor=actor)
 
     cleaned_reason = (reason or "").strip()
@@ -1552,7 +1570,10 @@ def cancel_hahitantsoa_event(
                 "public_reference": locked_draft.public_reference,
                 "cancellation_reason": cleaned_reason,
                 "released_inventory_blocks": released_count,
-                "no_refund_policy_applied": True,
+                "no_refund_policy_applied": not cancelled_by_provider,
+                "cancellation_origin": (
+                    "provider_force_majeure" if cancelled_by_provider else "client_force_majeure"
+                ),
             },
         )
 

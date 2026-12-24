@@ -61,19 +61,20 @@ Conformément à la décision [`DEC-009`](../decisions/DEC-009-reservation-contr
 
 - **Montant standard** : `500 000 Ar`
 - **Origine des données** : Le montant affiché et exigé est lu dynamiquement depuis la configuration commerciale serveur (`terms.caution_amount`). Aucun écran ou composant ne doit figer ce montant en dur.
-- **Exigibilité** : Versée au plus tard à J-10 de l'événement ou le jour de la mise à disposition / passation.
-- **Restitution et imputation** :
-  - Restituable sous un délai maximum de 8 jours ouvrés après l'événement, sous réserve de la conformité de l'état des lieux de sortie contradictoire.
-  - Tout dommage, casse, dégradation ou perte constatée lors du retour fait l'objet d'une déduction directe sur la caution.
-  - Si le coût des réparations ou remplacements excède la caution, un complément de facturation est émis à l'ordre du client.
+- **Exigibilité** :
+  - **Hahitantsoa (Article 7)** : versée le jour du règlement du solde (`J-10` avant l'événement).
+  - **Titan (Article 7)** : versée le jour du règlement du solde (`J-5` avant l'enlèvement).
+- **Restitution et imputation (Article 7 des deux contrats)** :
+  - Remboursée **le jour de la fin de location** dans le cas d'un retour sans casse.
+  - En cas de casse constatée, remboursée dans un délai de **5 jours** suivant la fin de la location après déduction des dommages et nettoyages supplémentaires.
+  - Si le préjudice excède la caution, le client s'engage à rembourser le complément sous **8 jours** après réception d'une mise en demeure.
 
 ---
 
 ## 5. Horaires d'Occupation et Pénalités de Retard (Article 4)
 
-- **Heure limite standard de libération des lieux** : `02h00` du matin.
-- **Pénalité de dépassement horaire** : `100 000 Ar` par heure entamée au-delà de 02h00 du matin.
-- Cette pénalité est imputable sur la caution ou facturée lors de la clôture du dossier.
+- **Pénalité de dépassement horaire — Hahitantsoa (Article 4)** : `50 000,00 Ar TTC` par tranche de 30 minutes au-delà de l'heure de fin indiquée à l'Article 3.
+- **Pénalité de retard de restitution — Titan (Article 4)** : `50 %` du montant total de la facture par jour de retard (plus frais de démantèlement et réparation en cas de préjudice).
 
 ---
 
@@ -96,8 +97,9 @@ Conformément à la décision [`DEC-009`](../decisions/DEC-009-reservation-contr
 
 Conformément aux stipulations expresses du contrat d'engagement :
 
-- **Conditions d'annulation** : Un événement Hahitantsoa confirmé ne peut être annulé qu'en cas de **force majeure** dûment justifiée (décès au premier degré, catastrophe naturelle majeure, arrêté préfectoral ou gouvernemental d'interdiction).
-- **Non-remboursement strict** : **Aucun remboursement** des sommes déjà versées (versement contractuel initial, tranches intermédiaires) ne sera consenti au client. Les sommes versées restent acquises à l'entreprise à titre de dédommagement d'immobilisation de l'espace.
+- **Conditions d'annulation (Articles 10 et 11)** : Un événement Hahitantsoa confirmé ne peut être annulé par le Client qu'en cas de **force majeure** dûment justifiée (décès au premier degré, catastrophe naturelle majeure, arrêté préfectoral ou gouvernemental d'interdiction).
+- **Non-remboursement strict (annulation Client)** : **Aucun remboursement** des sommes déjà versées (versement contractuel initial, tranches intermédiaires) ne sera consenti au client. Les sommes versées restent acquises à l'entreprise à titre d'indemnité d'immobilisation de la salle.
+- **Exception — force majeure Prestataire (Article 10 al. 3)** : Si le Prestataire ne peut respecter ses engagements pour cas de force majeure, la réservation est annulée avec indication explicite `cancelled_by_provider=true` (réservée au `superadmin`) afin d'autoriser le remboursement intégral des sommes versées par le Client.
 - **Traçabilité logicielle** : Toute annulation d'un événement confirmé dans l'ERP requiert la saisie d'un motif très détaillé et explicite (`cancellation_reason`). L'action est enregistrée de manière immuable dans le journal d'audit avec identité de l'opérateur et horodatage.
 - **Libération des ressources** : L'annulation libère le verrou d'occupation de la salle pour la date concernée.
 

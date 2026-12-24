@@ -473,3 +473,109 @@ def test_venue_occupancy_excludes_cancelled_and_archived_drafts(django_user_mode
     assert str(confirmed_draft.id) in occupancy_ids
     assert str(archived_draft.id) not in occupancy_ids
     assert str(cancelled_draft.id) not in occupancy_ids
+
+
+def test_client_cancellation_blocks_commercial_refund_and_provider_fm_allows_it(
+    django_user_model,
+) -> None:
+    from decimal import Decimal
+
+    from apps.payments.models import PaymentKind, PaymentMethod, PaymentStatus
+    from apps.payments.services import PaymentLifecycleError, create_payment
+
+    actor = _actor(django_user_model=django_user_model)
+    superadmin = django_user_model.objects.create_superuser(
+        username="superadmin_cancel_test",
+        email="superadmin-cancel@example.com",
+        password="test-password-123",
+    )
+
+    client_draft = _create_confirmable_draft(
+        actor=actor,
+        customer=_customer("Client Non Refund"),
+        venue_name="Salle Client FM",
+        offset_days=20,
+    )
+    confirm_hahitantsoa_event_draft(event_draft=client_draft, actor=actor)
+    cancel_hahitantsoa_event(
+        event_draft=client_draft,
+        actor=actor,
+        reason="Annulation par le client suite à un deuil familial direct.",
+    )
+    with pytest.raises(PaymentLifecycleError) as exc_info:
+        create_payment(
+            actor=actor,
+            hahitantsoa_event_draft=client_draft,
+            payment_kind=PaymentKind.REFUND,
+            payment_method=PaymentMethod.BANK_TRANSFER,
+            payment_status=PaymentStatus.PENDING,
+            amount=Decimal("100000.00"),
+            source_label="Commercial refund attempt",
+        )
+    assert exc_info.value.code == "cancelled_event_non_refundable"
+
+    # Non-superadmin cannot cancel under provider force majeure (Art. 10 al. 3)
+    provider_draft = _create_confirmable_draft(
+        actor=actor,
+        customer=_customer("Client Provider FM"),
+        venue_name="Salle Provider FM",
+        offset_days=25,
+    )
+    confirm_hahitantsoa_event_draft(event_draft=provider_draft, actor=actor)
+    with pytest.raises(PermissionError):
+        cancel_hahitantsoa_event(
+            event_draft=provider_draft,
+            actor=actor,
+            reason="Force majeure prestataire : sinistre majeur dans la salle.",
+            cancelled_by_provider=True,
+        )
+
+    cancel_hahitantsoa_event(
+        event_draft=provider_draft,
+        actor=superadmin,
+        reason="Force majeure prestataire : sinistre majeur dans la salle.",
+        cancelled_by_provider=True,
+    )
+    refund = create_payment(
+        actor=superadmin,
+        hahitantsoa_event_draft=provider_draft,
+        payment_kind=PaymentKind.REFUND,
+        payment_method=PaymentMethod.BANK_TRANSFER,
+        payment_status=PaymentStatus.PENDING,
+        amount=Decimal("100000.00"),
+        source_label="Provider FM refund",
+    )
+    assert refund.payment_kind == PaymentKind.REFUND
+
+
+@pytest.mark.parametrize("kind", ["balance", "caution", "night_security", "other"])
+def test_create_payment_blocks_all_customer_kinds_before_contract_signature(
+    django_user_model, kind: str
+) -> None:
+    from decimal import Decimal
+
+    from apps.payments.models import PaymentMethod, PaymentStatus
+    from apps.payments.services import PaymentLifecycleError, create_payment
+
+    actor = _actor(django_user_model=django_user_model)
+    start_at, end_at = _period(offset_days=15)
+    unsigned_draft = HahitantsoaEventDraft.objects.create(
+        customer=_customer(f"Unsigned {kind}"),
+        event_name=f"Draft {kind}",
+        rental_type="bare",
+        venue_name="Salle Unsigned",
+        start_at=start_at,
+        end_at=end_at,
+        created_by=actor,
+    )
+    with pytest.raises(PaymentLifecycleError) as exc_info:
+        create_payment(
+            actor=actor,
+            hahitantsoa_event_draft=unsigned_draft,
+            payment_kind=kind,
+            payment_method=PaymentMethod.CASH,
+            payment_status=PaymentStatus.PENDING,
+            amount=Decimal("100000.00"),
+            source_label="Premature payment",
+        )
+    assert exc_info.value.code == "contract_signature_required_before_payment"

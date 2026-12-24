@@ -688,7 +688,7 @@ describe("Lot 2 — Dossier lifecycle guidance & business reference (UX-02, UX-0
         }}
       />,
     );
-    expect(screen.getByText(/Contrat signé — versement d’acompte attendu/i)).toBeInTheDocument();
+    expect(screen.getByText(/Contrat signé — versement contractuel attendu/i)).toBeInTheDocument();
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
 

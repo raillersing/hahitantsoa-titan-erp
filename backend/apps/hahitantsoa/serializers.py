@@ -830,6 +830,11 @@ class HahitantsoaEventDraftCancelSerializer(serializers.Serializer):
         allow_blank=False,
         help_text="Motif détaillé d'annulation en cas de force majeure (minimum 15 caractères).",
     )
+    cancelled_by_provider = serializers.BooleanField(
+        required=False,
+        default=False,
+        help_text="Force majeure Prestataire (Article 10 al. 3) — réservé au superadmin.",
+    )
 
 
 def _validate_event_draft_model(instance, **kwargs):

@@ -567,7 +567,15 @@ def create_payment(
         )
 
     payment_kind = validated_data.get("payment_kind")
-    if payment_kind in (PaymentKind.DEPOSIT, PaymentKind.DATE_RESERVATION):
+    customer_payment_kinds = (
+        PaymentKind.DEPOSIT,
+        PaymentKind.DATE_RESERVATION,
+        PaymentKind.BALANCE,
+        PaymentKind.CAUTION,
+        PaymentKind.NIGHT_SECURITY,
+        PaymentKind.OTHER,
+    )
+    if payment_kind in customer_payment_kinds:
         from apps.hahitantsoa.services import HAHITANTSOA_CONTRACT_TEMPLATE_KEY
         from apps.reservations.confirmation import RESERVATION_CONTRACT_TEMPLATE_KEY
 
@@ -584,6 +592,27 @@ def create_payment(
             if e_draft is not None:
                 _assert_new_reservation_payment_contract(
                     draft=e_draft, template_key=HAHITANTSOA_CONTRACT_TEMPLATE_KEY
+                )
+    elif (
+        payment_kind == PaymentKind.REFUND
+        and evt_id
+        and not validated_data.get("refund_obligation")
+    ):
+        from apps.audit.models import AuditEvent
+
+        draft_id = getattr(evt_id, "pk", evt_id)
+        e_draft = HahitantsoaEventDraft.objects.select_for_update().filter(pk=draft_id).first()
+        if e_draft is not None and e_draft.status == "cancelled":
+            provider_fm = AuditEvent.objects.filter(
+                action="hahitantsoa.event_cancelled",
+                target_id=str(e_draft.pk),
+                metadata__cancellation_origin="provider_force_majeure",
+            ).exists()
+            if not provider_fm:
+                raise PaymentLifecycleError(
+                    "Aucun remboursement commercial n'est autorisé sur un événement Hahitantsoa "
+                    "annulé côté client (Articles 10 et 11 du contrat).",
+                    code="cancelled_event_non_refundable",
                 )
 
     actor_id = getattr(actor, "pk", None)
@@ -1148,6 +1177,26 @@ def confirm_refund_payment(
             "Refund obligation must be pending to confirm a refund payment.",
             code=REFUND_OBLIGATION_NOT_PENDING,
         )
+    if obligation is None and payment.hahitantsoa_event_draft_id is not None:
+        from apps.audit.models import AuditEvent
+
+        evt = (
+            HahitantsoaEventDraft.objects.select_for_update()
+            .filter(pk=payment.hahitantsoa_event_draft_id)
+            .first()
+        )
+        if evt is not None and evt.status == "cancelled":
+            provider_fm = AuditEvent.objects.filter(
+                action="hahitantsoa.event_cancelled",
+                target_id=str(evt.pk),
+                metadata__cancellation_origin="provider_force_majeure",
+            ).exists()
+            if not provider_fm:
+                raise PaymentLifecycleError(
+                    "Aucun remboursement commercial n'est autorisé sur un événement Hahitantsoa "
+                    "annulé côté client (Articles 10 et 11 du contrat).",
+                    code="cancelled_event_non_refundable",
+                )
 
     actor_id = getattr(actor, "pk", None)
     receipt_document = DocumentInstance.objects.create(

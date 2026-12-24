@@ -690,6 +690,7 @@ class HahitantsoaEventDraftCancelAPIView(APIView):
                 event_draft=event_draft,
                 actor=request.user,
                 reason=serializer.validated_data["reason"],
+                cancelled_by_provider=serializer.validated_data.get("cancelled_by_provider", False),
             )
         except PermissionError as error:
             return Response({"detail": str(error)}, status=status.HTTP_403_FORBIDDEN)
