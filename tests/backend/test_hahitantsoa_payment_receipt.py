@@ -250,7 +250,7 @@ def test_titan_receipt_with_virement_and_date_location(django_user_model):
         "documents/titan_payment_receipt.html",
         {"context": context},
     )
-    assert "Reçu de versement contractuel" in rendered_html
+    assert "Reçu de paiement d'acompte" in rendered_html
     assert "Date Location" in rendered_html
     assert "Nom de la banque" in rendered_html
     assert "BMOI" in rendered_html

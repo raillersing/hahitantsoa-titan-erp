@@ -515,6 +515,11 @@ def test_client_cancellation_blocks_commercial_refund_and_provider_fm_allows_it(
     assert exc_info.value.code == "cancelled_event_non_refundable"
 
     # Non-superadmin cannot cancel under provider force majeure (Art. 10 al. 3)
+    regular_operator = django_user_model.objects.create_user(
+        username="regular_op_cancel_test",
+        password="test-password-123",
+        is_staff=False,
+    )
     provider_draft = _create_confirmable_draft(
         actor=actor,
         customer=_customer("Client Provider FM"),
@@ -525,7 +530,7 @@ def test_client_cancellation_blocks_commercial_refund_and_provider_fm_allows_it(
     with pytest.raises(PermissionError):
         cancel_hahitantsoa_event(
             event_draft=provider_draft,
-            actor=actor,
+            actor=regular_operator,
             reason="Force majeure prestataire : sinistre majeur dans la salle.",
             cancelled_by_provider=True,
         )

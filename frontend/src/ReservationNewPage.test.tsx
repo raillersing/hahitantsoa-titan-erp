@@ -1969,7 +1969,7 @@ describe('ReservationNewPage', () => {
 
     // In summary, verify Acompte vs Caution (Dépôt de garantie)
     await waitFor(() => {
-      expect(screen.getByText('Acompte à la réservation (Validation)')).toBeInTheDocument();
+      expect(screen.getByText('Versement contractuel à la réservation')).toBeInTheDocument();
     });
     expect(screen.getByText('1 000 000 Ar')).toBeInTheDocument();
     expect(screen.getByText('Caution obligatoire (Dépôt de garantie)')).toBeInTheDocument();

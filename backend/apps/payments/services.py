@@ -567,29 +567,32 @@ def create_payment(
         )
 
     payment_kind = validated_data.get("payment_kind")
-    customer_payment_kinds = (
-        PaymentKind.DEPOSIT,
-        PaymentKind.DATE_RESERVATION,
+    booking_deposit_kinds = (PaymentKind.DEPOSIT, PaymentKind.DATE_RESERVATION)
+    other_customer_kinds = (
         PaymentKind.BALANCE,
         PaymentKind.CAUTION,
         PaymentKind.NIGHT_SECURITY,
         PaymentKind.OTHER,
     )
-    if payment_kind in customer_payment_kinds:
+    if payment_kind in booking_deposit_kinds + other_customer_kinds:
         from apps.hahitantsoa.services import HAHITANTSOA_CONTRACT_TEMPLATE_KEY
         from apps.reservations.confirmation import RESERVATION_CONTRACT_TEMPLATE_KEY
 
         if res_id:
             draft_id = getattr(res_id, "pk", res_id)
             r_draft = ReservationDraft.objects.select_for_update().filter(pk=draft_id).first()
-            if r_draft is not None:
+            if r_draft is not None and (
+                payment_kind in booking_deposit_kinds or not r_draft.billing_invoices.exists()
+            ):
                 _assert_new_reservation_payment_contract(
                     draft=r_draft, template_key=RESERVATION_CONTRACT_TEMPLATE_KEY
                 )
         if evt_id:
             draft_id = getattr(evt_id, "pk", evt_id)
             e_draft = HahitantsoaEventDraft.objects.select_for_update().filter(pk=draft_id).first()
-            if e_draft is not None:
+            if e_draft is not None and (
+                payment_kind in booking_deposit_kinds or not e_draft.billing_invoices.exists()
+            ):
                 _assert_new_reservation_payment_contract(
                     draft=e_draft, template_key=HAHITANTSOA_CONTRACT_TEMPLATE_KEY
                 )
