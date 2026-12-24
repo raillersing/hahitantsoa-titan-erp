@@ -932,9 +932,28 @@ class HahitantsoaEventDraftDocumentInstanceListCreateAPIView(generics.ListCreate
 
         try:
             with transaction.atomic():
+                from apps.documents.contract_workflow import (
+                    requires_bound_contract_generation_for_template,
+                )
+
+                template_key = serializer.validated_data["template_key"]
+                locked_draft = event_draft.__class__.objects.select_for_update().get(
+                    pk=event_draft.pk
+                )
+                if requires_bound_contract_generation_for_template(
+                    template_key=template_key,
+                    draft=locked_draft,
+                ):
+                    return Response(
+                        {
+                            "detail": "Le contrat doit être généré par le parcours versionné.",
+                            "code": "bound_contract_generation_required",
+                        },
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
                 instance = create_document_instance_from_hahitantsoa_event_draft(
-                    event_draft=event_draft,
-                    template_key=serializer.validated_data["template_key"],
+                    event_draft=locked_draft,
+                    template_key=template_key,
                     actor=request.user,
                     notes=serializer.validated_data.get("notes", ""),
                     proforma_validity_days=serializer.validated_data.get("proforma_validity_days"),

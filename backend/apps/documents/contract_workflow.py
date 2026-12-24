@@ -170,14 +170,16 @@ def lock_contract_generation_owner(instance):
     return model.objects.select_for_update().get(pk=dossier_id)
 
 
-def requires_bound_contract_generation(instance, draft):
-    """Prevent unbound writes once enrolled; preserve genuinely historical dossiers."""
+def requires_bound_contract_generation_for_template(*, template_key, draft):
+    """Prevent unbound initial contract writes once enrolled; preserve historical dossiers."""
     if draft is None:
+        return False
+    if template_key not in CONTRACT_KEYS:
         return False
     if draft.contract_revision_proposals.exists():
         return True
     return (
-        instance.template_key in INITIAL_KEYS.values()
+        template_key in INITIAL_KEYS.values()
         and getattr(settings, "CONTRACT_SCAN_REVIEW_API_ENABLED", False) is True
         and getattr(settings, "CONTRACT_INITIAL_APPLICATION_API_ENABLED", False) is True
         and draft.status == "draft"
@@ -186,6 +188,14 @@ def requires_bound_contract_generation(instance, draft):
         and draft.contract_signed_by_id is None
         and not draft.payments.exists()
         and not has_legacy_contract_history(draft)
+    )
+
+
+def requires_bound_contract_generation(instance, draft):
+    """Prevent unbound writes once enrolled; preserve genuinely historical dossiers."""
+    return requires_bound_contract_generation_for_template(
+        template_key=instance.template_key,
+        draft=draft,
     )
 
 

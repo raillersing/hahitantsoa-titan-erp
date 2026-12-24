@@ -224,6 +224,13 @@ vi.mock('./api', async importOriginal => ({
   generateHahitantsoaEventDraftDocumentInstancePdf: vi.fn(),
   getHahitantsoaEventDraftDocumentInstances: vi.fn().mockResolvedValue([]),
   convertProformaToContract: vi.fn(),
+  getContractWorkflow: vi.fn().mockResolvedValue({
+    amendment_mode: 'legacy',
+    initial_proposal_enabled: false,
+    has_bound_contract: false,
+    effective_revision: null,
+  }),
+  prepareInitialContractProposal: vi.fn(),
   createCustomer: vi.fn(),
   updateCustomer: vi.fn(),
   uploadAttachment: vi.fn(),

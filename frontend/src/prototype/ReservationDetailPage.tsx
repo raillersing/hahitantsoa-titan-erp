@@ -22,6 +22,7 @@ import { getAppliedTitanAmendments, hasContractSignature } from "../syncContract
 import { DossierCommercialSignatureSection } from "../features/signatures/components/DossierCommercialSignatureSection";
 import { PreconfirmationRevisionPanel } from "../features/contractRevision/PreconfirmationRevisionPanel";
 import { formatOperationalRevision, listFiscalDocuments, selectFiscalArtifact } from "../syncFiscalDocuments";
+import { generateInitialContractRespectingWorkflow } from "../contractGeneration";
 import {
   DraftConflictResolutionModal,
   type ConflictResolutionTarget,
@@ -639,14 +640,27 @@ export default function ReservationDetailPage({
     }
     setActionLoading("generate-contract");
     try {
-      const inst = await createReservationDraftDocumentInstance(draft.id, {
-        template_key: "titan.material_contract.v1",
+      const result = await generateInitialContractRespectingWorkflow({
+        scope: "titan",
+        dossierId: draft.id,
+        documents: documentInstances,
+        legacyGenerate: async () => {
+          const inst = await createReservationDraftDocumentInstance(draft.id, {
+            template_key: "titan.material_contract.v1",
+          });
+          await generateReservationDraftDocumentInstance(draft.id, inst.id);
+          return inst;
+        },
       });
-      await generateReservationDraftDocumentInstance(draft.id, inst.id);
       const updatedDocs = await getReservationDraftDocumentInstances(draft.id);
       setDocumentInstances(updatedDocs);
       await refreshLifecycle(draft.id);
-      showToast("Contrat officiel Titan généré avec succès.", "success");
+      if (result.mode === "versioned") {
+        setSignatureRefreshKey((value) => value + 1);
+        showToast("Contrat officiel Titan généré et prêt pour signature (TitanSign ou scan papier).", "success");
+      } else {
+        showToast("Contrat officiel Titan généré avec succès.", "success");
+      }
     } catch (err: any) {
       showToast(err?.message || "Erreur lors de la génération du contrat officiel.", "error");
     } finally {
@@ -731,23 +745,7 @@ export default function ReservationDetailPage({
   const handlePaymentRecorded = async () => {
     if (!draft) return;
     try {
-      // 1. Auto-generate official titan contract if missing
-      const hasContract = documentInstances.some(
-        (di) => di.template_key === "titan.contract.v1" || di.template_key === "titan.material_contract.v1",
-      );
-      if (!hasContract) {
-        try {
-          const inst = await createReservationDraftDocumentInstance(draft.id, {
-            template_key: "titan.material_contract.v1",
-          });
-          await generateReservationDraftDocumentInstance(draft.id, inst.id);
-        } catch (cErr) {
-          console.warn("Auto titan contract generation after payment:", cErr);
-          showToast("Paiement enregistré, mais la génération automatique du contrat a rencontré une erreur.", "warning");
-        }
-      }
-
-      // 2. Auto-regenerate proforma to keep in sync
+      // Auto-regenerate proforma to keep in sync (contracts are bound before payment per DEC-009)
       try {
         const pf = await createReservationDraftDocumentInstance(draft.id, {
           template_key: "titan.proforma.v1",
@@ -1319,7 +1317,7 @@ export default function ReservationDetailPage({
     ? documentInstances.find((documentInstance) => {
         if (!['prepared', 'generated', 'issued'].includes(documentInstance.status)) return false;
         if (previewDoc === "annexes") {
-          return documentInstance.template_key === "hahitantsoa.contract.v1";
+          return documentInstance.template_key === "titan.material_contract.v1";
         }
         return (
           documentInstance.document_type.toLowerCase() === previewDoc ||
@@ -1353,14 +1351,30 @@ export default function ReservationDetailPage({
   };
 
   const handleConvertToContract = async () => {
-    if (!proformaInstance) return;
+    if (!proformaInstance || !draft) return;
     setActionLoading("convert-contract");
     try {
-      const result = await convertProformaToContract(proformaInstance.id);
-      setDocumentInstances((prev) =>
-        prev.map((di) => (di.id === result.id ? result : di)),
-      );
-      showToast("Proforma converti en contrat avec succès.", "success");
+      const outcome = await generateInitialContractRespectingWorkflow({
+        scope: "titan",
+        dossierId: draft.id,
+        documents: documentInstances,
+        preferredProformaId: proformaInstance.id,
+        legacyGenerate: () => convertProformaToContract(proformaInstance.id),
+      });
+      if (outcome.mode === "versioned") {
+        const updatedDocs = await getReservationDraftDocumentInstances(draft.id);
+        setDocumentInstances(updatedDocs);
+        setSignatureRefreshKey((value) => value + 1);
+        await refreshLifecycle(draft.id);
+        showToast("Contrat officiel Titan généré et prêt pour signature (TitanSign ou scan papier).", "success");
+      } else {
+        const result = outcome.document;
+        setDocumentInstances((prev) => [
+          ...prev.filter((di) => di.id !== result.id),
+          result,
+        ]);
+        showToast("Proforma converti en contrat avec succès.", "success");
+      }
     } catch (err: any) {
       showToast(
         err?.message || "Erreur lors de la conversion en contrat.",
@@ -2952,6 +2966,21 @@ export default function ReservationDetailPage({
                           : "Contrat officiel avec conditions générales de location"}
                       </p>
                     </div>
+                    {(!hasGeneratedTitanContract || isTitanContractExpired) && !draft.contract_signed_at && canSensitiveWrite && (
+                      <div className="pt-2 border-t border-slate-200 mt-3">
+                        <button
+                          type="button"
+                          disabled={actionLoading === "generate-contract"}
+                          onClick={() => void handleGenerateTitanContract()}
+                          className={`w-full py-1.5 px-3 rounded-lg text-xs font-bold text-white shadow-xs disabled:opacity-50 transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
+                            isTitanContractExpired ? "bg-rose-600 hover:bg-rose-700" : "bg-indigo-600 hover:bg-indigo-700"
+                          }`}
+                        >
+                          <i className={`fa-solid ${isTitanContractExpired ? "fa-rotate" : "fa-file-contract"}`}></i>
+                          {isTitanContractExpired ? "Renouveler le contrat" : "Générer le contrat"}
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   {/* 3. Facture */}
