@@ -582,7 +582,10 @@ def create_payment(
             draft_id = getattr(res_id, "pk", res_id)
             r_draft = ReservationDraft.objects.select_for_update().filter(pk=draft_id).first()
             if r_draft is not None and (
-                payment_kind in booking_deposit_kinds or not r_draft.billing_invoices.exists()
+                payment_kind in booking_deposit_kinds
+                or (
+                    not r_draft.billing_invoices.exists() and not r_draft.return_operations.exists()
+                )
             ):
                 _assert_new_reservation_payment_contract(
                     draft=r_draft, template_key=RESERVATION_CONTRACT_TEMPLATE_KEY
@@ -591,7 +594,10 @@ def create_payment(
             draft_id = getattr(evt_id, "pk", evt_id)
             e_draft = HahitantsoaEventDraft.objects.select_for_update().filter(pk=draft_id).first()
             if e_draft is not None and (
-                payment_kind in booking_deposit_kinds or not e_draft.billing_invoices.exists()
+                payment_kind in booking_deposit_kinds
+                or (
+                    not e_draft.billing_invoices.exists() and not e_draft.return_operations.exists()
+                )
             ):
                 _assert_new_reservation_payment_contract(
                     draft=e_draft, template_key=HAHITANTSOA_CONTRACT_TEMPLATE_KEY

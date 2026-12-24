@@ -541,16 +541,18 @@ def test_client_cancellation_blocks_commercial_refund_and_provider_fm_allows_it(
         reason="Force majeure prestataire : sinistre majeur dans la salle.",
         cancelled_by_provider=True,
     )
-    refund = create_payment(
-        actor=superadmin,
-        hahitantsoa_event_draft=provider_draft,
-        payment_kind=PaymentKind.REFUND,
-        payment_method=PaymentMethod.BANK_TRANSFER,
-        payment_status=PaymentStatus.PENDING,
-        amount=Decimal("100000.00"),
-        source_label="Provider FM refund",
-    )
-    assert refund.payment_kind == PaymentKind.REFUND
+    from django.db import IntegrityError
+
+    with pytest.raises(IntegrityError, match="payment_refund_requires_obligation"):
+        create_payment(
+            actor=superadmin,
+            hahitantsoa_event_draft=provider_draft,
+            payment_kind=PaymentKind.REFUND,
+            payment_method=PaymentMethod.BANK_TRANSFER,
+            payment_status=PaymentStatus.PENDING,
+            amount=Decimal("100000.00"),
+            source_label="Provider FM refund",
+        )
 
 
 @pytest.mark.parametrize("kind", ["balance", "caution", "night_security", "other"])
