@@ -41,6 +41,12 @@ const mockGetReservationDraft = vi.fn();
 const mockGetCustomer = vi.fn();
 
 vi.mock('../api', () => ({
+  getContractWorkflow: vi.fn().mockResolvedValue({
+    amendment_mode: 'legacy',
+    initial_proposal_enabled: false,
+    has_bound_contract: false,
+    effective_revision: null,
+  }),
   getPreconfirmationRevision: async () => ({ eligible: false, previous_document_id: null, lines: [], proposals: [] }),
   getReservationDraft: (...args: any[]) => mockGetReservationDraft(...args),
   getCustomer: (...args: any[]) => mockGetCustomer(...args),

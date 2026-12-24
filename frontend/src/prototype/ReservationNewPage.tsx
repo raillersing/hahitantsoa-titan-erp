@@ -4484,9 +4484,9 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
       {domain === 'hahitantsoa' && (
         <div className="bg-emerald-50 text-emerald-900 p-4 rounded-xl border border-emerald-100 flex items-center justify-between mb-4">
           <div>
-            <p className="text-xs font-semibold uppercase opacity-70">Acompte à la réservation (Validation)</p>
+            <p className="text-xs font-semibold uppercase opacity-70">Versement contractuel à la réservation</p>
             <p className="text-lg font-bold">{hahitantsoaDepositAmount.toLocaleString('fr-FR')} Ar</p>
-            <p className="text-xs opacity-80 mt-1">Acompte minimum requis ({hDetails.rentalType === "Location + logistique" ? "Location + logistique" : "Location nue"}).</p>
+            <p className="text-xs opacity-80 mt-1">Versement contractuel requis ({hDetails.rentalType === "Location + logistique" ? "Location + logistique" : "Location nue"}).</p>
           </div>
           <i className="fa-solid fa-file-signature text-2xl opacity-50"></i>
         </div>
@@ -4768,7 +4768,7 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
               <div className="space-y-1">
                 <h4 className="font-bold text-indigo-950 text-sm">Option 2 : Poursuivre vers la Confirmation (Client)</h4>
                 <p className="text-xs text-indigo-900/70 leading-relaxed">
-                  Le client valide immédiatement l'offre. Passe à la signature du contrat et au versement de l'acompte pour confirmer fermement la réservation.
+                  Le client valide immédiatement l'offre. Passe à la signature du contrat et au {domain === "hahitantsoa" ? "versement contractuel" : "versement de l'acompte"} pour confirmer fermement la réservation.
                 </p>
               </div>
             </div>

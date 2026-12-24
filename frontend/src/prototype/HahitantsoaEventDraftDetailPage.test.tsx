@@ -1523,7 +1523,7 @@ describe("HahitantsoaEventDraftDetailPage", () => {
       // Modal is opened
       expect(screen.getByTestId("cancellation-modal")).toBeInTheDocument();
       expect(screen.getByText(/Conditions Contractuelles Hahitantsoa/i)).toBeInTheDocument();
-      expect(screen.getByText(/Aucun remboursement des acomptes ou versements déjà effectués/i)).toBeInTheDocument();
+      expect(screen.getByText(/Aucun remboursement des versements contractuels déjà effectués/i)).toBeInTheDocument();
 
       // Confirm button is initially disabled (reason empty)
       const confirmCancelBtn = screen.getByRole("button", { name: /Confirmer l'annulation/i });

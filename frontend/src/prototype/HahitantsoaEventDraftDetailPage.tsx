@@ -309,6 +309,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
   const canWriteFinancials = caps ? (caps.canManageFinance || caps.canSensitiveWrite) : true;
 
   const [draft, setDraft] = useState<HahitantsoaEventDraft | null>(null);
+  const [contractWorkflow, setContractWorkflow] = useState<{ initial_proposal_enabled: boolean; has_bound_contract: boolean } | null>(null);
   const [signatureRefreshKey, setSignatureRefreshKey] = useState(0);
   const [revisionRefreshKey, setRevisionRefreshKey] = useState(0);
   const [customer, setCustomer] = useState<Customer | null>(null);
@@ -1015,6 +1016,18 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
   const remainingDepositAmount = Math.max(requiredDepositAmount - totalPaidAmount, 0);
   const remainingTotalAmount = Math.max(totalDossierAmount - totalPaidAmount, 0);
 
+  const isVersionedSignatureRequired = Boolean(
+    contractWorkflow?.has_bound_contract || contractWorkflow?.initial_proposal_enabled,
+  );
+  useEffect(() => {
+    if (!param) return;
+    let active = true;
+    void getContractWorkflow("hahitantsoa", param)
+      .then((wf) => { if (active) setContractWorkflow(wf); })
+      .catch(() => { if (active) setContractWorkflow(null); });
+    return () => { active = false; };
+  }, [param, documents.length, signatureRefreshKey]);
+
   const effectiveSchedule = useMemo(() => {
     if (draft?.payment_schedule) {
       return draft.payment_schedule;
@@ -1031,9 +1044,16 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
       deposit_amount: String(dep),
       first_installment_amount: String(inst1),
       first_installment_due_on: draft?.start_at
-        ? new Date(new Date(draft.start_at).getTime() - 30 * 24 * 3600 * 1000)
-            .toISOString()
-            .slice(0, 10)
+        ? (() => {
+            const eventDate = new Date(draft.start_at);
+            const year = eventDate.getUTCFullYear();
+            const month = eventDate.getUTCMonth();
+            const targetYear = month === 0 ? year - 1 : year;
+            const targetMonth = month === 0 ? 11 : month - 1;
+            const maxDay = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+            const day = Math.min(eventDate.getUTCDate(), maxDay);
+            return new Date(Date.UTC(targetYear, targetMonth, day)).toISOString().slice(0, 10);
+          })()
         : "",
       second_installment_amount: String(inst2),
       second_installment_due_on: draft?.start_at
@@ -2008,7 +2028,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
             </button>
           )}
 
-          {draft.status === "draft" && contractExists && !contractSigned && canSensitiveWrite && (
+          {draft.status === "draft" && contractExists && !contractSigned && canSensitiveWrite && !isVersionedSignatureRequired && (
             <button
               className="flex items-center gap-2 rounded-xl bg-teal-600 px-4 py-2.5 font-bold text-white shadow-sm hover:bg-teal-700 disabled:opacity-50 transition-all text-sm"
               disabled={busy !== null || isContractExpired}
@@ -2016,6 +2036,15 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
               onClick={() => void markContractSigned()}
             >
               <i className="fa-solid fa-signature"></i> Marquer le contrat signé
+            </button>
+          )}
+          {draft.status === "draft" && contractExists && !contractSigned && canSensitiveWrite && isVersionedSignatureRequired && !isContractExpired && (
+            <button
+              type="button"
+              onClick={() => setActiveTab("contrat")}
+              className="flex items-center gap-2 rounded-xl bg-teal-50 border border-teal-200 px-4 py-2.5 font-bold text-teal-800 hover:bg-teal-100 transition-all text-sm"
+            >
+              <i className="fa-solid fa-signature"></i> Signer via TitanSign / scan papier
             </button>
           )}
 
@@ -2115,7 +2144,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                 Motif officiel : <span className="font-normal italic">« {draft.cancellation_reason || "Non spécifié"} »</span>
               </p>
               <p className="text-xs text-rose-800/80 dark:text-rose-300/80">
-                Clause contractuelle appliquée : Conformément aux conditions générales du contrat commercial Hahitantsoa, les acomptes et versements déjà perçus restent acquis à l'établissement à titre d'indemnité forfaitaire et ne font l'objet d'aucun remboursement.
+                Clause contractuelle appliquée : Conformément aux conditions générales du contrat commercial Hahitantsoa, les versements contractuels déjà perçus restent acquis à l'établissement à titre d'indemnité forfaitaire et ne font l'objet d'aucun remboursement (sauf force majeure Prestataire, Article 10 al. 3).
               </p>
             </div>
           </div>
@@ -2320,7 +2349,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                   <i className="fa-solid fa-rotate mr-1.5" aria-hidden="true"></i> Renouveler le contrat
                 </button>
               )}
-              {contractExists && !contractSigned && !isContractExpired && canSensitiveWrite && (
+              {contractExists && !contractSigned && !isContractExpired && canSensitiveWrite && !isVersionedSignatureRequired && (
                 <button
                   id="hahi-action-sign-contract"
                   type="button"
@@ -2329,6 +2358,16 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                   className="px-3 py-1.5 rounded-xl bg-teal-600 text-white font-bold hover:bg-teal-700 disabled:opacity-50 transition shadow-2xs cursor-pointer"
                 >
                   <i className="fa-solid fa-signature mr-1.5" aria-hidden="true"></i> Marquer contrat signé
+                </button>
+              )}
+              {contractExists && !contractSigned && !isContractExpired && canSensitiveWrite && isVersionedSignatureRequired && (
+                <button
+                  id="hahi-action-sign-contract"
+                  type="button"
+                  onClick={() => setActiveTab("contrat")}
+                  className="px-3 py-1.5 rounded-xl bg-teal-50 border border-teal-200 text-teal-800 font-bold hover:bg-teal-100 transition shadow-2xs cursor-pointer"
+                >
+                  <i className="fa-solid fa-signature mr-1.5" aria-hidden="true"></i> Signer via TitanSign / scan papier
                 </button>
               )}
               {contractSigned && confirmedDepositAmount < requiredDepositAmount && !isContractExpired && canWriteFinancials && (
@@ -6186,7 +6225,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                 Conformément aux conditions générales du contrat Hahitantsoa, une réservation confirmée ne peut être annulée qu'en cas de <strong>force majeure dument justifié</strong> (catastrophe naturelle, deuil direct, arrêté administratif).
               </p>
               <p className="leading-relaxed font-semibold text-rose-800 dark:text-rose-300">
-                ⚠️ Aucun remboursement des acomptes ou versements déjà effectués ne sera consenti. Les sommes versées restent acquises à titre d'indemnité contractuelle forfaitaire.
+                ⚠️ Aucun remboursement des versements contractuels déjà effectués ne sera consenti en cas d'annulation Client. Les sommes versées restent acquises à titre d'indemnité contractuelle forfaitaire (sauf force majeure Prestataire, Article 10 al. 3).
               </p>
             </div>
 

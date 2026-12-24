@@ -6,7 +6,9 @@ Voir aussi `docs/audits/F92_HAHITANTSOA_LIFECYCLE_SOURCE_TRACE.md`.
 
 - INV-007 : moyens de paiement acceptes : Cash, MVola, Cheque et Virement.
 - INV-008 : chaque paiement valide genere un recu.
-- INV-009 : echeances : 50 % du reste a payer a J-30, puis solde final et caution a J-10.
+- INV-009 : echeances conformes aux contrats officiels (Article 5) :
+  - **Hahitantsoa** : versement contractuel forfaitaire a la signature, puis solde en deux tranches de 50 % — premiere tranche **1 mois avant l'evenement au plus tard (`M-1` calendaire)**, deuxieme tranche **10 jours avant l'evenement au plus tard (`J-10`)** avec la caution (Article 7).
+  - **Titan** : acompte de 25 % a la signature, puis solde et depot de garantie **5 jours avant l'enlevement au plus tard (`J-5`)**.
 - INV-012 : les statuts MVola/paiement `PENDING`, `CONFIRMED`, `FAILED`, `CANCELLED` et
   `RECONCILED` sont des statuts de paiement et ne doivent pas etre reutilises comme statuts de
   cycle de vie de reservation Hahitantsoa.

@@ -198,6 +198,7 @@ export default function ReservationDetailPage({
   const [draft, setDraft] = useState<ReservationDraft | null>(null);
   const [customer, setCustomer] = useState<Customer | null>(null);
   const [documentInstances, setDocumentInstances] = useState<DocumentInstance[]>([]);
+  const [contractWorkflow, setContractWorkflow] = useState<{ initial_proposal_enabled: boolean; has_bound_contract: boolean } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
@@ -840,6 +841,18 @@ export default function ReservationDetailPage({
       onNavigate("reservation-detail", draftId);
     }, 1500);
   };
+
+  const isVersionedSignatureRequired = Boolean(
+    contractWorkflow?.has_bound_contract || contractWorkflow?.initial_proposal_enabled,
+  );
+  useEffect(() => {
+    if (!draft?.id) return;
+    let active = true;
+    void getContractWorkflow("titan", draft.id)
+      .then((wf) => { if (active) setContractWorkflow(wf); })
+      .catch(() => { if (active) setContractWorkflow(null); });
+    return () => { active = false; };
+  }, [draft?.id, documentInstances.length, signatureRefreshKey]);
 
   const generatedTitanContracts = documentInstances
     .filter(
@@ -1895,7 +1908,7 @@ export default function ReservationDetailPage({
                   {isTitanContractExpired ? "Renouveler le contrat" : "Générer le contrat"}
                 </button>
               )}
-              {hasGeneratedTitanContract && !isTitanContractExpired && !draft.contract_signed_at && canSensitiveWrite && (
+              {hasGeneratedTitanContract && !isTitanContractExpired && !draft.contract_signed_at && canSensitiveWrite && !isVersionedSignatureRequired && (
                 <button
                   id="titan-action-sign-contract"
                   type="button"
@@ -1904,6 +1917,16 @@ export default function ReservationDetailPage({
                   className="px-3 py-1.5 rounded-xl bg-teal-600 text-white font-bold hover:bg-teal-700 disabled:opacity-50 transition shadow-2xs cursor-pointer"
                 >
                   <i className="fa-solid fa-signature mr-1.5" aria-hidden="true"></i> Marquer contrat signé
+                </button>
+              )}
+              {hasGeneratedTitanContract && !isTitanContractExpired && !draft.contract_signed_at && canSensitiveWrite && isVersionedSignatureRequired && (
+                <button
+                  id="titan-action-sign-contract"
+                  type="button"
+                  onClick={() => setActiveTab("contrat")}
+                  className="px-3 py-1.5 rounded-xl bg-teal-50 border border-teal-200 text-teal-800 font-bold hover:bg-teal-100 transition shadow-2xs cursor-pointer"
+                >
+                  <i className="fa-solid fa-signature mr-1.5" aria-hidden="true"></i> Signer via TitanSign / scan papier
                 </button>
               )}
               {draft.contract_signed_at && draft.required_deposit_received_at && canSensitiveWrite && (
@@ -2533,7 +2556,7 @@ export default function ReservationDetailPage({
           Actions sur la réservation
         </h3>
         <div className="flex flex-wrap gap-4">
-          {!draft.contract_signed_at && canSensitiveWrite && (
+          {!draft.contract_signed_at && canSensitiveWrite && !isVersionedSignatureRequired && (
             <button
               onClick={handleContractSigned}
               disabled={actionLoading === "contract"}
@@ -2545,6 +2568,16 @@ export default function ReservationDetailPage({
                 <i className="fa-solid fa-file-signature mr-2"></i>
               )}
               Marquer contrat signé
+            </button>
+          )}
+          {!draft.contract_signed_at && canSensitiveWrite && isVersionedSignatureRequired && hasGeneratedTitanContract && (
+            <button
+              type="button"
+              onClick={() => setActiveTab("contrat")}
+              className="px-5 py-2.5 bg-teal-50 border border-teal-200 text-teal-800 rounded-lg text-sm font-bold hover:bg-teal-100 transition-colors"
+            >
+              <i className="fa-solid fa-signature mr-2"></i>
+              Signer via TitanSign / scan papier
             </button>
           )}
 

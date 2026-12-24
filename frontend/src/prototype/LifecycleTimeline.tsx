@@ -139,6 +139,7 @@ function resolveGuidance(
   }
 
   if (guidance) {
+    const isHahi = guidance.domainLabel === "Hahitantsoa";
     const isConfirmed = status === "confirmed";
     if (!isConfirmed) {
       if (!guidance.contractSigned) {
@@ -194,13 +195,21 @@ function resolveGuidance(
       if (!guidance.depositReceived) {
         return {
           nextActionLabel: guidance.canSensitiveWrite
-            ? nextActionLabels.record_deposit
-            : "Contrat signé — versement d’acompte attendu",
+            ? isHahi
+              ? "Enregistrer le versement contractuel"
+              : nextActionLabels.record_deposit
+            : isHahi
+              ? "Contrat signé — versement contractuel attendu"
+              : "Contrat signé — versement d’acompte attendu",
           waitingNote: guidance.canSensitiveWrite
             ? null
             : guidance.canWriteFinancials
-              ? "L’enregistrement d’acompte depuis la fiche dossier est réservé au pôle commercial (règle D01). Le suivi des factures et règlements reste accessible dans Facturation & Paiements."
-              : "En attente d’enregistrement de l’acompte par un collègue habilité (pôle commercial / finance).",
+              ? isHahi
+                ? "L’enregistrement du versement contractuel depuis la fiche dossier est réservé au pôle commercial (règle D01). Le suivi des factures et règlements reste accessible dans Facturation & Paiements."
+                : "L’enregistrement d’acompte depuis la fiche dossier est réservé au pôle commercial (règle D01). Le suivi des factures et règlements reste accessible dans Facturation & Paiements."
+              : isHahi
+                ? "En attente d’enregistrement du versement contractuel par un collègue habilité (pôle commercial / finance)."
+                : "En attente d’enregistrement de l’acompte par un collègue habilité (pôle commercial / finance).",
           actionKey: guidance.canSensitiveWrite ? "record_deposit" : null,
           blockers: summary?.blockers?.length ? summary.blockers : ["deposit_required"],
           isClosed: false,
@@ -234,7 +243,9 @@ function resolveGuidance(
               : ["confirmation_blocked"];
         const baseDetail =
           guidance.confirmationBlockerDetail ||
-          "Le contrat est signé et l’acompte est reçu, mais la confirmation définitive est empêchée par un blocage métier (disponibilité ou prérequis serveur).";
+          (isHahi
+            ? "Le contrat est signé et le versement contractuel est reçu, mais la confirmation définitive est empêchée par un blocage métier (disponibilité ou prérequis serveur)."
+            : "Le contrat est signé et l’acompte est reçu, mais la confirmation définitive est empêchée par un blocage métier (disponibilité ou prérequis serveur).");
         return {
           nextActionLabel: resolveBlockedConfirmationLabel(effectiveBlockers),
           waitingNote: guidance.canSensitiveWrite
@@ -253,7 +264,9 @@ function resolveGuidance(
             : "Prérequis réunis — confirmation en attente d’un collègue habilité",
           waitingNote: guidance.canSensitiveWrite
             ? null
-            : "Le contrat est signé, l’acompte est reçu et aucun blocage métier n’est signalé. La confirmation définitive doit être effectuée par un collègue habilité du pôle commercial ou de la direction.",
+            : isHahi
+              ? "Le contrat est signé, le versement contractuel est reçu et aucun blocage métier n’est signalé. La confirmation définitive doit être effectuée par un collègue habilité du pôle commercial ou de la direction."
+              : "Le contrat est signé, l’acompte est reçu et aucun blocage métier n’est signalé. La confirmation définitive doit être effectuée par un collègue habilité du pôle commercial ou de la direction.",
           actionKey: guidance.canSensitiveWrite ? "confirm_draft" : null,
           blockers: summary?.blockers?.length ? summary.blockers : ["confirmation_required"],
           isClosed: false,
@@ -264,8 +277,12 @@ function resolveGuidance(
       return {
         nextActionLabel: "Confirmation en attente — vérification nécessaire",
         waitingNote: guidance.canSensitiveWrite
-          ? "Le contrat est signé et l’acompte est reçu, mais l’éligibilité complète (disponibilités ou contrôles préalables serveur) n’est pas établie sur cette vue. Vérifiez les disponibilités avant confirmation."
-          : "Le contrat est signé et l’acompte est reçu, mais la disponibilité et les conditions de confirmation ne sont pas établies sur cette vue. Un collègue habilité du pôle commercial doit vérifier le dossier avant confirmation.",
+          ? isHahi
+            ? "Le contrat est signé et le versement contractuel est reçu, mais l’éligibilité complète (disponibilités ou contrôles préalables serveur) n’est pas établie sur cette vue. Vérifiez les disponibilités avant confirmation."
+            : "Le contrat est signé et l’acompte est reçu, mais l’éligibilité complète (disponibilités ou contrôles préalables serveur) n’est pas établie sur cette vue. Vérifiez les disponibilités avant confirmation."
+          : isHahi
+            ? "Le contrat est signé et le versement contractuel est reçu, mais la disponibilité et les conditions de confirmation ne sont pas établies sur cette vue. Un collègue habilité du pôle commercial doit vérifier le dossier avant confirmation."
+            : "Le contrat est signé et l’acompte est reçu, mais la disponibilité et les conditions de confirmation ne sont pas établies sur cette vue. Un collègue habilité du pôle commercial doit vérifier le dossier avant confirmation.",
         actionKey: null,
         blockers: ["confirmation_verification_required"],
         isClosed: false,
@@ -302,7 +319,14 @@ export default function LifecycleTimeline({
   summary: LifecycleSummary | null;
   guidance?: LifecycleGuidanceContext;
 }) {
+  const isHahiLabel = guidance?.domainLabel === "Hahitantsoa";
   const resolved = resolveGuidance(summary, guidance);
+  const effectiveBlockerLabel = (code: string) => {
+    if (isHahiLabel && (code === "deposit_required" || code === "missing_required_deposit")) {
+      return "Versement contractuel requis";
+    }
+    return blockerLabels[code] || code;
+  };
   const steps = summary?.steps ?? (guidance
     ? [
         {
@@ -411,7 +435,7 @@ export default function LifecycleTimeline({
       {resolved.blockers.length > 0 && (
         <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950" role="status">
           <span className="font-semibold">À résoudre : </span>
-          {resolved.blockers.map((blocker) => blockerLabels[blocker] || blocker).join(" · ")}
+          {resolved.blockers.map((blocker) => effectiveBlockerLabel(blocker)).join(" · ")}
         </div>
       )}
     </section>

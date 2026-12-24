@@ -2,7 +2,7 @@
 <html lang="fr">
 <head>
   <meta charset="utf-8">
-  <title>Reçu de paiement d'acompte Hahitantsoa</title>
+  <title>Reçu de versement contractuel Hahitantsoa</title>
   <style>
     /* ========================================================================= */
     /* 1. PARAMÈTRES DU TICKET / REÇU THERMIQUE (80mm)                           */
@@ -146,7 +146,7 @@
   <div class="continuation-reference">{{ context.payment.receipt_reference }}</div>
   <main class="receipt">
     <img class="brand" src="/brand/hahitantsoa-logo.png" onerror="if(!this.dataset.retry){this.dataset.retry=1;this.src='../../static/brand/hahitantsoa-logo.png';}" alt="Hahitantsoa">
-    <h1>{% if context.payment.payment_kind == "balance" %}Reçu de paiement du solde{% elif context.payment.payment_kind == "caution" %}Reçu de dépôt de garantie{% elif context.payment.payment_kind == "night_security" %}Reçu de versement de frais de sécurité nocturne{% else %}Reçu de paiement d'acompte{% endif %}</h1>
+    <h1>{% if context.payment.payment_kind == "balance" %}Reçu de paiement du solde{% elif context.payment.payment_kind == "caution" %}Reçu de dépôt de garantie{% elif context.payment.payment_kind == "night_security" %}Reçu de versement de frais de sécurité nocturne{% else %}Reçu de versement contractuel{% endif %}</h1>
 
     <div class="field"><span class="label">Date</span><span class="value">{{ context.payment.payment_date_label|default:"—" }}</span></div>
     {% if context.payment.receipt_reference %}
@@ -215,7 +215,7 @@
       </tbody>
     </table>
     <section class="settlement-block">
-    <div class="total-row"><span>{% if context.payment.payment_kind == "balance" %}TOTAL RÉGLÉ{% else %}TOTAL ACOMPTE{% endif %}</span><span>{{ context.payment.total_deposit_label|default:"—" }} Ar</span></div>
+    <div class="total-row"><span>{% if context.payment.payment_kind == "balance" %}TOTAL RÉGLÉ{% else %}TOTAL VERSÉ{% endif %}</span><span>{{ context.payment.total_deposit_label|default:"—" }} Ar</span></div>
 
     <div class="block-gap"></div>
 
