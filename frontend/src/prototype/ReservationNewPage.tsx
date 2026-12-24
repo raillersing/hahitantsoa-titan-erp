@@ -35,6 +35,8 @@ import {
   generateHahitantsoaEventDraftDocumentInstance,
   generateHahitantsoaEventDraftDocumentInstancePdf,
   convertProformaToContract,
+  getContractWorkflow,
+  prepareInitialContractProposal,
   createCustomer,
   updateCustomer,
   convertProspectToClient,
@@ -2176,7 +2178,56 @@ export default function ReservationNewPage({ onNavigate, param, currentUserId }:
     if (!emission?.draftId || !proformaDocumentId) {
       throw new Error("Le brouillon et le proforma sont requis avant de générer le contrat.");
     }
-    const contract = await convertProformaToContract(proformaDocumentId);
+    const scope = domain === "hahitantsoa" ? "hahitantsoa" : "titan";
+    const workflow = await getContractWorkflow(scope, emission.draftId).catch(() => null);
+    let contract: Awaited<ReturnType<typeof convertProformaToContract>>;
+    if (workflow?.initial_proposal_enabled) {
+      await prepareInitialContractProposal(scope, emission.draftId, {
+        proforma_id: proformaDocumentId,
+      });
+      const targetTemplateKey =
+        scope === "hahitantsoa" ? "hahitantsoa.contract.v1" : "titan.material_contract.v1";
+      const allDocs =
+        scope === "hahitantsoa"
+          ? await getHahitantsoaEventDraftDocumentInstances(emission.draftId)
+          : await getReservationDraftDocumentInstances(emission.draftId);
+      const generatedContract = allDocs
+        .filter(
+          (document) =>
+            document.template_key === targetTemplateKey &&
+            (document.status === "generated" || document.status === "issued"),
+        )
+        .sort(
+          (a, b) =>
+            Date.parse(b.created_at || "") - Date.parse(a.created_at || "") ||
+            b.id.localeCompare(a.id),
+        )[0];
+      if (!generatedContract) {
+        throw new Error("Le contrat versionné a été préparé mais reste introuvable.");
+      }
+      contract = generatedContract;
+      setDocumentReference(
+        contract.document_reference || contract.reservation_public_reference || emission.draftId,
+      );
+      if (domain === "hahitantsoa") {
+        let discharge = allDocs.find((document) => document.template_key === "hahitantsoa.liability_release.v1");
+        if (!discharge) {
+          const payload = { template_key: "hahitantsoa.liability_release.v1", notes: "Décharge générée avec le contrat." };
+          if (currentUserId) {
+            await persistRecovery();
+            discharge = (await recoveryRef.current!.createDischarge(payload).catch(recoveryActionFailed)).document;
+          } else discharge = await createHahitantsoaEventDraftDocumentInstance(emission.draftId, payload);
+        }
+        if (discharge.status === "prepared") {
+          await generateHahitantsoaEventDraftDocumentInstance(emission.draftId, discharge.id);
+        }
+        if (!discharge.pdf_storage_path) {
+          await generateHahitantsoaEventDraftDocumentInstancePdf(emission.draftId, discharge.id);
+        }
+      }
+      return { contract, draftId: emission.draftId };
+    }
+    contract = await convertProformaToContract(proformaDocumentId);
     setDocumentReference(
       contract.document_reference || contract.reservation_public_reference || emission.draftId,
     );

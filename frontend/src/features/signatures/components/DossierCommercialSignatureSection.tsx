@@ -99,8 +99,9 @@ export function DossierCommercialSignatureSection({
           Signature électronique &amp; preuve TitanSign activée
         </p>
         <p className="mt-1">
-          Générez d&apos;abord le contrat ou document officiel PDF pour initier la demande de
-          signature sur ce dossier.
+          Cliquez sur <strong>Générer le contrat</strong> (depuis le bandeau du dossier ou la carte
+          Proforma) pour émettre le PDF contractuel officiel et lancer la signature TitanSign ou le
+          dépôt d&apos;un scan signé.
         </p>
       </section>
     );

@@ -59,6 +59,7 @@ import { hasContractSignature } from "../syncContractEvidence";
 import { DossierCommercialSignatureSection } from "../features/signatures/components/DossierCommercialSignatureSection";
 import { PreconfirmationRevisionPanel } from "../features/contractRevision/PreconfirmationRevisionPanel";
 import { formatOperationalRevision, listFiscalDocuments, selectFiscalArtifact } from "../syncFiscalDocuments";
+import { generateInitialContractRespectingWorkflow } from "../contractGeneration";
 import {
   DraftConflictResolutionModal,
   type ConflictResolutionTarget,
@@ -847,6 +848,33 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
     setError(null);
     setActionNotice(null);
     try {
+      if (templateKey === "hahitantsoa.contract.v1") {
+        const result = await generateInitialContractRespectingWorkflow({
+          scope: "hahitantsoa",
+          dossierId: param,
+          documents,
+          legacyGenerate: async () => {
+            const doc = await createHahitantsoaEventDraftDocumentInstance(param, { template_key: templateKey });
+            await generateHahitantsoaEventDraftDocumentInstance(param, doc.id);
+            await generateHahitantsoaEventDraftDocumentInstancePdf(param, doc.id);
+            return doc;
+          },
+        });
+        if (result.mode === "versioned") {
+          setActionNotice("Contrat officiel généré et prêt pour signature (TitanSign ou scan papier).");
+          setSignatureRefreshKey((value) => value + 1);
+          await load();
+          return;
+        }
+        setActionNotice(`${label} généré avec succès.`);
+        await load();
+        setPreviewModal({
+          title: label,
+          documentInstanceId: result.document.id,
+          templateKey,
+        });
+        return;
+      }
       const doc = await createHahitantsoaEventDraftDocumentInstance(param, { template_key: templateKey });
       await generateHahitantsoaEventDraftDocumentInstance(param, doc.id);
       await generateHahitantsoaEventDraftDocumentInstancePdf(param, doc.id);
@@ -1370,11 +1398,25 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
           return;
         }
         // Confirmed reservation: contract amendment lifecycle
-        if (!contractDoc) {
+        if (!contractExists) {
           try {
-            const initialContract = await createHahitantsoaEventDraftDocumentInstance(param, { template_key: "hahitantsoa.contract.v1" });
-            await generateHahitantsoaEventDraftDocumentInstance(param, initialContract.id);
-            await generateHahitantsoaEventDraftDocumentInstancePdf(param, initialContract.id);
+            const contractResult = await generateInitialContractRespectingWorkflow({
+              scope: "hahitantsoa",
+              dossierId: param,
+              documents,
+              legacyGenerate: async () => {
+                const initialContract = await createHahitantsoaEventDraftDocumentInstance(param, { template_key: "hahitantsoa.contract.v1" });
+                await generateHahitantsoaEventDraftDocumentInstance(param, initialContract.id);
+                await generateHahitantsoaEventDraftDocumentInstancePdf(param, initialContract.id);
+                return initialContract;
+              },
+            });
+            if (contractResult.mode === "versioned") {
+              setSignatureRefreshKey((value) => value + 1);
+              setActionNotice("Contrat initial généré et prêt pour signature avant création d'un avenant.");
+              await load();
+              return;
+            }
           } catch (contractErr) {
             throw new Error(
               errorMessage(
@@ -1477,9 +1519,15 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
   }, [documents]);
 
   const contractDocs = useMemo(() => {
+    const rank = (status: string) =>
+      status === "issued" ? 0 : status === "generated" ? 1 : 2;
     return documents
       .filter((d) => d.template_key === "hahitantsoa.contract.v1" && d.status !== "voided")
-      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+      .sort(
+        (a, b) =>
+          rank(a.status) - rank(b.status) ||
+          new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+      );
   }, [documents]);
   const contractDoc = contractDocs[0] || docMap.get("hahitantsoa.contract.v1");
   const isContractExpired = Boolean(
@@ -3316,7 +3364,7 @@ export default function HahitantsoaEventDraftDetailPage({ onNavigate, param, onB
                     >
                       <i className="fa-solid fa-eye text-amber-600"></i> Aperçu
                     </button>
-                    {!contractDoc ? (
+                    {!contractExists ? (
                       <button
                         type="button"
                         onClick={() => void generateDocument("hahitantsoa.contract.v1", "Contrat officiel")}

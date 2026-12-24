@@ -847,17 +847,37 @@ class ReservationDraftDocumentInstanceListCreateAPIView(ListCreateAPIView):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         reservation_draft = self.get_reservation_draft()
+        template_key = serializer.validated_data["template_key"]
 
         try:
-            instance = create_document_instance_from_reservation_draft(
-                reservation_draft=reservation_draft,
-                template_key=serializer.validated_data["template_key"],
-                actor=request.user,
-                notes=serializer.validated_data.get("notes", ""),
-                proforma_validity_days=serializer.validated_data.get("proforma_validity_days"),
-                bank_profile=serializer.validated_data.get("bank_profile"),
-                document_date=serializer.validated_data.get("document_date"),
-            )
+            with transaction.atomic():
+                from apps.documents.contract_workflow import (
+                    requires_bound_contract_generation_for_template,
+                )
+
+                locked_draft = reservation_draft.__class__.objects.select_for_update().get(
+                    pk=reservation_draft.pk
+                )
+                if requires_bound_contract_generation_for_template(
+                    template_key=template_key,
+                    draft=locked_draft,
+                ):
+                    return Response(
+                        {
+                            "detail": "Le contrat doit être généré par le parcours versionné.",
+                            "code": "bound_contract_generation_required",
+                        },
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                instance = create_document_instance_from_reservation_draft(
+                    reservation_draft=locked_draft,
+                    template_key=template_key,
+                    actor=request.user,
+                    notes=serializer.validated_data.get("notes", ""),
+                    proforma_validity_days=serializer.validated_data.get("proforma_validity_days"),
+                    bank_profile=serializer.validated_data.get("bank_profile"),
+                    document_date=serializer.validated_data.get("document_date"),
+                )
         except CommercialDocumentContextError as error:
             return Response(
                 {"detail": str(error), "code": error.code},
@@ -1181,10 +1201,34 @@ class DocumentInstanceConvertToContractAPIView(APIView):
     )
     def post(self, request, id):
         try:
-            contract, created = prepare_contract_from_proforma(
-                document_instance_id=id,
-                actor=request.user,
-            )
+            with transaction.atomic():
+                from apps.documents.contract_workflow import (
+                    requires_bound_contract_generation_for_template,
+                )
+                from apps.documents.services import _get_contract_template_key_for_proforma
+
+                source = DocumentInstance.objects.select_related(
+                    "reservation_draft", "hahitantsoa_event_draft"
+                ).get(pk=id)
+                contract_template_key = _get_contract_template_key_for_proforma(instance=source)
+                owner = source.reservation_draft or source.hahitantsoa_event_draft
+                if owner is not None:
+                    locked_owner = owner.__class__.objects.select_for_update().get(pk=owner.pk)
+                    if requires_bound_contract_generation_for_template(
+                        template_key=contract_template_key,
+                        draft=locked_owner,
+                    ):
+                        return Response(
+                            {
+                                "detail": "Le contrat doit être généré par le parcours versionné.",
+                                "code": "bound_contract_generation_required",
+                            },
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+                contract, created = prepare_contract_from_proforma(
+                    document_instance_id=id,
+                    actor=request.user,
+                )
         except DocumentInstance.DoesNotExist:
             raise Http404("Document instance not found.")
         except ProformaActionError as error:

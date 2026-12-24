@@ -163,6 +163,23 @@ def test_initial_paper_application_atomic_and_idempotent(
         if document is not None:
             with pytest.raises(DocumentRuntimeGenerationError, match="parcours versionné"):
                 generate_document_instance_html(document_instance=document, actor=actor)
+        if origin == "proforma":
+            count_before = draft.document_instances.count()
+            legacy_create_url = (
+                f"/api/v1/documents/reservation-drafts/{draft.pk}/instances/"
+                if scope == "titan"
+                else f"/api/v1/hahitantsoa/event-drafts/{draft.pk}/documents/"
+            )
+            legacy_create = api.post(legacy_create_url, {"template_key": key}, format="json")
+            assert legacy_create.status_code == 400
+            assert legacy_create.data["code"] == "bound_contract_generation_required"
+            legacy_convert = api.post(
+                f"/api/v1/documents/instances/{proforma.pk}/convert-to-contract/",
+                format="json",
+            )
+            assert legacy_convert.status_code == 400
+            assert legacy_convert.data["code"] == "bound_contract_generation_required"
+            assert draft.document_instances.count() == count_before
         prepared = api.post(prepare_url, payload, format="json")
         assert prepared.status_code == 201
         replay = api.post(prepare_url, {}, format="json")
